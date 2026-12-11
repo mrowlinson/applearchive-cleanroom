@@ -701,6 +701,8 @@ static uint8_t *oracle_xz(const uint8_t *xz, size_t xzn, size_t unc,
     size_t ob0 = unc >= ((size_t)1 << 21) ? 4 : ((unc < 128 && comp < 128) ? 2 : 3);
     size_t ohlen = (ob0 + 1) * 4;
     buf o = {0};
+    /* single-buffer emit (EN-18): presize the whole stream once */
+    bgrow_to(&o, 12 + ohlen + lzlen + 64);
     bput(&o, xz, 12);
     size_t hstart = o.n;
     uint8_t vb[16];
@@ -715,6 +717,11 @@ static uint8_t *oracle_xz(const uint8_t *xz, size_t xzn, size_t unc,
     if (o.n - hstart != ohlen - 4) xz_fail("header overflow");
     uint32_t hc = (uint32_t)crc32(0L, o.p + hstart, (uInt)(ohlen - 4));
     bu32le(&o, hc);
+    /* reserve the lzma2 data span in place; filled by one memcpy at
+     * the end — no second full-block buffer (EN-18) */
+    size_t data_pos = o.n;
+    bneed(&o, lzlen);
+    o.n += lzlen;
     size_t unpadded = ohlen + (eos_end - data_start);
     size_t istart = o.n;
     bputc(&o, 0x00);
@@ -737,14 +744,10 @@ static uint8_t *oracle_xz(const uint8_t *xz, size_t xzn, size_t unc,
     bput(&o, back, 6);
     bputc(&o, 'Y');
     bputc(&o, 'Z');
-    /* splice lzdata between header and index: rebuild in order */
-    buf f = {0};
-    bput(&f, o.p, 12 + ohlen);
-    bput(&f, xz + data_start, lzlen);
-    bput(&f, o.p + 12 + ohlen, o.n - (12 + ohlen));
-    free(o.p);
-    *out_len = f.n;
-    return f.p;
+    /* fill the reserved span: header | lzdata | index | footer */
+    memcpy(o.p + data_pos, xz + data_start, lzlen);
+    *out_len = o.n;
+    return o.p;
 }
 
 /* stock preset-6 check-none XZ of chunk, rewritten to oracle framing */
@@ -775,86 +778,102 @@ typedef enum {
     ALG_LZBITMAP
 } alg_kind;
 
-/* returns compressed bytes (malloc) or NULL to store */
-static uint8_t *code_block(const alg_kind ak, const uint8_t *ch, size_t n,
-                           size_t *out_len) {
-    uint8_t *dst = NULL;
-    size_t cn = 0;
-    if (ak == ALG_LZFSE) {
-        lzfse_init();
-        dst = malloc(n + 4096);
-        if (!dst) die("malloc");
-        cn = g_lzfse(dst, n + 4096, ch, n, NULL);
-        if (cn == 0) {
-            free(dst);
-            return NULL;
-        }
-    } else if (ak == ALG_ZLIB) {
-        uLongf zlen = compressBound((uLong)n);
-        dst = malloc((size_t)zlen);
-        if (!dst) die("malloc");
-        if (compress2(dst, &zlen, ch, (uLong)n, 5) != Z_OK) {
-            free(dst);
-            return NULL;
-        }
-        cn = (size_t)zlen;
-    } else if (ak == ALG_LZMA) {
-        dst = xz_encode(ch, n, &cn);
-    } else {
-        return NULL;
+/* worst-case compressed size per block, matching the old per-block
+ * allocation sizes exactly (EN-04 presize) */
+static size_t block_cap(alg_kind ak, size_t n) {
+    switch (ak) {
+    case ALG_LZFSE:
+        return n > SIZE_MAX - 4096 ? SIZE_MAX : n + 4096;
+    case ALG_ZLIB:
+        return (size_t)compressBound((uLong)n);
+    case ALG_LZMA: {
+        size_t b = lzma_stream_buffer_bound(n);
+        return b > SIZE_MAX - 4096 ? SIZE_MAX : b + 4096;
     }
-    /* store iff comp*16 > unc*15 */
-    if ((uint64_t)cn * 16 > (uint64_t)n * 15) {
-        free(dst);
-        return NULL;
+    default:
+        return n;
     }
-    *out_len = cn;
-    return dst;
 }
 
+/* Single pass into a presized out (EN-04): stored blocks memcpy the
+ * inner slice once (was inner->pay->out); lzfse/zlib encode straight
+ * into their out span at the computed offset; lzma encodes to its
+ * EN-18 single buffer then copies once (grow path if ever over cap).
+ * Store rule unchanged: kept iff cn!=0 and cn*16 <= n*15 (zlib encode
+ * failure stores). Header layout/order and block boundaries unchanged:
+ * magic | (0,ul,0,cl,payload) per block. */
 static void wrap_pbze(buf *out, const uint8_t *inner, size_t ilen,
                       const char *magic, size_t blocksize, alg_kind ak) {
     size_t nch = (ilen + blocksize - 1) / blocksize;
+    size_t i, total;
     if (nch == 0) nch = 1;
-    uint8_t **pay = malloc(nch * sizeof *pay);
-    size_t *ul = malloc(nch * sizeof *ul), *cl = malloc(nch * sizeof *cl);
-    if (!pay || !ul || !cl) die("malloc");
-    for (size_t i = 0; i < nch; i++) {
+    total = 4;
+    for (i = 0; i < nch; i++) {
         size_t off = i * blocksize;
         size_t n = ilen - off > blocksize ? blocksize : ilen - off;
-        ul[i] = n;
-        size_t cn = 0;
-        uint8_t *cf = code_block(ak, inner + off, n, &cn);
-        if (cf) {
-            pay[i] = cf;
-            cl[i] = cn;
-        } else {
-            pay[i] = malloc(n ? n : 1);
-            if (!pay[i]) die("malloc");
-            if (n) memcpy(pay[i], inner + off, n);
-            cl[i] = n;
-        }
+        sat_add(&total, 16 + block_cap(ak, n));
     }
+    if (total != SIZE_MAX) bgrow_to(out, total);
     bput(out, magic, 4);
+    /* stream header pair: (0, blocksize); per-block headers follow */
     bbe32(out, 0);
     bbe32(out, (uint32_t)blocksize);
-    bbe32(out, 0);
-    bbe32(out, (uint32_t)ul[0]);
-    bbe32(out, 0);
-    bbe32(out, (uint32_t)cl[0]);
-    for (size_t i = 0; i < nch; i++) {
-        bput(out, pay[i], cl[i]);
-        if (i + 1 < nch) {
-            bbe32(out, 0);
-            bbe32(out, (uint32_t)ul[i + 1]);
-            bbe32(out, 0);
-            bbe32(out, (uint32_t)cl[i + 1]);
+    for (i = 0; i < nch; i++) {
+        size_t off = i * blocksize;
+        size_t n = ilen - off > blocksize ? blocksize : ilen - off;
+        size_t cap = block_cap(ak, n);
+        size_t hdr = out->n;
+        size_t pay_pos, cn = 0, cl;
+        int stored = 1;
+        const uint8_t *ch = inner + off;
+        bneed(out, 16 + cap);
+        /* header: 0 | ul | 0 | cl (cl backpatched after encode) */
+        stbe32(out->p + out->n, 0);
+        out->n += 4;
+        bbe32(out, (uint32_t)n);
+        bbe32(out, 0);
+        bbe32(out, 0);
+        pay_pos = out->n;
+        switch (ak) {
+        case ALG_LZFSE:
+            lzfse_init();
+            cn = g_lzfse(out->p + pay_pos, cap, ch, n, NULL);
+            stored = (!cn || (uint64_t)cn * 16 > (uint64_t)n * 15);
+            break;
+        case ALG_ZLIB: {
+            uLongf zl = (uLongf)cap;
+            if (compress2(out->p + pay_pos, &zl, ch, (uLong)n, 5) ==
+                Z_OK) {
+                cn = (size_t)zl;
+                stored = ((uint64_t)cn * 16 > (uint64_t)n * 15);
+            }
+            break;
         }
-        free(pay[i]);
+        case ALG_LZMA: {
+            size_t xcn = 0;
+            uint8_t *tmp = xz_encode(ch, n, &xcn);
+            cn = xcn;
+            stored = ((uint64_t)cn * 16 > (uint64_t)n * 15);
+            if (!stored) {
+                if (cn > cap) bneed(out, cn);
+                memcpy(out->p + pay_pos, tmp, cn);
+            }
+            free(tmp);
+            break;
+        }
+        default:
+            break;
+        }
+        if (stored) {
+            cl = n;
+            if (n > cap) bneed(out, n);
+            if (n) memcpy(out->p + pay_pos, ch, n);
+        } else {
+            cl = cn;
+        }
+        stbe32(out->p + hdr + 12, (uint32_t)cl);
+        out->n = pay_pos + cl;
     }
-    free(pay);
-    free(ul);
-    free(cl);
 }
 
 /* encode.py ^([0-9]+)([bkmg]?)$ lowercase-only; checked math (no ULL
@@ -961,9 +980,15 @@ int ae_main(int argc, char **argv) {
     walk(&inner, &sc, src, g_root_len, "", 0);
     free(sc.h.p);
     free(sc.xat.p);
+    /* final bytes go to the single fwrite direct (EN-08): raw aliases
+     * inner, wrap results transfer ownership, pbze uses out */
     buf out = {0};
+    const uint8_t *fp = NULL;
+    size_t fn = 0;
+    uint8_t *owned = NULL;
     if (ak == ALG_RAW) {
-        bput(&out, inner.p, inner.n);
+        fp = inner.p;
+        fn = inner.n;
     } else if (ak == ALG_LZ4) {
         size_t nch = 0;
         lz4_chunk *chs = lz4_encode_all(inner.p, inner.n, block, &nch);
@@ -971,8 +996,9 @@ int ae_main(int argc, char **argv) {
         uint8_t *o = lz4_wrap_pbz4(inner.p, inner.n, chs, nch, block,
                                    &olen);
         lz4_free_chunks(chs, nch);
-        bput(&out, o, olen);
-        free(o);
+        fp = o;
+        fn = olen;
+        owned = o;
     } else if (ak == ALG_LZRAVEN) {
         char err[256];
         size_t olen = 0;
@@ -984,8 +1010,9 @@ int ae_main(int argc, char **argv) {
             free(inner.p);
             return 1;
         }
-        bput(&out, o, olen);
-        free(o);
+        fp = o;
+        fn = olen;
+        owned = o;
     } else if (ak == ALG_LZBITMAP) {
         char err[256];
         size_t olen = 0;
@@ -997,15 +1024,21 @@ int ae_main(int argc, char **argv) {
             free(inner.p);
             return 1;
         }
-        bput(&out, o, olen);
-        free(o);
+        fp = o;
+        fn = olen;
+        owned = o;
     } else {
         wrap_pbze(&out, inner.p, inner.n, magic, block, ak);
+        fp = out.p;
+        fn = out.n;
     }
     FILE *f = fopen(dst, "wb");
     if (!f) die(dst);
-    if (out.n > 0 && fwrite(out.p, 1, out.n, f) != out.n) die("fwrite");
+    if (fn > 0 && fwrite(fp, 1, fn, f) != fn) die("fwrite");
     fclose(f);
+    free(owned);
+    free(out.p);
+    free(inner.p);
     return 0;
 }
 
