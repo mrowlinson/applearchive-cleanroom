@@ -407,26 +407,115 @@ static void sink_put_file(stream *st, FILE *f, size_t len);
 
 /* temp output in dst directory: mkstemp sibling, rename on success,
  * unlink on any failure. atexit covers die()/exit paths in walk and
- * codecs; normal failure paths unlink + disarm explicitly. */
+ * codecs; normal failure paths unlink + disarm explicitly.
+ * Symlink dst: resolve the chain (relative targets against the
+ * link's dir) and place the temp in the TARGET's directory,
+ * renaming over the target path — the symlink stays and the
+ * target is atomically replaced (write-through effect with
+ * atomicity, as base fopen-through-link). Fallback to renaming
+ * over dst itself (replacing the link, current behavior) when
+ * dst is not a symlink, the chain is unresolvable/too long/loops,
+ * or the target's parent dir does not exist (dangling into a
+ * missing dir). Read-only target dir + existing target: mkstemp
+ * dies with die(dst) as the long-documented read-only-dir carry
+ * does for a plain existing dst (no change there). */
 static char *g_tmp_path;
 static int g_tmp_active;
 static int g_tmp_registered;
+static char *g_final_dst; /* resolved symlink target, or NULL = dst */
 static void tmp_on_exit(void) {
     if (g_tmp_active && g_tmp_path) unlink(g_tmp_path);
 }
+static char *resolve_dst_symlink(const char *dst) {
+    struct stat st;
+    char *cur;
+    int hop;
+    if (lstat(dst, &st) != 0 || !S_ISLNK(st.st_mode)) return NULL;
+    cur = strdup(dst);
+    if (!cur) return NULL;
+    for (hop = 0; hop < 40; hop++) {
+        char tgt[4096];
+        char *next;
+        ssize_t n;
+        const char *slash;
+        size_t pre;
+        if (lstat(cur, &st) != 0 || !S_ISLNK(st.st_mode)) break;
+        n = readlink(cur, tgt, sizeof tgt);
+        if (n < 0 || (size_t)n >= sizeof tgt) {
+            free(cur);
+            return NULL;
+        }
+        tgt[n] = 0;
+        if (tgt[0] == '/') {
+            next = strdup(tgt);
+        } else {
+            slash = strrchr(cur, '/');
+            if (!slash) {
+                next = strdup(tgt);
+            } else {
+                pre = (size_t)(slash - cur) + 1;
+                next = malloc(pre + (size_t)n + 1);
+                if (next) {
+                    memcpy(next, cur, pre);
+                    memcpy(next + pre, tgt, (size_t)n + 1);
+                }
+            }
+        }
+        if (!next) {
+            free(cur);
+            return NULL;
+        }
+        free(cur);
+        cur = next;
+    }
+    if (lstat(cur, &st) == 0 && S_ISLNK(st.st_mode)) {
+        free(cur); /* loop or >40 hops: keep current behavior */
+        return NULL;
+    }
+    {
+        const char *slash = strrchr(cur, '/');
+        char dirbuf[4096];
+        size_t dn;
+        if (!slash) {
+            memcpy(dirbuf, ".", 2);
+        } else if (slash == cur) {
+            memcpy(dirbuf, "/", 2);
+        } else {
+            dn = (size_t)(slash - cur);
+            if (dn >= sizeof dirbuf) {
+                free(cur);
+                return NULL;
+            }
+            memcpy(dirbuf, cur, dn);
+            dirbuf[dn] = 0;
+        }
+        if (stat(dirbuf, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            free(cur); /* dangling into a missing dir: fallback */
+            return NULL;
+        }
+    }
+    return cur;
+}
 static FILE *make_temp(const char *dst) {
-    size_t dl = strlen(dst);
-    char *tmpl = malloc(dl + 16);
+    const char *fin;
+    size_t dl;
+    char *tmpl;
+    const char *slash;
+    int fd;
+    g_final_dst = resolve_dst_symlink(dst);
+    fin = g_final_dst ? g_final_dst : dst;
+    dl = strlen(fin);
+    tmpl = malloc(dl + 16);
     if (!tmpl) die("malloc");
-    const char *slash = strrchr(dst, '/');
+    slash = strrchr(fin, '/');
     if (slash) {
-        size_t dp = (size_t)(slash - dst) + 1;
-        memcpy(tmpl, dst, dp);
+        size_t dp = (size_t)(slash - fin) + 1;
+        memcpy(tmpl, fin, dp);
         memcpy(tmpl + dp, ".aaetmpXXXXXX", 14);
     } else {
         memcpy(tmpl, ".aaetmpXXXXXX", 14);
     }
-    int fd = mkstemp(tmpl);
+    fd = mkstemp(tmpl);
     if (fd < 0) die(dst); /* same message base fopen(dst) would give */
     g_tmp_path = tmpl;
     g_tmp_active = 1;
@@ -437,7 +526,7 @@ static FILE *make_temp(const char *dst) {
     {
         struct stat st;
         mode_t m;
-        if (stat(dst, &st) == 0)
+        if (stat(fin, &st) == 0)
             m = st.st_mode & 07777;
         else {
             mode_t cur = umask(0);
@@ -455,6 +544,8 @@ static void tmp_disarm(void) {
     g_tmp_active = 0;
     free(g_tmp_path);
     g_tmp_path = NULL;
+    free(g_final_dst);
+    g_final_dst = NULL;
 }
 
 /* producer sink: append bytes to current block slot, pushing full
@@ -1632,7 +1723,7 @@ int ae_main(int argc, char **argv) {
             errno = werr;
             die("fwrite");
         }
-        if (rename(g_tmp_path, dst) != 0) {
+        if (rename(g_tmp_path, g_final_dst ? g_final_dst : dst) != 0) {
             int e = errno;
             unlink(g_tmp_path);
             tmp_disarm();

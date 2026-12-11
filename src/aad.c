@@ -2070,10 +2070,74 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     fsts[nfsts++] = k; /* flushed fwd after S-flush */
                     fails++; continue;
                 }
+                /* IO-01 streaming only: write to a unique temp in the
+                 * destination dir, rename over target only when all
+                 * DAT bytes are in (fchmod to the legacy fopen mode
+                 * before rename; xattr/times/owner stay phase-2 on
+                 * the final path, exactly as legacy, so a phase-2
+                 * XAT failure still leaves the file as legacy does).
+                 * Any mid-item failure unlinks the temp and leaves a
+                 * pre-existing target byte-untouched. Legacy (small)
+                 * path below is unchanged. A temp is renamed before
+                 * any HLC/HLNK link() from this file, so link order
+                 * is preserved. Items already renamed before a later
+                 * failure stay (whole-extract transaction out of
+                 * scope); rename replaces the inode, so a legacy
+                 * truncate's inode/xattr carryover is not kept. */
+                int use_tmp = (it->streaming && src != NULL);
                 struct stat fst;
-                if (!lstat(target, &fst) && S_ISLNK(fst.st_mode))
+                int have_fst = !lstat(target, &fst);
+                if (use_tmp && have_fst && S_ISDIR(fst.st_mode)) {
+                    /* EISDIR parity: legacy fopen("wb") fails here */
+                    if (rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
+                                (const unsigned char *)target, tlen,
+                                k, 0)) {
+                        FAIL("out of memory\n");
+                        fails++; hdr = 1; aborted = 1; break;
+                    }
+                    neis++;
+                    fails++; sfails++; continue;
+                }
+                if (!use_tmp && have_fst && S_ISLNK(fst.st_mode))
                     unlink(target); /* G3: symlink occupant silent-replace */
-                FILE *f = fopen(target, "wb");
+                char tmpath[8192];
+                FILE *f;
+                if (use_tmp) {
+                    const char *slash = strrchr(target, '/');
+                    size_t pre = slash ? (size_t)(slash - target) + 1 : 0;
+                    int tfd;
+                    if (pre + 18 >= sizeof tmpath) {
+                        FAIL("open %s\n", target);
+                        fails++; hdr = 1; aborted = 1; break;
+                    }
+                    memcpy(tmpath, target, pre);
+                    memcpy(tmpath + pre, ".aax-outtmpXXXXXX", 18);
+                    tfd = mkstemp(tmpath);
+                    if (tfd < 0) {
+                        FAIL("open %s\n", target);
+                        fails++; hdr = 1; aborted = 1; break;
+                    }
+                    {
+                        mode_t m;
+                        if (have_fst && S_ISREG(fst.st_mode))
+                            m = fst.st_mode & 07777;
+                        else {
+                            mode_t cur = umask(0);
+                            umask(cur);
+                            m = 0666 & ~cur;
+                        }
+                        (void)fchmod(tfd, m);
+                    }
+                    f = fdopen(tfd, "wb");
+                    if (!f) {
+                        close(tfd);
+                        unlink(tmpath);
+                        FAIL("open %s\n", target);
+                        fails++; hdr = 1; aborted = 1; break;
+                    }
+                } else {
+                    f = fopen(target, "wb");
+                }
                 if (!f) {
                     if (errno == EISDIR) {
                         if (rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
@@ -2096,10 +2160,20 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 else if (dl && fwrite(dd, 1, dl, f) != dl)
                     wfail = 1;
                 if (wfail) {
-                    fclose(f); FAIL("write %s\n", target);
+                    fclose(f);
+                    if (use_tmp) unlink(tmpath);
+                    FAIL("write %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
-                fclose(f);
+                if (use_tmp) {
+                    if (fclose(f) != 0 || rename(tmpath, target) != 0) {
+                        unlink(tmpath);
+                        FAIL("write %s\n", target);
+                        fails++; hdr = 1; aborted = 1; break;
+                    }
+                } else {
+                    fclose(f);
+                }
                 if (h) {
                     uint32_t hoff;
                     if (pa_push(&parena, &pa_len, &pa_cap,
@@ -2445,11 +2519,15 @@ static int extract(const Item *items, size_t nitems, const char *root,
  * during extract's DAT writes, or in blocks extract never touched):
  * stderr capture is discarded, paths created by the streaming
  * extract that did not exist before it are removed, and the legacy
- * path reruns from that tree. Known residual divergence, only when
- * a streaming write truncated a PRE-EXISTING file at the short-item
- * path of a midchain archive (legacy then leaves the truncated
- * file): accepted and documented in the lane summary; all battery
- * shapes are below the threshold and never enter this path. */
+ * path reruns from that tree. Per-file temp+rename in the streaming
+ * F path (see extract) keeps a pre-existing target byte-untouched
+ * when its own DAT write fails mid-item. Residuals: items already
+ * renamed before a later failure stay (legacy writes nothing on any
+ * failure; whole-extract transaction is out of scope), dirs created
+ * during a failed streaming extract may remain (clean_walk removes
+ * non-pre-existing ones on the fallback path), and rename replaces
+ * the inode so legacy truncate carryover (inode, unlisted xattrs,
+ * extra hardlinks) is not preserved for pre-existing targets. */
 typedef struct {
     char **v;
     size_t n, cap;
