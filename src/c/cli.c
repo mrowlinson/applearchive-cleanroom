@@ -1135,6 +1135,7 @@ static int cmd_aea_encrypt(int argc, char **argv) {
     av_push(&a, (char *)profile);
     av_opt(&a, "-a", opt_val(opts, 16, "alg"));
     av_opt(&a, "-b", opt_val(opts, 16, "block"));
+    av_opt(&a, "--threads", opt_val(opts, 16, "threads"));
     av_opt(&a, "--checksum", opt_val(opts, 16, "checksum"));
     av_opt(&a, "--padding", opt_val(opts, 16, "padding"));
     av_opt(&a, "--password", opt_val(opts, 16, "password"));
@@ -1164,18 +1165,18 @@ static int cmd_aea_decrypt(int argc, char **argv) {
     static const char *flags[] = {
         "--password", "--password-file", "--key",   "--key-value",
         "--key-file", "--recipient-priv", "--sign-pub", "--range-offset",
-        "--range-size"};
-    Opt opts[9];
+        "--range-size", "--threads"};
+    Opt opts[10];
     char err[1024], hv[8192], m[8192];
     char **pos = NULL;
     int npos = 0, r, i, rc;
     const char *src, *dst, *k;
     Argv a = {NULL, 0, 0};
-    for (i = 0; i < 9; i++) {
+    for (i = 0; i < 10; i++) {
         opts[i].flag = flags[i];
         opts[i].val = NULL;
     }
-    r = parse_kv(argc, argv, opts, 9, &pos, &npos, err, sizeof err);
+    r = parse_kv(argc, argv, opts, 10, &pos, &npos, err, sizeof err);
     if (r != 0) {
         snprintf(m, sizeof m, "aea-decrypt: %s", err);
         free(pos);
@@ -1195,17 +1196,18 @@ static int cmd_aea_decrypt(int argc, char **argv) {
     }
     av_push(&a, "aeadc");
     av_push(&a, "decrypt");
-    av_opt(&a, "--password", opt_val(opts, 9, "password"));
-    av_opt(&a, "--password-file", opt_val(opts, 9, "password-file"));
-    k = opt_val(opts, 9, "key");
+    av_opt(&a, "--password", opt_val(opts, 10, "password"));
+    av_opt(&a, "--password-file", opt_val(opts, 10, "password-file"));
+    k = opt_val(opts, 10, "key");
     if (k)
         av_opt(&a, "--key-value", hexval(k, hv, sizeof hv));
-    av_opt(&a, "--key-value", opt_val(opts, 9, "key-value"));
-    av_opt(&a, "--key", opt_val(opts, 9, "key-file"));
-    av_opt(&a, "--recipient-priv", opt_val(opts, 9, "recipient-priv"));
-    av_opt(&a, "--sign-pub", opt_val(opts, 9, "sign-pub"));
-    av_opt(&a, "--range-offset", opt_val(opts, 9, "range-offset"));
-    av_opt(&a, "--range-size", opt_val(opts, 9, "range-size"));
+    av_opt(&a, "--key-value", opt_val(opts, 10, "key-value"));
+    av_opt(&a, "--key", opt_val(opts, 10, "key-file"));
+    av_opt(&a, "--recipient-priv", opt_val(opts, 10, "recipient-priv"));
+    av_opt(&a, "--sign-pub", opt_val(opts, 10, "sign-pub"));
+    av_opt(&a, "--range-offset", opt_val(opts, 10, "range-offset"));
+    av_opt(&a, "--range-size", opt_val(opts, 10, "range-size"));
+    av_opt(&a, "--threads", opt_val(opts, 10, "threads"));
     if (strcmp(src, "-"))
         av_opt(&a, "-i", src);
     if (strcmp(dst, "-"))

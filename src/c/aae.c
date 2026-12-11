@@ -10,6 +10,9 @@
 #include <mach-o/dyld.h>
 #include <errno.h>
 #include <lzma.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -561,8 +564,7 @@ typedef size_t (*lzfse_enc_fn)(uint8_t *, size_t, const uint8_t *, size_t,
 static lzfse_enc_fn g_lzfse;
 static void *g_lzhandle;
 
-static void lzfse_init(void) {
-    if (g_lzfse) return;
+static void lzfse_init_body(void) {
     /* Portable resolve: $LZFSE_DYLIB wins; else exe-relative and
      * CWD-relative defaults (no absolute workspace paths). */
     const char *env = getenv("LZFSE_DYLIB");
@@ -607,6 +609,10 @@ static void lzfse_init(void) {
     }
 }
 
+/* dlopen init runs exactly once even when encode workers race here */
+static pthread_once_t g_lz_once = PTHREAD_ONCE_INIT;
+static void lzfse_init(void) { pthread_once(&g_lz_once, lzfse_init_body); }
+
 /* ---- lzma (pbzx): stock-packet XZ rewritten to oracle framing ---- */
 
 static size_t xz_vint(uint8_t *o, uint64_t v) {
@@ -638,7 +644,19 @@ static uint64_t xz_read_vint(const uint8_t *d, size_t *pp) {
     }
 }
 
-/* end offsets of the lzma2 data run: *eos = EOS byte end, return = pad end */
+/* Parallel-lzma error capture: failures record the exact serial
+ * stderr text (no newline) here instead of exiting in a worker; the
+ * serial path prints + exits with identical bytes at its call site. */
+static _Thread_local char g_xz_err[160];
+static void xz_set_err(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_xz_err, sizeof g_xz_err, fmt, ap);
+    va_end(ap);
+}
+
+/* end offsets of the lzma2 data run: *eos = EOS byte end, return = pad end;
+ * (size_t)-1 on error (g_xz_err set) */
 static size_t xz_lzma2_end(const uint8_t *xz, size_t start, size_t *eos) {
     size_t q = start;
     for (;;) {
@@ -647,8 +665,8 @@ static size_t xz_lzma2_end(const uint8_t *xz, size_t start, size_t *eos) {
             *eos = q;
             while ((q - start) % 4) {
                 if (xz[q] != 0) {
-                    fprintf(stderr, "bad lzma2 pad\n");
-                    exit(1);
+                    xz_set_err("bad lzma2 pad");
+                    return (size_t)-1;
                 }
                 q++;
             }
@@ -665,37 +683,46 @@ static size_t xz_lzma2_end(const uint8_t *xz, size_t start, size_t *eos) {
             if (rs >= 2) q += 1;
             q += cs;
         } else {
-            fprintf(stderr, "bad lzma2 ctrl %u\n", ctrl);
-            exit(1);
+            xz_set_err("bad lzma2 ctrl %u", ctrl);
+            return (size_t)-1;
         }
     }
 }
 
-static void xz_fail(const char *m) {
-    fprintf(stderr, "oracle_xz: %s\n", m);
-    exit(1);
-}
+static void xz_fail(const char *m) { xz_set_err("oracle_xz: %s", m); }
 
 /* rewrite one single-block stock preset-6 check-none XZ to oracle form */
 static uint8_t *oracle_xz(const uint8_t *xz, size_t xzn, size_t unc,
                            size_t *out_len) {
     static const uint8_t kMagic[6] = {0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00};
-    if (xzn < 12 || memcmp(xz, kMagic, 6) || xz[6] || xz[7])
+    if (xzn < 12 || memcmp(xz, kMagic, 6) || xz[6] || xz[7]) {
         xz_fail("not check-none XZ");
+        return NULL;
+    }
     size_t pos = 12;
     size_t hlen = ((size_t)xz[pos] + 1) * 4;
     uint8_t flags = xz[pos + 1];
-    if ((flags & 0x3C) || (flags & 3)) xz_fail("multi-filter block");
+    if ((flags & 0x3C) || (flags & 3)) {
+        xz_fail("multi-filter block");
+        return NULL;
+    }
     size_t p = pos + 2;
     if (flags & 0x40) xz_read_vint(xz, &p);
     if (flags & 0x80) xz_read_vint(xz, &p);
-    if (xz[p] != 0x21) xz_fail("not LZMA2");
+    if (xz[p] != 0x21) {
+        xz_fail("not LZMA2");
+        return NULL;
+    }
     size_t fsize = xz[p + 1];
     const uint8_t *dc = xz + p + 2;
     size_t data_start = pos + hlen;
     size_t eos_end, data_end;
     data_end = xz_lzma2_end(xz, data_start, &eos_end);
-    if (data_end % 4) xz_fail("misaligned lzma2");
+    if (data_end == (size_t)-1) return NULL; /* g_xz_err already set */
+    if (data_end % 4) {
+        xz_fail("misaligned lzma2");
+        return NULL;
+    }
     size_t lzlen = data_end - data_start;
     size_t comp = eos_end - data_start;
     size_t ob0 = unc >= ((size_t)1 << 21) ? 4 : ((unc < 128 && comp < 128) ? 2 : 3);
@@ -714,7 +741,11 @@ static uint8_t *oracle_xz(const uint8_t *xz, size_t xzn, size_t unc,
     bputc(&o, 0x01);
     bput(&o, dc, fsize);
     while (o.n - hstart < ohlen - 4) bputc(&o, 0);
-    if (o.n - hstart != ohlen - 4) xz_fail("header overflow");
+    if (o.n - hstart != ohlen - 4) {
+        xz_fail("header overflow");
+        free(o.p);
+        return NULL;
+    }
     uint32_t hc = (uint32_t)crc32(0L, o.p + hstart, (uInt)(ohlen - 4));
     bu32le(&o, hc);
     /* reserve the lzma2 data span in place; filled by one memcpy at
@@ -750,7 +781,8 @@ static uint8_t *oracle_xz(const uint8_t *xz, size_t xzn, size_t unc,
     return o.p;
 }
 
-/* stock preset-6 check-none XZ of chunk, rewritten to oracle framing */
+/* stock preset-6 check-none XZ of chunk, rewritten to oracle framing;
+ * NULL on failure (g_xz_err holds the exact serial message) */
 static uint8_t *xz_encode(const uint8_t *ch, size_t n, size_t *out_len) {
     size_t bound = lzma_stream_buffer_bound(n);
     uint8_t *std = malloc(bound ? bound : 1);
@@ -759,8 +791,9 @@ static uint8_t *xz_encode(const uint8_t *ch, size_t n, size_t *out_len) {
     lzma_ret r = lzma_easy_buffer_encode(6, LZMA_CHECK_NONE, NULL, ch, n,
                                          std, &opos, bound);
     if (r != LZMA_OK) {
-        fprintf(stderr, "lzma_easy_buffer_encode: %d\n", r);
-        exit(1);
+        xz_set_err("lzma_easy_buffer_encode: %d", (int)r);
+        free(std);
+        return NULL;
     }
     uint8_t *rw = oracle_xz(std, opos, n, out_len);
     free(std);
@@ -802,7 +835,138 @@ static size_t block_cap(alg_kind ak, size_t n) {
  * Store rule unchanged: kept iff cn!=0 and cn*16 <= n*15 (zlib encode
  * failure stores). Header layout/order and block boundaries unchanged:
  * magic | (0,ul,0,cl,payload) per block. */
-static void wrap_pbze(buf *out, const uint8_t *inner, size_t ilen,
+/* ---- --threads sanitize/resolve ----
+ * Today's ae_main parse accepts any --threads token silently and
+ * encodes serially. Preserve acceptance: garbage/<=0 -> 1 (today's
+ * effective serial behavior), >64 -> 64. Absent -> online cores
+ * capped at 8 (oracle-default aa -t behavior). Bytes never depend
+ * on N: per-block results are concatenated in index order. */
+static int thr_sanitize(const char *s) {
+    char *e = NULL;
+    long v = strtol(s, &e, 10);
+    if (e == s || !e || *e) return 1;
+    if (v <= 0) return 1;
+    if (v > 64) v = 64;
+    return (int)v;
+}
+
+static int thr_resolve(long given) {
+    if (given >= 0) return (int)given;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 1;
+    if (n > 8) n = 8;
+    return (int)n;
+}
+
+/* Parallel pbze pool: blocks dispatched by index (atomic counter),
+ * each encoded by a worker into its own malloc'd buffer (caps as the
+ * serial path), joined in index order. lzfse_encode_buffer (NULL
+ * scratch, per-call state), zlib compress2 (local z_stream) and
+ * lzma_easy_buffer_encode (local lzma_stream) are per-call APIs.
+ * On failure the lowest-index error wins, exact serial message,
+ * nothing written to out (ae_main fopens dst only after wrap). */
+typedef struct {
+    const uint8_t *inner;
+    size_t ilen, blocksize, nch;
+    alg_kind ak;
+    uint8_t **pay;
+    size_t *cl;
+    int *fail;
+    char (*err)[160];
+    _Atomic size_t next;
+} pbze_job;
+
+static void *pbze_worker(void *arg) {
+    pbze_job *j = arg;
+    for (;;) {
+        size_t i =
+            atomic_fetch_add_explicit(&j->next, 1, memory_order_relaxed);
+        if (i >= j->nch) break;
+        size_t off = i * j->blocksize;
+        size_t n = j->ilen - off > j->blocksize ? j->blocksize
+                                                 : j->ilen - off;
+        size_t cap = block_cap(j->ak, n);
+        const uint8_t *ch = j->inner + off;
+        uint8_t *dst = malloc(cap ? cap : 1);
+        size_t cn = 0;
+        int stored = 1;
+        if (!dst) {
+            j->fail[i] = 1;
+            snprintf(j->err[i], sizeof j->err[i], "malloc: %s",
+                     strerror(ENOMEM));
+            continue;
+        }
+        switch (j->ak) {
+        case ALG_LZFSE:
+            cn = g_lzfse(dst, cap, ch, n, NULL);
+            stored = (!cn || (uint64_t)cn * 16 > (uint64_t)n * 15);
+            break;
+        case ALG_ZLIB: {
+            uLongf zl = (uLongf)cap;
+            if (compress2(dst, &zl, ch, (uLong)n, 5) == Z_OK) {
+                cn = (size_t)zl;
+                stored = ((uint64_t)cn * 16 > (uint64_t)n * 15);
+            }
+            break;
+        }
+        case ALG_LZMA: {
+            size_t xcn = 0;
+            uint8_t *tmp = xz_encode(ch, n, &xcn);
+            if (!tmp) {
+                j->fail[i] = 1;
+                snprintf(j->err[i], sizeof j->err[i], "%s", g_xz_err);
+                free(dst);
+                continue;
+            }
+            cn = xcn;
+            stored = ((uint64_t)cn * 16 > (uint64_t)n * 15);
+            if (!stored) {
+                if (cn > cap) {
+                    uint8_t *bigger = realloc(dst, cn);
+                    if (!bigger) {
+                        j->fail[i] = 1;
+                        snprintf(j->err[i], sizeof j->err[i],
+                                 "realloc: %s", strerror(ENOMEM));
+                        free(tmp);
+                        free(dst);
+                        continue;
+                    }
+                    dst = bigger;
+                    cap = cn;
+                }
+                memcpy(dst, tmp, cn);
+            }
+            free(tmp);
+            break;
+        }
+        default:
+            break;
+        }
+        if (stored) {
+            /* caps for the pbze algs are all >= n, so the plain copy
+             * always fits dst (serial bneed guard kept for safety) */
+            if (n > cap) {
+                uint8_t *bigger = realloc(dst, n);
+                if (!bigger) {
+                    j->fail[i] = 1;
+                    snprintf(j->err[i], sizeof j->err[i], "realloc: %s",
+                             strerror(ENOMEM));
+                    free(dst);
+                    continue;
+                }
+                dst = bigger;
+            }
+            if (n) memcpy(dst, ch, n);
+            j->cl[i] = n;
+        } else {
+            j->cl[i] = cn;
+        }
+        j->pay[i] = dst;
+    }
+    return NULL;
+}
+
+static void wrap_pbze_serial(buf *out, const uint8_t *inner, size_t ilen,
                       const char *magic, size_t blocksize, alg_kind ak) {
     size_t nch = (ilen + blocksize - 1) / blocksize;
     size_t i, total;
@@ -852,6 +1016,10 @@ static void wrap_pbze(buf *out, const uint8_t *inner, size_t ilen,
         case ALG_LZMA: {
             size_t xcn = 0;
             uint8_t *tmp = xz_encode(ch, n, &xcn);
+            if (!tmp) {
+                fprintf(stderr, "%s\n", g_xz_err);
+                exit(1);
+            }
             cn = xcn;
             stored = ((uint64_t)cn * 16 > (uint64_t)n * 15);
             if (!stored) {
@@ -874,6 +1042,82 @@ static void wrap_pbze(buf *out, const uint8_t *inner, size_t ilen,
         stbe32(out->p + hdr + 12, (uint32_t)cl);
         out->n = pay_pos + cl;
     }
+}
+
+/* pbze dispatcher: N=1 (or single block) keeps the serial path
+ * byte-for-byte; N>1 runs the worker pool and assembles in index
+ * order -- identical bytes, parallel encode. */
+static void wrap_pbze(buf *out, const uint8_t *inner, size_t ilen,
+                      const char *magic, size_t blocksize, alg_kind ak,
+                      int nthreads) {
+    size_t nch = (ilen + blocksize - 1) / blocksize;
+    if (nch == 0) nch = 1;
+    if (nthreads <= 1 || nch <= 1) {
+        wrap_pbze_serial(out, inner, ilen, magic, blocksize, ak);
+        return;
+    }
+    if (ak == ALG_LZFSE) lzfse_init(); /* serial pre-init (pthread_once) */
+    pbze_job j;
+    j.inner = inner;
+    j.ilen = ilen;
+    j.blocksize = blocksize;
+    j.nch = nch;
+    j.ak = ak;
+    j.pay = calloc(nch, sizeof *j.pay);
+    j.cl = calloc(nch, sizeof *j.cl);
+    j.fail = calloc(nch, sizeof *j.fail);
+    j.err = calloc(nch, sizeof *j.err);
+    if (!j.pay || !j.cl || !j.fail || !j.err) {
+        free(j.pay);
+        free(j.cl);
+        free(j.fail);
+        free(j.err);
+        die("calloc");
+    }
+    atomic_init(&j.next, 0);
+    size_t want = (size_t)nthreads < nch ? (size_t)nthreads : nch;
+    pthread_t tids[64];
+    size_t created = 0;
+    for (size_t t = 1; t < want; t++) {
+        if (pthread_create(&tids[created], NULL, pbze_worker, &j) != 0)
+            break;
+        created++;
+    }
+    pbze_worker(&j); /* main thread drains the queue too */
+    for (size_t t = 0; t < created; t++) pthread_join(tids[t], NULL);
+    for (size_t i = 0; i < nch; i++) {
+        if (j.fail[i]) {
+            char msg[160];
+            snprintf(msg, sizeof msg, "%s", j.err[i]);
+            for (size_t k = 0; k < nch; k++) free(j.pay[k]);
+            free(j.pay);
+            free(j.cl);
+            free(j.fail);
+            free(j.err);
+            fprintf(stderr, "%s\n", msg);
+            exit(1);
+        }
+    }
+    size_t total = 4 + 8;
+    for (size_t i = 0; i < nch; i++) sat_add(&total, 16 + j.cl[i]);
+    if (total != SIZE_MAX) bgrow_to(out, total);
+    bput(out, magic, 4);
+    bbe32(out, 0);
+    bbe32(out, (uint32_t)blocksize);
+    for (size_t i = 0; i < nch; i++) {
+        size_t off = i * blocksize;
+        size_t n = ilen - off > blocksize ? blocksize : ilen - off;
+        bbe32(out, 0);
+        bbe32(out, (uint32_t)n);
+        bbe32(out, 0);
+        bbe32(out, (uint32_t)j.cl[i]);
+        if (j.cl[i]) bput(out, j.pay[i], j.cl[i]);
+        free(j.pay[i]);
+    }
+    free(j.pay);
+    free(j.cl);
+    free(j.fail);
+    free(j.err);
 }
 
 /* encode.py ^([0-9]+)([bkmg]?)$ lowercase-only; checked math (no ULL
@@ -914,13 +1158,21 @@ bad:
 int ae_main(int argc, char **argv) {
     const char *src = NULL, *dst = NULL, *alg = "lzfse";
     size_t block = 4 * 1024 * 1024;
+    long thr_given = -1; /* -1 = --threads absent (resolve to cores<=8) */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--alg") && i + 1 < argc)
             alg = argv[++i];
         else if (!strcmp(argv[i], "--block") && i + 1 < argc)
             block = parse_size(argv[++i]);
-        else if (!strcmp(argv[i], "--threads"))
-            i++; /* accepted, deterministic single-threaded */
+        else if (!strcmp(argv[i], "--threads")) {
+            /* any value accepted silently (today's parse); bytes
+             * never depend on N. Missing value: today's silent i++
+             * accept, mapped to serial 1. */
+            if (i + 1 < argc)
+                thr_given = thr_sanitize(argv[++i]);
+            else
+                thr_given = 1;
+        }
         else if (!src)
             src = argv[i];
         else if (!dst)
@@ -990,6 +1242,12 @@ int ae_main(int argc, char **argv) {
         fp = inner.p;
         fn = inner.n;
     } else if (ak == ALG_LZ4) {
+        /* lz4 stays serial (audit): lz4c.c's table is a per-call heap
+         * context (thread-safe), but it exposes no per-block API and
+         * its gpos-absolute semantics forbid slicing blocks in aae.c
+         * (outside territory). One whole-buffer call, as today. The
+         * whole-stream lzraven/lzbitmap wraps below likewise stay
+         * serial. Bytes are N-invariant trivially on these paths. */
         size_t nch = 0;
         lz4_chunk *chs = lz4_encode_all(inner.p, inner.n, block, &nch);
         size_t olen = 0;
@@ -1028,7 +1286,8 @@ int ae_main(int argc, char **argv) {
         fn = olen;
         owned = o;
     } else {
-        wrap_pbze(&out, inner.p, inner.n, magic, block, ak);
+        wrap_pbze(&out, inner.p, inner.n, magic, block, ak,
+                  thr_resolve(thr_given));
         fp = out.p;
         fn = out.n;
     }
