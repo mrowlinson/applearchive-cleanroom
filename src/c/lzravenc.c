@@ -305,7 +305,19 @@ static int slice_disposition(const uint8_t *d, size_t n, size_t *payn,
     } else {
         /* raw store: all-zero n <= RV_RAW_MAX, any non-zero slice
          * (n >= 64 non-zero is STORED-GUESS, proto gap kept loud:
-         * byte-identical iff the oracle stores this input) */
+         * byte-identical iff the oracle stores this input).
+         * Boundary (clean6 bed Q1 + lane probe2, CT stream vs C
+         * harness, sizes 0..2000): match iff n < 64, all-zero
+         * 64..820, or the oracle itself stores the slice (random
+         * 64..2000, text-64). Non-zero n >= 64 that the oracle
+         * compresses (byte/period repeats, text >= 100, mixed
+         * random/zero halves, structured AAR inners: 217B inner ->
+         * 168B oracle stream, plen 152 store=0) mismatches: no
+         * framed attempt is made here (payn = n), so the wrap
+         * 15/16 rule can only store raw. Closing this class needs
+         * the general match/bitstream encoder, not a disposition
+         * tweak; forcing the stored payload into a frame would
+         * break the pinned random/greet stored cells. */
         *payn = n;
         *store = 1;
     }
