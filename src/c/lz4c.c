@@ -107,40 +107,44 @@ static void oneed(obuf *o, size_t x) {
     }
 }
 
-static void oput(obuf *o, const void *s, size_t len) {
-    oneed(o, len);
-    memcpy(o->p + o->n, s, len);
-    o->n += len;
-}
-
-static void oputc(obuf *o, uint8_t c) { oput(o, &c, 1); }
-
+/* EN-23: one capacity ensure for the whole sequence, then direct
+ * writes -- same byte order as the old per-byte oputc drip. */
 static void emit_seq(obuf *o, const uint8_t *lit, size_t litn, size_t ml,
                      uint32_t off) {
     size_t tml = ml ? ml - 4 : 0;
-    oputc(o, (uint8_t)(((litn < 15 ? litn : 15) << 4) |
-                       (tml < 15 ? tml : 15)));
+    size_t lext = litn >= 15 ? (litn - 15) / 255 + 1 : 0;
+    size_t mext = (ml && tml >= 15) ? (tml - 15) / 255 + 1 : 0;
+    size_t need = 1 + lext + litn + (ml ? 2 + mext : 0);
+    uint8_t *q;
+    oneed(o, need);
+    q = o->p + o->n;
+    *q++ = (uint8_t)(((litn < 15 ? litn : 15) << 4) |
+                     (tml < 15 ? tml : 15));
     if (litn >= 15) {
         size_t x = litn - 15;
         while (x >= 255) {
-            oputc(o, 255);
+            *q++ = 255;
             x -= 255;
         }
-        oputc(o, (uint8_t)x);
+        *q++ = (uint8_t)x;
     }
-    if (litn) oput(o, lit, litn);
+    if (litn) {
+        memcpy(q, lit, litn);
+        q += litn;
+    }
     if (ml) {
-        oputc(o, (uint8_t)(off & 0xFF));
-        oputc(o, (uint8_t)((off >> 8) & 0xFF));
+        *q++ = (uint8_t)(off & 0xFF);
+        *q++ = (uint8_t)((off >> 8) & 0xFF);
         if (tml >= 15) {
             size_t x = tml - 15;
             while (x >= 255) {
-                oputc(o, 255);
+                *q++ = 255;
                 x -= 255;
             }
-            oputc(o, (uint8_t)x);
+            *q++ = (uint8_t)x;
         }
     }
+    o->n = (size_t)(q - o->p);
 }
 
 lz4_chunk *lz4_encode_all(const uint8_t *inner, size_t ilen, size_t blocksize, size_t *nch) {
@@ -157,6 +161,9 @@ lz4_chunk *lz4_encode_all(const uint8_t *inner, size_t ilen, size_t blocksize, s
     lz4_chunk *chs = calloc(nchs ? nchs : 1, sizeof(lz4_chunk));
     if (!chs) exit(1);
     size_t ci = 0;
+    /* EN-10: obuf hoisted out of the chunk loop; capacity is kept
+     * across chunks (reset n=0 per chunk, copy the chunk out once). */
+    obuf o = {0};
     for (size_t bi = 0; bi < nblk; bi++) {
       /* EN-21: calloc already zeroed the table; only later blocks
        * need the per-block reset memset. */
@@ -173,7 +180,7 @@ lz4_chunk *lz4_encode_all(const uint8_t *inner, size_t ilen, size_t blocksize, s
         uint32_t FBOUND = (uint32_t)(base + n - 125); /* A: anchor-rem>=129 */
         uint32_t BBOUND = (uint32_t)(base + n - 122); /* B: gpos-rem>=126 */
         uint32_t LIMB = (uint32_t)(base + n - 121);
-        obuf o = {0};
+        o.n = 0;
         size_t anchor = 0, ip = 0;
         while (ip < n) {
             uint32_t gpos = (uint32_t)(base + ip);
@@ -301,10 +308,13 @@ lz4_chunk *lz4_encode_all(const uint8_t *inner, size_t ilen, size_t blocksize, s
         }
         emit_seq(&o, inner + base + anchor, base + n - (base + anchor), 0, 0);
         chs[ci].unc = n;
-        chs[ci].blk = o.p ? o.p : calloc(1, 1);
+        chs[ci].blk = malloc(o.n ? o.n : 1);
+        if (!chs[ci].blk) exit(1);
+        if (o.n) memcpy(chs[ci].blk, o.p, o.n);
         chs[ci].blen = o.n;
       }
     }
+    free(o.p);
     free(t.tab);
     *nch = nchs;
     return chs;
