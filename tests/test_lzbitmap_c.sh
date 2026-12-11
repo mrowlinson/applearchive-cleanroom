@@ -123,26 +123,30 @@ echo "== .aar corpus cells (oracle vs py vs C + pins) =="
 . "$HERE/builders-lzbitmap.sh"
 build_lzbitmap_corpus
 cell() { # $1=name $2=block
-  "$ORACLE" archive -a lzbitmap -t 1 ${2:+-b "$2"} -d "$W/in/$1" -o "$W/$1.expect.aar" 2>"$W/$1.ora.err" || { echo "FAIL $1 oracle-exit=$?"; fail=1; return; }
-  python3 "$ROOT/src/encode.py" "$W/in/$1" "$W/$1.py.aar" --alg lzbitmap ${2:+--block "$2"} 2>"$W/$1.py.err"; prc=$?
-  "$CLI" aar-encode --alg lzbitmap ${2:+--block "$2"} "$W/in/$1" "$W/$1.c.aar" 2>"$W/$1.c.err"; crc=$?
+  _n=$1; _b=$2
+  if [ -n "$_b" ]; then set -- -b "$_b"; else set --; fi
+  "$ORACLE" archive -a lzbitmap -t 1 "$@" -d "$W/in/$_n" -o "$W/$_n.expect.aar" 2>"$W/$_n.ora.err" || { echo "FAIL $_n oracle-exit=$?"; fail=1; return; }
+  set --
+  [ -n "$_b" ] && set -- --block "$_b"
+  python3 "$ROOT/src/encode.py" "$W/in/$_n" "$W/$_n.py.aar" --alg lzbitmap "$@" 2>"$W/$_n.py.err"; prc=$?
+  "$CLI" aar-encode --alg lzbitmap "$@" "$W/in/$_n" "$W/$_n.c.aar" 2>"$W/$_n.c.err"; crc=$?
   if [ "$prc" = 0 ] && [ "$crc" = 0 ]; then
-    cmp -s "$W/$1.expect.aar" "$W/$1.py.aar" || { echo "FAIL $1 py!=oracle"; fail=1; return; }
-    cmp -s "$W/$1.py.aar" "$W/$1.c.aar" || { echo "FAIL $1 C!=py"; fail=1; return; }
-    chk "$1.bm" sha "$(sha "$W/$1.c.aar")" "$(sz "$W/$1.c.aar")"
-    rm -rf "$W/rt/$1"; mkdir -p "$W/rt/$1"
-    "$ORACLE" extract -i "$W/$1.c.aar" -d "$W/rt/$1" 2>>"$W/$1.ora.err" || { echo "FAIL $1 roundtrip-exit=$?"; fail=1; }
+    cmp -s "$W/$_n.expect.aar" "$W/$_n.py.aar" || { echo "FAIL $_n py!=oracle"; fail=1; return; }
+    cmp -s "$W/$_n.py.aar" "$W/$_n.c.aar" || { echo "FAIL $_n C!=py"; fail=1; return; }
+    chk "$_n.bm" sha "$(sha "$W/$_n.c.aar")" "$(sz "$W/$_n.c.aar")"
+    rm -rf "$W/rt/$_n"; mkdir -p "$W/rt/$_n"
+    "$ORACLE" extract -i "$W/$_n.c.aar" -d "$W/rt/$_n" 2>>"$W/$_n.ora.err" || { echo "FAIL $_n roundtrip-exit=$?"; fail=1; }
   elif [ "$prc" = 1 ] && [ "$crc" = 2 ]; then
     # Unified CLI wrap: exit 2 + "aae-cli: aar-encode --alg lzbitmap: <marker>".
-    if ! grep -q "lzbitmap match-class" "$W/$1.py.err"; then
-      echo "FAIL $1 py refusal without marker"; fail=1; return
+    if ! grep -q "lzbitmap match-class" "$W/$_n.py.err"; then
+      echo "FAIL $_n py refusal without marker"; fail=1; return
     fi
-    if ! grep -q "^aae-cli: aar-encode --alg lzbitmap: .*lzbitmap match-class" "$W/$1.c.err"; then
-      echo "FAIL $1 C refusal without wrapped marker: [$(cat "$W/$1.c.err")]"; fail=1; return
+    if ! grep -q "^aae-cli: aar-encode --alg lzbitmap: .*lzbitmap match-class" "$W/$_n.c.err"; then
+      echo "FAIL $_n C refusal without wrapped marker: [$(cat "$W/$_n.c.err")]"; fail=1; return
     fi
-    chk "$1.bm" refuse "refused" "$(sz "$W/$1.expect.aar")"
+    chk "$_n.bm" refuse "refused" "$(sz "$W/$_n.expect.aar")"
   else
-    echo "FAIL $1 rc py=$prc C=$crc"; fail=1; return
+    echo "FAIL $_n rc py=$prc C=$crc"; fail=1; return
   fi
 }
 cell empty1 ""
