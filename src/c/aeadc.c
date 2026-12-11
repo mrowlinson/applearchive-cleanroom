@@ -1952,13 +1952,17 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     int nnt = thr_resolve(o->threads);
     int profile = o->profile;
     if (profile < 0 || profile > 5) return fail("bad profile");
-    if (o->block_size == 0) return fail("bad block size");
+    /* P3: block sizes are u32 in the format; >u32 cannot be
+     * represented (was silently truncated into the header). */
+    if (o->block_size == 0 || o->block_size > 0xFFFFFFFFull)
+        return fail("bad block size");
     char comp = o->comp;
     if (comp != '-' && comp != 'z' && comp != 'x' && comp != '4' && comp != 'e')
         return fail("bad algorithm");
     int ckalg = o->ckalg;
     if (ckalg < 0 || ckalg > 2) return fail("bad checksum");
-    if (o->block_size == 0) return fail("bad block size");
+    if (o->block_size == 0 || o->block_size > 0xFFFFFFFFull)
+        return fail("bad block size");
     uint64_t padq = o->padq;
     if (padq != 0 && padq < 16) return fail("bad padding (must be 0/none or >= 16)");
     int sstr = 0; /* pinned (proto v1/v2: scrypt strength 0 on encrypt) */
@@ -3471,7 +3475,8 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
     p256_init();
     int profile = o->profile;
     if (profile < 0 || profile > 5) return fail("bad profile");
-    if (o->block_size == 0) return fail("bad block size");
+    if (o->block_size == 0 || o->block_size > 0xFFFFFFFFull)
+        return fail("bad block size"); /* P3: u32 format field */
     char comp = o->comp;
     if (comp != '-' && comp != 'z' && comp != 'x' && comp != '4' &&
         comp != 'e')
@@ -4849,6 +4854,10 @@ static int do_encrypt(int argc, char **argv) {
     if (fnb) { o.nmacs = fnb; o.nmacs_len = fnn; }
     if (fsmacs && parse_key_value(fsmacs, &fmb, &fmn)) goto efin;
     if (fmb) { o.smacs = fmb; o.smacs_len = fmn; }
+    /* P3: oversized block_size errors here (existing bad-block class,
+     * rc 1 via efin) instead of the old whole-buffer fallback that
+     * read the whole input and truncated the u32 header field. */
+    if (o.block_size > 0xFFFFFFFFull) { fail("bad block size"); goto efin; }
     /* Streaming encrypt engages at >=8MiB seekable input (P2; was
      * 64MiB when pass 1 also spooled segments write+read). Legacy
      * whole-buffer only below 8MiB. Bytes identical either way. */
@@ -4868,7 +4877,7 @@ static int do_encrypt(int argc, char **argv) {
     }
     if (!streamed) {
         uint8_t *b = NULL; size_t bl = 0;
-        if (inf) { /* oversize block: whole-buffer fallback path */
+        if (inf) { /* below engage threshold: whole-buffer path */
             data = read_stream_all(inf, &dl);
             close_input_stream(inf, inspool); inf = NULL; inspool = NULL;
             if (!data) { fail("out of memory"); goto efin; }
