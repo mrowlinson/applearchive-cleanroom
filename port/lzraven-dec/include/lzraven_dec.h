@@ -44,13 +44,19 @@ int lzraven_is_stream(const uint8_t *src, size_t src_len);
 
 /* Exact decoded length of a complete stream, without decoding the data:
  * walks the block headers and reads each coded block's size field (a few
- * rANS words per 512 KiB block). Validates framing only; a corrupt
- * entropy payload is only caught by lzraven_decode. *out_len = 0 for the
- * valid empty stream (12 bytes: header + terminator). */
+ * rANS words per 512 KiB block). Validates framing plus each coded
+ * block's prologue consistency (payload word alignment, the decoded-size
+ * field range, and word-stream sufficiency for the prologue), so it can
+ * return LZRAVEN_E_CORRUPT for a stream whose framing is intact but
+ * whose prologue is inconsistent; other corrupt entropy payloads are
+ * only caught by lzraven_decode. *out_len is set to 0 on every error
+ * return when out_len is non-NULL. *out_len = 0 also for the valid
+ * empty stream (12 bytes: header + terminator). */
 int lzraven_decoded_size(const uint8_t *src, size_t src_len, size_t *out_len);
 
 /* Decode a complete stream into dst. On success returns LZRAVEN_OK and
- * sets *out_len to the bytes written (0 for the empty stream). scratch
+ * sets *out_len to the bytes written (0 for the empty stream); on any
+ * error *out_len is set to 0 when out_len is non-NULL. scratch
  * may be NULL (the decoder mallocs lzraven_decode_scratch_size() bytes and
  * frees them) or caller memory of at least that size. dst may be NULL
  * only when dst_cap == 0. Never writes past dst + dst_cap; on any error

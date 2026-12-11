@@ -12,14 +12,10 @@
 #define LZRAVEN_SCOPE_MAX 820
 
 /* Encode one raw slice -> malloc'd raven stream (*on bytes). NULL on
- * refusal (n all-zeros past scope); err gets "zeros N=%zu beyond
- * proto scope 820". aae prefixes "lzraven unclosed input: ". */
+ * refusal (n all-zeros past scope, slice too large for the f3 field,
+ * or OOM); err gets the reason ("zeros N=%zu beyond proto scope 820",
+ * "lzraven: slice %zu too large for f3 field", or
+ * "lzraven: out of memory"). aae prefixes "lzraven unclosed input: ". */
 uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
                                char *err, size_t errcap);
-
-/* Outer pbzm framing: per-block stream + 15/16 store rule (mirrors
- * lzraven.wrap_pbzm + rb2.frame). NULL on refusal (err set). */
-uint8_t *lzraven_wrap_pbzm(const uint8_t *inner, size_t ilen,
-                           size_t blocksize, size_t *on,
-                           char *err, size_t errcap);
 #endif

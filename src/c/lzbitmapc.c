@@ -83,8 +83,7 @@ static ge *gget_u(gmap *g, uint32_t key, uint32_t *used, size_t *nused,
  * cleared via used-slot lists between windows; no per-chunk
  * calloc/free. slot4[i] = m4 slot of the 4-gram at window offset i. */
 typedef struct {
-    gmap m4, m3;
-    ge *a2;
+    gmap m4, m3, a2;
     uint32_t *used4, *used3, *used2;
     size_t nused4, nused3, nused2;
     uint32_t *slot4;
@@ -100,34 +99,53 @@ static int ws_bits(size_t maxm) {
     return bits;
 }
 
-static void ws_init(zbm_ws *ws, size_t maxm) {
-    int bits = ws_bits(maxm);
-    size_t cap = (size_t)1 << bits;
+static void ws_free(zbm_ws *ws);
+
+/* Returns 0 on success, -1 on OOM/oversize (ws fully freed+zeroed).
+ * The a2 2gram map is an open-addressing gmap sized like m4/m3
+ * (cap from maxm) instead of a fixed 65536-entry direct table:
+ * distinct 2grams in a window <= maxm, so cap >= 2*maxm keeps the
+ * load factor <= 1/2 exactly as for m4/m3. */
+static int ws_init(zbm_ws *ws, size_t maxm) {
+    int bits;
+    size_t cap, n1, n2, bytes, elems;
+    if (!maxm || maxm > SIZE_MAX / 64) return -1;
+    bits = ws_bits(maxm);
+    cap = (size_t)1 << bits;
     ws->m4.t = calloc(cap, sizeof(ge));
     ws->m3.t = calloc(cap, sizeof(ge));
-    ws->a2 = calloc(65536, sizeof(ge));
+    ws->a2.t = calloc(cap, sizeof(ge));
     ws->used4 = malloc(maxm * sizeof *ws->used4);
     ws->used3 = malloc(maxm * sizeof *ws->used3);
     ws->used2 = malloc(maxm * sizeof *ws->used2);
     ws->slot4 = malloc(maxm * sizeof *ws->slot4);
-    if (!ws->m4.t || !ws->m3.t || !ws->a2 || !ws->used4 || !ws->used3 ||
+    if (!ws->m4.t || !ws->m3.t || !ws->a2.t || !ws->used4 || !ws->used3 ||
         !ws->used2 || !ws->slot4) {
-        fprintf(stderr, "lzbitmap: out of memory\n");
-        exit(1);
+        ws_free(ws);
+        memset(ws, 0, sizeof *ws);
+        return -1;
     }
     ws->m4.mask = cap - 1;
     ws->m3.mask = cap - 1;
+    ws->a2.mask = cap - 1;
     ws->nused4 = ws->nused3 = ws->nused2 = 0;
     ws->maxm = maxm;
     ws->arena = NULL;
     /* dp arena (EN-02/EN-27): one block sliced per array. */
-    size_t n1 = maxm + 1, n2 = maxm + 2;
-    size_t bytes = (4 * n1 + 2 * n2) * sizeof(int64_t) +
-                   maxm * sizeof(uint32_t);
+    n1 = maxm + 1;
+    n2 = maxm + 2;
+    elems = 4 * n1 + 2 * n2;
+    if (elems > (SIZE_MAX - maxm * sizeof(uint32_t)) / sizeof(int64_t)) {
+        ws_free(ws);
+        memset(ws, 0, sizeof *ws);
+        return -1;
+    }
+    bytes = elems * sizeof(int64_t) + maxm * sizeof(uint32_t);
     ws->arena = malloc(bytes);
     if (!ws->arena) {
-        fprintf(stderr, "lzbitmap: out of memory\n");
-        exit(1);
+        ws_free(ws);
+        memset(ws, 0, sizeof *ws);
+        return -1;
     }
     int64_t *p64 = (int64_t *)ws->arena;
     ws->f = p64;
@@ -137,12 +155,13 @@ static void ws_init(zbm_ws *ws, size_t maxm) {
     ws->hv = ws->se + n1;
     ws->he = ws->hv + n2;
     ws->flat = (uint32_t *)(ws->he + n2);
+    return 0;
 }
 
 static void ws_free(zbm_ws *ws) {
     free(ws->m4.t);
     free(ws->m3.t);
-    free(ws->a2);
+    free(ws->a2.t);
     free(ws->used4);
     free(ws->used3);
     free(ws->used2);
@@ -156,7 +175,7 @@ static void ws_clear13(zbm_ws *ws) {
     for (size_t i = 0; i < ws->nused3; i++)
         memset(&ws->m3.t[ws->used3[i]], 0, sizeof(ge));
     for (size_t i = 0; i < ws->nused2; i++)
-        memset(&ws->a2[ws->used2[i]], 0, sizeof(ge));
+        memset(&ws->a2.t[ws->used2[i]], 0, sizeof(ge));
     ws->nused4 = ws->nused3 = ws->nused2 = 0;
 }
 
@@ -230,8 +249,7 @@ static int g13_pass_ws(const uint8_t *W, size_t m, long s, zbm_ws *ws,
         }
         if (have2) {
             uint32_t g = u & 0xFFFFu;
-            ge *e = &ws->a2[g];
-            if (e->count == 0) ws->used2[ws->nused2++] = g;
+            ge *e = gget_u(&ws->a2, g, ws->used2, &ws->nused2, NULL);
             if (gram_step(e, i, K2, "2gram", s, &ndist, reason, rcap)) {
                 rc = 1;
                 break;
@@ -372,7 +390,8 @@ static long dp_savings_ws(const uint8_t *W, size_t m, zbm_ws *ws,
 
 /* refuse_impl: cancel (nullable) is checked per 32K chunk; returns
  * 2 when cancelled (speculative parallel analysis aborted by a
- * lower-index failure; caller discards). NULL-cancel = serial. */
+ * lower-index failure; caller discards), 3 on workspace OOM.
+ * NULL-cancel = serial. */
 static int refuse_impl(const uint8_t *d, size_t n, char *reason,
                        size_t rcap, const volatile int *cancel) {
     zbm_ws ws;
@@ -383,7 +402,7 @@ static int refuse_impl(const uint8_t *d, size_t n, char *reason,
                           ? n
                           : (size_t)(ZBM_WIN + ZBM_CHUNK);
         memset(&ws, 0, sizeof ws);
-        ws_init(&ws, maxm);
+        if (ws_init(&ws, maxm) != 0) return 3;
         have_ws = 1;
     }
     for (size_t s = 0; s < n; s += ZBM_CHUNK) {
@@ -427,10 +446,6 @@ static int refuse_impl(const uint8_t *d, size_t n, char *reason,
     return rc;
 }
 
-int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap) {
-    return refuse_impl(d, n, reason, rcap, NULL);
-}
-
 /* 1 iff block W[0..m) (already refused as lz-savings by the caller)
  * is oracle-stored: tiny block, uncapped DP savings at the overhead
  * ceiling, no match longer than FALLBACK_MAX_MATCH. Re-runs the G1/G3
@@ -441,7 +456,7 @@ static int zbm_fallback_eligible(const uint8_t *W, size_t m) {
     char dummy[64];
     int maxm = 0;
     memset(&ws, 0, sizeof ws);
-    ws_init(&ws, m);
+    if (ws_init(&ws, m) != 0) return 0;
     if (g13_pass_ws(W, m, 0, &ws, dummy, sizeof dummy)) {
         ws_free(&ws);
         return 0;
@@ -517,6 +532,10 @@ uint8_t *zbm_encode_literal_cancel(const uint8_t *d, size_t n, size_t *on,
         if (errcap) err[0] = 0;
         return NULL;
     }
+    if (rc == 3) {
+        snprintf(err, errcap, "lzbitmap: out of memory");
+        return NULL;
+    }
     if (rc) {
         /* Tiny lz-savings input the oracle stores raw at block level:
          * emit the literal stream here; the caller's 15/16 store rule
@@ -532,8 +551,8 @@ uint8_t *zbm_encode_literal_cancel(const uint8_t *d, size_t n, size_t *on,
     }
     uint8_t *o = malloc(zbm_literal_size(n));
     if (!o) {
-        fprintf(stderr, "lzbitmap: out of memory\n");
-        exit(1);
+        snprintf(err, errcap, "lzbitmap: out of memory");
+        return NULL;
     }
     *on = zbm_emit_literal(d, n, o);
     return o;
@@ -546,81 +565,3 @@ uint8_t *zbm_encode_literal(const uint8_t *d, size_t n, size_t *on,
     return zbm_encode_literal_cancel(d, n, on, err, errcap, NULL);
 }
 
-uint8_t *lzbitmap_wrap_pbzb(const uint8_t *inner, size_t ilen,
-                            size_t blocksize, size_t *on,
-                            char *err, size_t errcap) {
-    size_t nb = (ilen + blocksize - 1) / blocksize;
-    if (nb == 0) nb = 1;
-    size_t *ul = malloc(nb * sizeof *ul);
-    size_t *cl = malloc(nb * sizeof *cl);
-    uint8_t *framed = malloc(nb * sizeof *framed);
-    if (!ul || !cl || !framed) {
-        fprintf(stderr, "lzbitmap: out of memory\n");
-        exit(1);
-    }
-    size_t total = 12 + 16 * nb; /* prefix + one 16B header per block */
-    /* Pass 1 (EN-07): refusal verdict + 15/16 store decision per
-     * block from sizes only; no payload is materialized. The store
-     * rule is unchanged: stored wins iff cn*16 > m*15. */
-    for (size_t i = 0; i < nb; i++) {
-        size_t off = i * blocksize;
-        size_t m = (ilen > off) ? ilen - off : 0;
-        if (m > blocksize) m = blocksize;
-        ul[i] = m;
-        {
-            char rsn[256];
-            int rrc;
-            rsn[0] = 0;
-            rrc = refuse_impl(inner + off, m, rsn, sizeof rsn, NULL);
-            if (rrc) {
-                /* Tiny lz-savings blocks the oracle stores raw: emit
-                 * the stored block instead of refusing the encode. */
-                if (!memcmp(rsn, "lz-savings ", 11) &&
-                    zbm_fallback_eligible(inner + off, m)) {
-                    framed[i] = 0;
-                    cl[i] = m;
-                    total += m;
-                    continue;
-                }
-                if (errcap) snprintf(err, errcap, "%s", rsn);
-                free(ul);
-                free(cl);
-                free(framed);
-                return NULL;
-            }
-        }
-        size_t cn = zbm_literal_size(m);
-        framed[i] = !pbz_is_stored(cn, m);
-        cl[i] = framed[i] ? cn : m;
-        total += cl[i];
-    }
-    uint8_t *o = malloc(total ? total : 1);
-    if (!o) {
-        fprintf(stderr, "lzbitmap: out of memory\n");
-        exit(1);
-    }
-    /* Pass 2: emit framing and payloads direct into out. Stored
-     * blocks copy the inner slice once; literal blocks emit their
-     * stream in place. No per-block payload buffers. */
-    uint8_t *p = o;
-    pbz_write_prefix(&p, "pbzb", (uint32_t)blocksize,
-                     (uint32_t)ul[0], (uint32_t)cl[0]);
-    for (size_t i = 0; i < nb; i++) {
-        size_t off = i * blocksize;
-        size_t m = ul[i];
-        if (!framed[i]) {
-            if (m) memcpy(p, inner + off, m);
-        } else {
-            zbm_emit_literal(inner + off, m, p);
-        }
-        p += cl[i];
-        if (i + 1 < nb) {
-            pbz_write_sep(&p, (uint32_t)ul[i + 1], (uint32_t)cl[i + 1]);
-        }
-    }
-    free(ul);
-    free(cl);
-    free(framed);
-    *on = total;
-    return o;
-}
