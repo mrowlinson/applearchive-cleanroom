@@ -1098,7 +1098,13 @@ static void apply_rest(const char *target, const Item *it, int islink) {
  * extract) falls back to the legacy whole-inner path on any anomaly
  * detected before extract, and on a decode failure discovered during
  * extract it cleans its created paths and reruns legacy. */
-#define STREAM_THRESH (16u * 1024u * 1024u)
+#define STREAM_THRESH (16u * 1024u * 1024u) /* archive-size trigger */
+/* Claimed-decoded trigger (ram-advice #1/#9): the sum of outer-block
+ * raw sizes is known from the block-table scan in try_streaming
+ * before any decode, so routing needs no second decode pass. The
+ * legacy whole-inner path runs only when BOTH the claim and the
+ * archive file are at or under their thresholds. */
+#define CLAIMED_THRESH (8u * 1024u * 1024u)
 typedef struct {
     size_t file_off; /* payload offset in archive file */
     size_t comp;
@@ -2512,7 +2518,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
 /* ---- IO-01 streaming driver ----
  * try_streaming returns >=0 for a final rc, or -1 to run the legacy
  * whole-inner path untouched. The legacy path covers: small archives
- * (<= STREAM_THRESH inner), every corrupt/anomalous shape detected
+ * (claimed decoded <= CLAIMED_THRESH and archive <= STREAM_THRESH),
+ * every corrupt/anomalous shape detected
  * before extract (bad prefix, truncated/badval block table, dirty
  * inner parse, DAT-block decode failure found by post-validation),
  * and anything surprising. Post-extract fallback (decode failure
@@ -2794,7 +2801,7 @@ static int try_streaming(const char *path, const char *root) {
             s.inner_total = (size_t)inner;
         }
     }
-    if (s.inner_total <= STREAM_THRESH)
+    if (s.inner_total <= CLAIMED_THRESH && filesz <= STREAM_THRESH)
         goto fallback;
     s.validated = calloc(s.nblocks ? s.nblocks : 1, 1);
     if (!s.validated)
