@@ -6,6 +6,7 @@
  * allow-listed OSS craft (A-006), own oracle runs. No vendor material.
  */
 #define _DARWIN_C_SOURCE 1
+#include <assert.h>
 #include <compression.h>
 #include <errno.h>
 #include <stdint.h>
@@ -24,18 +25,21 @@
 
 static int fails = 0;
 #define FAIL(...) do { fprintf(stderr, "aad: " __VA_ARGS__); fails = 1; } while (0)
+#define CHUNK 262144ULL
+#define BLOB_THRESH CHUNK
+#define BSIZE_MAX 0x8000000ULL
+#define GATE_UNIT 65536ULL
+#define WRITE_CHUNK 65536
 
 static uint16_t rd16le(const unsigned char *p) {
     return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
 }
-static uint32_t rd32le(const unsigned char *p) __attribute__((unused));
 static uint32_t rd32le(const unsigned char *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 /* rd32be removed (fix-sweep-C): zero callers; all big-endian reads go
- * through rd64be/rd16le. */
-static uint64_t rd64le(const unsigned char *p) __attribute__((unused));
+ * through rd64be only. */
 static uint64_t rd64le(const unsigned char *p) {
     uint64_t v = 0;
     for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
@@ -51,7 +55,8 @@ static uint64_t rdle_w(const unsigned char *p, size_t w) {
     if (w == 1) return p[0];
     if (w == 2) return rd16le(p);
     if (w == 4) return rd32le(p);
-    return rd64le(p);
+    if (w == 8) return rd64le(p);
+    return 0;
 }
 /* R06: key masks (low 3 bytes of key+st tag) */
 #define KM(a, b, c) ((uint32_t)(unsigned char)(a) | \
@@ -78,7 +83,7 @@ typedef struct { unsigned char *data; size_t len; int borrowed; } Buf;
 #define MG_PBZX M32('p', 'b', 'z', 'x')
 #define MG_PBZZ M32('p', 'b', 'z', 'z')
 enum { PBZ_UNKNOWN = 0, PBZ_LZFSE, PBZ_LZ4, PBZ_LZRAVEN, PBZ_LZBITMAP,
-       PBZ_LZMA, PBZ_ZLIB };
+       PBZ_LZMA, PBZ_ZLIB, PBZ_RAW };
 
 static int read_file(const char *path, Buf *out) {
     FILE *f = fopen(path, "rb");
@@ -150,6 +155,17 @@ static int acc_reserve(Buf *acc, size_t *cap, size_t extra) {
     return 0;
 }
 
+static int grow_array(void **ptr, size_t *cap, size_t elem, size_t init) {
+    size_t nc = *cap ? *cap * 2 : init;
+    if (*cap && nc / 2 != *cap) return -1;
+    if (nc > ((size_t)-1) / elem) return -1;
+    void *np = realloc(*ptr, nc * elem);
+    if (!np) return -1;
+    *ptr = np;
+    *cap = nc;
+    return 0;
+}
+
 static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
                            uint32_t unc, Buf *acc, size_t *cap,
                            void **scr_p, size_t *got) {
@@ -163,13 +179,9 @@ static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
     }
     if (kind == PBZ_ZLIB) {
         if (acc_reserve(acc, cap, unc)) return -1;
-        unsigned char *d = acc->data ? acc->data + acc->len : NULL;
-        if (!d && unc) return -1;
-        /* reserve(0) with empty acc may leave data NULL; unc>0 ensures
-         * need>0 so data non-NULL above unless unc==0. */
-        uLongf dl = unc;
         unsigned char dummy = 0;
-        if (!d) d = &dummy;
+        unsigned char *d = acc->data ? acc->data + acc->len : &dummy;
+        uLongf dl = unc;
         if (uncompress(d, &dl, pay, comp) == Z_OK) {
             *got = dl;
             if (dl == unc) { acc->len += dl; return 0; }
@@ -205,7 +217,7 @@ static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
     case PBZ_LZRAVEN: alg = COMPRESSION_LZRAVEN; break;
     case PBZ_LZBITMAP: alg = COMPRESSION_LZBITMAP; break;
     case PBZ_LZMA: alg = COMPRESSION_LZMA; break;
-    default: return -1; /* unreachable: known_pbz gated */
+    default: return -1; /* unreachable: pbz_kind gated */
     }
     /* +1 dst detects over-decode (got>unc, unclo): the API caps
      * at dst_size, so unc+1 returns unc+1 iff true output
@@ -258,8 +270,8 @@ static void emit_t1(const char *code, const char *msg, int blob) {
     fprintf(stderr, "stream cancelled\n");
 }
 
-static void emit_trunc(const char *what, int blob) {
-    if (what[0] == 'h')
+static void emit_trunc(int is_hdr, int blob) {
+    if (is_hdr)
         emit_t1("0x94034400", "truncated stream header", blob);
     else
         emit_t1("0x94036c00", "truncated stream payload", blob);
@@ -277,22 +289,17 @@ static void emit_decfail(int blob) {
 enum { MF_TRUNCHDR = 0, MF_TRUNCPAY, MF_BADVAL, MF_DECFAIL };
 typedef struct {
     int kind;
-    unsigned long long a, b, c; /* have/need | pay/raw/bsize | k/pay/raw */
     unsigned long long whole;   /* decoded bytes before failing block */
     unsigned long long kcut;    /* failing block index */
-    long long out;              /* decfail actual outSize, -1 undecodable */
-    unsigned long long h2;      /* decfail trailing bytes after payload */
-    unsigned long long pend;    /* decfail payload_end file offset */
-    unsigned long long bsize;   /* decfail outer bsize (pair gate) */
 } MidFail;
 
 static void emit_midblob(const MidFail *mf) {
     switch (mf->kind) {
     case MF_TRUNCHDR:
-        emit_trunc("header", 1);
+        emit_trunc(1, 1);
         break;
     case MF_TRUNCPAY:
-        emit_trunc("payload", 1);
+        emit_trunc(0, 1);
         break;
     case MF_BADVAL:
         emit_badval(1);
@@ -373,10 +380,10 @@ typedef struct {
 static void *par_worker(void *argp) {
     PWork *w = (PWork *)argp;
     size_t i;
+    void *scr = NULL;
     for (i = w->lo; i < w->hi; i++) {
         Buf b = { NULL, 0, 0 };
         size_t cap = 0;
-        void *scr = NULL;
         size_t got = 0;
         int dr;
         if (w->blks[i].stop)
@@ -385,12 +392,12 @@ static void *par_worker(void *argp) {
                              (size_t)w->blks[i].pay,
                              (uint32_t)w->blks[i].raw, &b, &cap, &scr,
                              &got);
-        free(scr);
         w->res[i].data = b.data;
         w->res[i].len = b.len;
         w->res[i].dr = dr;
         w->res[i].got = got;
     }
+    free(scr);
     return NULL;
 }
 
@@ -401,6 +408,45 @@ static void par_free(PBlock *blks, PRes *res, size_t n) {
             free(res[i].data);
     free(res);
     free(blks);
+}
+
+typedef void *(*part_fn_t)(void *);
+typedef void *(*part_ctx_fn)(void *base, int t);
+typedef void (*part_range_fn)(void *ctx, size_t lo, size_t hi);
+
+static void *pwork_ctx(void *base, int t) { return &((PWork *)base)[t]; }
+static void pwork_range(void *ctx, size_t lo, size_t hi) {
+    PWork *w = (PWork *)ctx;
+    w->lo = lo;
+    w->hi = hi;
+}
+
+static int run_parts(int nthr, part_fn_t fn, void *base, part_ctx_fn ctx_for,
+                     part_range_fn set_range, size_t nitems) {
+    pthread_t *tids = calloc((size_t)nthr, sizeof *tids);
+    int *created = calloc((size_t)nthr, sizeof *created);
+    int t;
+    if (!tids || !created) {
+        free(tids);
+        free(created);
+        return -1;
+    }
+    for (t = 0; t < nthr; t++)
+        set_range(ctx_for(base, t), (size_t)t * nitems / (size_t)nthr,
+                  (size_t)(t + 1) * nitems / (size_t)nthr);
+    for (t = 1; t < nthr; t++)
+        if (pthread_create(&tids[t], NULL, fn, ctx_for(base, t)) == 0)
+            created[t] = 1;
+    fn(ctx_for(base, 0));
+    for (t = 1; t < nthr; t++) {
+        if (created[t])
+            pthread_join(tids[t], NULL);
+        else
+            fn(ctx_for(base, t));
+    }
+    free(tids);
+    free(created);
+    return 0;
 }
 
 /* parse_chain codes (0 clean, 1 midchain soft, -1 hard), or -2 to
@@ -414,9 +460,7 @@ static int parse_chain_par(const Buf *file, Buf *inner, MidFail *mf,
     Buf acc = { NULL, 0, 0 };
     size_t acc_cap = 0;
     int nthr, t;
-    pthread_t *tids = NULL;
     PWork *works = NULL;
-    int *created = NULL;
     while (off < n) {
         PBlock e;
         e.off = off;
@@ -430,18 +474,12 @@ static int parse_chain_par(const Buf *file, Buf *inner, MidFail *mf,
             e.pay = rd64be(d + off + 8);
             if (e.raw > bsize || e.pay > bsize)
                 e.stop = 2;
-            else if (off + 16 + (size_t)e.pay > n)
+            else if ((size_t)e.pay > n - off - 16)
                 e.stop = 3;
         }
-        if (nb == capb) {
-            size_t nc = capb ? capb * 2 : 16;
-            PBlock *nblks = realloc(blks, nc * sizeof *nblks);
-            if (!nblks) {
-                free(blks);
-                return -2;
-            }
-            blks = nblks;
-            capb = nc;
+        if (nb == capb && grow_array((void **)&blks, &capb, sizeof *blks, 16)) {
+            free(blks);
+            return -2;
         }
         blks[nb++] = e;
         if (e.stop)
@@ -467,12 +505,7 @@ static int parse_chain_par(const Buf *file, Buf *inner, MidFail *mf,
     if ((size_t)nthr > nb)
         nthr = (int)nb;
     works = calloc((size_t)nthr, sizeof *works);
-    tids = calloc((size_t)nthr, sizeof *tids);
-    created = calloc((size_t)nthr, sizeof *created);
-    if (!works || !tids || !created) {
-        free(works);
-        free(tids);
-        free(created);
+    if (!works) {
         par_free(blks, res, nb);
         return -2;
     }
@@ -481,35 +514,23 @@ static int parse_chain_par(const Buf *file, Buf *inner, MidFail *mf,
         works[t].d = d;
         works[t].blks = blks;
         works[t].res = res;
-        works[t].lo = (size_t)t * nb / (size_t)nthr;
-        works[t].hi = (size_t)(t + 1) * nb / (size_t)nthr;
     }
-    for (t = 1; t < nthr; t++)
-        if (pthread_create(&tids[t], NULL, par_worker, &works[t]) == 0)
-            created[t] = 1;
-    par_worker(&works[0]);
-    for (t = 1; t < nthr; t++) {
-        if (created[t])
-            pthread_join(tids[t], NULL);
-        else
-            par_worker(&works[t]);
+    if (run_parts(nthr, par_worker, works, pwork_ctx, pwork_range, nb) != 0) {
+        free(works);
+        par_free(blks, res, nb);
+        return -2;
     }
     free(works);
-    free(tids);
-    free(created);
     for (i = 0; i < nb; i++) {
-        int blob = acc.len >= 262144;
+        int blob = acc.len >= BLOB_THRESH;
         PBlock *e = &blks[i];
         if (e->stop == 1) {
             if (!blob) {
-                emit_trunc("header", 0);
+                emit_trunc(1, 0);
                 fails = 1;
                 goto err;
             }
             mf->kind = MF_TRUNCHDR;
-            mf->a = (unsigned long long)(n - e->off);
-            mf->b = 16ULL;
-            mf->c = 0;
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = i;
             *inner = acc;
@@ -523,9 +544,6 @@ static int parse_chain_par(const Buf *file, Buf *inner, MidFail *mf,
                 goto err;
             }
             mf->kind = MF_BADVAL;
-            mf->a = (unsigned long long)e->pay;
-            mf->b = (unsigned long long)e->raw;
-            mf->c = (unsigned long long)bsize;
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = i;
             *inner = acc;
@@ -534,14 +552,11 @@ static int parse_chain_par(const Buf *file, Buf *inner, MidFail *mf,
         }
         if (e->stop == 3) {
             if (!blob) {
-                emit_trunc("payload", 0);
+                emit_trunc(0, 0);
                 fails = 1;
                 goto err;
             }
             mf->kind = MF_TRUNCPAY;
-            mf->a = (unsigned long long)(n - e->off - 16);
-            mf->b = (unsigned long long)e->pay;
-            mf->c = 0;
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = i;
             *inner = acc;
@@ -549,22 +564,14 @@ static int parse_chain_par(const Buf *file, Buf *inner, MidFail *mf,
             return 1;
         }
         if (res[i].dr != 0 || acc_reserve(&acc, &acc_cap, res[i].len) != 0) {
-            long long out = res[i].dr > 0 ? (long long)res[i].got : -1;
             if (!blob) {
                 emit_decfail(0);
                 fails = 1;
                 goto err;
             }
             mf->kind = MF_DECFAIL;
-            mf->a = (unsigned long long)i;
-            mf->b = (unsigned long long)e->pay;
-            mf->c = (unsigned long long)e->raw;
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = i;
-            mf->out = out;
-            mf->h2 = (unsigned long long)(n - e->off - 16 - (size_t)e->pay);
-            mf->pend = (unsigned long long)(e->off + 16 + (size_t)e->pay);
-            mf->bsize = (unsigned long long)bsize;
             *inner = acc;
             par_free(blks, res, nb);
             return 1;
@@ -590,11 +597,10 @@ err:
  * nblocks = decoded outer-block count (raw/empty single-piece = 1);
  * clean-path presence gate uses (innerlen, nblocks) as (whole, kcut). */
 static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
-                       size_t *nblocks, unsigned long long *bsize_out) {
+                       size_t *nblocks) {
     const unsigned char *d = file->data;
     size_t n = file->len;
     *nblocks = 1;
-    *bsize_out = 0;
     if (n == 0) { /* empty archive: silent empty (tr-0, q4) */
         inner->data = malloc(1); inner->len = 0;
         *nblocks = 1;
@@ -613,8 +619,7 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
     if (kind == PBZ_UNKNOWN) { emit_nonsupp(); fails = 1; return -1; }
     /* prefix = magic(4) + bsize u64be; no zero fields (DPROBE-08). */
     uint64_t bsize = rd64be(d + 4);
-    *bsize_out = (unsigned long long)bsize;
-    if (bsize == 0 || bsize > 0x8000000ULL) {
+    if (bsize == 0 || bsize > BSIZE_MAX) {
         fprintf(stderr, "Failed to create decompression stream\n"
                 "Error creating input stream\n"
                 "extract failedError 0x9404c000\n"
@@ -633,15 +638,15 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
     size_t off = 12;
     unsigned long long k = 0;
     while (off < n) {
-        int blob = acc.len >= 262144; /* streaming flavor threshold */
+        int blob = acc.len >= BLOB_THRESH; /* streaming flavor threshold */
         if (off + 16 > n) {
             if (!blob) {
-                emit_trunc("header", 0);
+                emit_trunc(1, 0);
                 fails = 1;
                 goto err;
             }
-            mf->kind = MF_TRUNCHDR; mf->a = (unsigned long long)(n - off);
-            mf->b = 16ULL; mf->c = 0; mf->whole = (unsigned long long)acc.len;
+            mf->kind = MF_TRUNCHDR;
+            mf->whole = (unsigned long long)acc.len;
             mf->kcut = k;
             *inner = acc;
             free(scr);
@@ -654,9 +659,7 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
                 fails = 1;
                 goto err;
             }
-            mf->kind = MF_BADVAL; mf->a = (unsigned long long)pay;
-            mf->b = (unsigned long long)raw;
-            mf->c = (unsigned long long)bsize;
+            mf->kind = MF_BADVAL;
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = k;
             *inner = acc;
@@ -664,14 +667,13 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
             return 1;
         }
         uint32_t unc = (uint32_t)raw, comp = (uint32_t)pay;
-        if (off + 16 + comp > n) {
+        if ((size_t)comp > n - off - 16) {
             if (!blob) {
-                emit_trunc("payload", 0);
+                emit_trunc(0, 0);
                 fails = 1;
                 goto err;
             }
-            mf->kind = MF_TRUNCPAY; mf->a = (unsigned long long)(n - off - 16);
-            mf->b = (unsigned long long)pay; mf->c = 0;
+            mf->kind = MF_TRUNCPAY;
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = k;
             *inner = acc;
@@ -682,23 +684,14 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
         int dr = decode_into_acc(kind, d + off + 16, comp, unc, &acc,
                                  &acc_cap, &scr, &got);
         if (dr) {
-            long long out = dr > 0 ? (long long)got : -1;
-            unsigned long long have2 =
-                (unsigned long long)(n - off - 16 - comp);
             if (!blob) {
                 emit_decfail(0);
                 fails = 1;
                 goto err;
             }
-            mf->kind = MF_DECFAIL; mf->a = k;
-            mf->b = (unsigned long long)pay;
-            mf->c = (unsigned long long)raw;
+            mf->kind = MF_DECFAIL;
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = k;
-            mf->out = out;
-            mf->h2 = have2;
-            mf->pend = (unsigned long long)(off + 16 + comp);
-            mf->bsize = (unsigned long long)bsize;
             *inner = acc;
             free(scr);
             return 1;
@@ -706,7 +699,6 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
         off += 16 + comp;
         k++;
     }
-    if (off != n) { FAIL("chain overrun\n"); goto err; }
     *inner = acc;
     *nblocks = (size_t)k;
     free(scr);
@@ -719,7 +711,6 @@ err:
 
 /* ---- inner TLV ---- */
 typedef struct {
-    char key[3];
     unsigned char st;
     uint32_t tag;              /* key+st packed LE (R06) */
     uint64_t num;              /* uint value or blob size */
@@ -748,40 +739,45 @@ typedef struct {
     size_t r_typ, r_pat, r_dat, r_xat, r_lnk, r_hlc;
 } Item;
 
+enum { SUB_STAR, SUB_UINT, SUB_BLOB, SUB_HASH, SUB_TIME, SUB_STR };
+typedef struct { unsigned char st; int cls; size_t w; int tn; } SubInfo;
+static const SubInfo subtab[] = {
+    { '*', SUB_STAR, 0, 0 },
+    { '1', SUB_UINT, 1, -1 }, { '2', SUB_UINT, 2, -1 },
+    { '4', SUB_UINT, 4, -1 }, { '8', SUB_UINT, 8, -1 },
+    { 'A', SUB_BLOB, 2, 5 }, { 'B', SUB_BLOB, 4, 5 }, { 'C', SUB_BLOB, 8, 5 },
+    { 'F', SUB_HASH, 4, 3 }, { 'G', SUB_HASH, 20, 3 }, { 'H', SUB_HASH, 32, 3 },
+    { 'I', SUB_HASH, 48, 3 }, { 'J', SUB_HASH, 64, 3 },
+    { 'S', SUB_TIME, 8, 4 }, { 'T', SUB_TIME, 12, 4 },
+    { 'P', SUB_STR, 0, 2 },
+};
+static const SubInfo *subtype_info(unsigned char st) {
+    for (size_t i = 0; i < sizeof subtab / sizeof subtab[0]; i++)
+        if (subtab[i].st == st) return &subtab[i];
+    return NULL;
+}
+
+static int grow_items(Item **arr, size_t *cap) {
+    return grow_array((void **)arr, cap, sizeof(Item), 16);
+}
+
 static int entry_val_len(unsigned char st, const unsigned char *p,
                          size_t avail, uint64_t *num,
                          const unsigned char **raw, size_t *rawlen) {
-    switch (st) {
-    case '*': *num = 0; *raw = NULL; *rawlen = 0; return 0;
-    case '1': case '2': case '4': case '8': {
-        size_t w = st == '1' ? 1 : st == '2' ? 2 : st == '4' ? 4 : 8;
-        if (avail < w) return -1;
-        *num = rdle_w(p, w); *raw = NULL; *rawlen = 0; return (int)w;
-    }
-    case 'A': case 'B': case 'C': {
-        size_t w = st == 'A' ? 2 : st == 'B' ? 4 : 8;
-        if (avail < w) return -1;
-        *num = rdle_w(p, w); *raw = NULL; *rawlen = 0; return (int)w;
-    }
-    case 'F': case 'G': case 'H': case 'I': case 'J': {
-        size_t w = st == 'F' ? 4 : st == 'G' ? 20 : st == 'H' ? 32 :
-                   st == 'I' ? 48 : 64;
-        if (avail < w) return -1;
-        *num = 0; *raw = p; *rawlen = w; return (int)w;
-    }
-    case 'S': case 'T': {
-        size_t w = st == 'S' ? 8 : 12;
-        if (avail < w) return -1;
-        *num = 0; *raw = p; *rawlen = w; return (int)w;
-    }
-    case 'P': {
+    const SubInfo *si = subtype_info(st);
+    if (!si) return -1;
+    if (si->cls == SUB_STR) {
         if (avail < 2) return -1;
         size_t ln = rd16le(p);
         if (avail < 2 + ln) return -1;
         *num = ln; *raw = p + 2; *rawlen = ln; return (int)(2 + ln);
     }
-    default: return -1;
+    if (avail < si->w) return -1;
+    if (si->cls == SUB_STAR) { *num = 0; *raw = NULL; *rawlen = 0; return 0; }
+    if (si->cls == SUB_UINT || si->cls == SUB_BLOB) {
+        *num = rdle_w(p, si->w); *raw = NULL; *rawlen = 0; return (int)si->w;
     }
+    *num = 0; *raw = p; *rawlen = si->w; return (int)si->w;
 }
 
 /* inner parse failure classes (oracle wrapper per class; prefix kept) */
@@ -822,20 +818,14 @@ static int parse_inner(const Buf *inner, Item **items, size_t *nitems,
         while (p < end) {
             if (p + 4 > end) { cls = PF_HDRCUT; goto itfail; }
             Entry e;
-            memcpy(e.key, d + p, 3); e.st = d[p + 3];
+            e.st = d[p + 3];
             e.tag = rd32le(d + p); p += 4;
             int w = entry_val_len(e.st, d + p, end - p, &e.num, &e.raw,
                                   &e.rawlen);
             if (w < 0) {
-                switch (e.st) {
-                case '*': case '1': case '2': case '4': case '8':
-                case 'A': case 'B': case 'C': case 'F': case 'G':
-                case 'H': case 'I': case 'J': case 'S': case 'T':
-                case 'P':
-                    cls = PF_VALUEOVERRUN; break;
-                default:
-                    cls = PF_BADSUBTYPE; sub = e.st; break;
-                }
+                if (subtype_info(e.st))
+                    cls = PF_VALUEOVERRUN;
+                else { cls = PF_BADSUBTYPE; sub = e.st; }
                 goto itfail;
             }
             p += (size_t)w;
@@ -874,47 +864,37 @@ static int parse_inner(const Buf *inner, Item **items, size_t *nitems,
                     }
                 }
             }
-            if (arena_len == arena_cap) {
-                arena_cap = arena_cap ? arena_cap * 2 : 64;
-                Entry *na = realloc(arena, arena_cap * sizeof *na);
-                if (!na) goto fatal;
-                arena = na;
-            }
+            if (arena_len == arena_cap &&
+                grow_array((void **)&arena, &arena_cap, sizeof *arena, 64))
+                goto fatal;
             arena[arena_len++] = e;
             it.nents++;
         }
-        if (p != end) { cls = PF_ENDMISMATCH; goto itfail; }
         if (wrap || blen > (size_t)-1 - end) {
             /* fail closed: corrupt blob table, never a short item
              * and never a wrapped pos (hang). */
             cls = PF_BLOBOVERRUN;
             goto itfail;
         }
-        if (end + blen > n) {
-            /* Short-blob item: append flagged (midchain makes an empty
-             * node; normal path skips it and the wrapper reports). */
-            cls = PF_BLOBOVERRUN;
-            it.blobs = d + end; it.bloblen = n - end;
-            *shortidx = cnt;
-            *shortavail = n - end;
-            *shortend = end;
-            if (cnt == cap) {
-                cap = cap ? cap * 2 : 16;
-                Item *na = realloc(arr, cap * sizeof *na);
-                if (!na) goto fatal;
-                arr = na;
+        {
+            int isshort = end + blen > n;
+            if (isshort) {
+                /* Short-blob item: append flagged (midchain makes an
+                 * empty node; normal path skips it and the wrapper
+                 * reports). */
+                cls = PF_BLOBOVERRUN;
+                it.bloblen = n - end;
+                *shortidx = cnt;
+                *shortavail = n - end;
+                *shortend = end;
+            } else {
+                it.bloblen = blen;
             }
+            it.blobs = d + end;
+            if (grow_items(&arr, &cap)) goto fatal;
             arr[cnt++] = it;
-            break;
+            if (isshort) break;
         }
-        it.blobs = d + end; it.bloblen = blen;
-        if (cnt == cap) {
-            cap = cap ? cap * 2 : 16;
-            Item *na = realloc(arr, cap * sizeof *na);
-            if (!na) goto fatal;
-            arr = na;
-        }
-        arr[cnt++] = it;
         pos = end + blen;
         continue;
 itfail:
@@ -946,23 +926,23 @@ fatal:
 
 /* R06: u32-tag compare, no memcmp; first-match order unchanged. */
 static const Entry *find_ent(const Item *it, const char key[3]) {
-    uint32_t km = (uint32_t)(unsigned char)key[0] |
-                  ((uint32_t)(unsigned char)key[1] << 8) |
-                  ((uint32_t)(unsigned char)key[2] << 16);
+    uint32_t km = KM(key[0], key[1], key[2]);
     for (size_t i = 0; i < it->nents; i++)
         if ((it->ents[i].tag & 0xFFFFFFu) == km) return &it->ents[i];
     return NULL;
 }
 
 /* resolved DAT/XAT blobs (R06): first A/B/C non-TYP match, as blob_for. */
-static const unsigned char *item_dat(const Item *it, size_t *len) {
-    if (!it->e_dat) return NULL;
+/* DAT presence+len; bytes via item_dat_ptr (NULL when absent or
+ * streaming: streaming DAT bytes come from Src in extract's F-path;
+ * short-path offset arithmetic uses it->dat_off, never a pointer). */
+static int item_dat_len(const Item *it, size_t *len) {
+    if (!it->e_dat) return 0;
     *len = (size_t)it->e_dat->num;
-    /* streaming items: sentinel non-NULL (presence + len only); the
-     * bytes come from Src in extract's F-path. The short-item pointer
-     * arithmetic in extract is unreachable for streaming items
-     * (shortidx == -1 by construction). */
-    if (it->streaming) return (const unsigned char *)(uintptr_t)1;
+    return 1;
+}
+static const unsigned char *item_dat_ptr(const Item *it) {
+    if (!it->e_dat || it->streaming) return NULL;
     return it->blobs + it->dat_off;
 }
 static const unsigned char *item_xat(const Item *it, size_t *len) {
@@ -979,19 +959,22 @@ static const unsigned char *item_xat(const Item *it, size_t *len) {
 /* ---- metadata ---- */
 static void ts_from_raw(const unsigned char *raw, size_t len,
                         struct timespec *ts) {
+    assert(len >= 8);
     ts->tv_sec = (time_t)rd64le(raw);
     ts->tv_nsec = len == 12 ? (long)rd32le(raw + 8) : 0;
 }
 
+static void fill_attrlist(struct attrlist *al, uint32_t which) {
+    memset(al, 0, sizeof *al);
+    al->bitmapcount = ATTR_BIT_MAP_COUNT;
+    al->commonattr = which;
+}
+
 /* set one commonattr timespec; options FSOPT_NOFOLLOW for links */
-static int set_one_time(const char *path, unsigned dirattr_unused,
-                        uint32_t which, const struct timespec *ts,
-                        int nofollow) {
-    (void)dirattr_unused;
+static int set_one_time(const char *path, uint32_t which,
+                        const struct timespec *ts, int nofollow) {
     struct attrlist al;
-    memset(&al, 0, sizeof al);
-    al.bitmapcount = ATTR_BIT_MAP_COUNT;
-    al.commonattr = which;
+    fill_attrlist(&al, which);
     return setattrlist(path, &al, (void *)ts, sizeof *ts,
                        nofollow ? FSOPT_NOFOLLOW : 0);
 }
@@ -1001,9 +984,7 @@ static int set_time_pair(const char *path, const struct timespec *ts,
                          int nofollow) {
     struct attrlist al;
     struct timespec both[2];
-    memset(&al, 0, sizeof al);
-    al.bitmapcount = ATTR_BIT_MAP_COUNT;
-    al.commonattr = ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME;
+    fill_attrlist(&al, ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME);
     both[0] = *ts;
     both[1] = *ts;
     return setattrlist(path, &al, both, sizeof both,
@@ -1067,39 +1048,52 @@ static int apply_xattr_only(const char *target, const Item *it, int islink) {
 }
 
 /* mode/owner/times step. Best-effort: never fails the run. */
+static void apply_uidgid(const char *target, int islink,
+                         const Entry *eu, const Entry *eg) {
+    uint64_t uid = eu ? eu->num : (uint64_t)-1;
+    uint64_t gid = eg ? eg->num : (uint64_t)-1;
+    if (uid != (uint64_t)-1 || gid != (uint64_t)-1) {
+        if (islink)
+            lchown(target, (uid_t)uid, (gid_t)gid);
+        else
+            chown(target, (uid_t)uid, (gid_t)gid); /* EPERM-tolerant */
+    }
+}
+
+static void apply_time_key(const char *target, const Entry *e, int islink,
+                           int use_pair) {
+    struct timespec ts;
+    if (!e || (e->rawlen != 8 && e->rawlen != 12)) return;
+    ts_from_raw(e->raw, e->rawlen, &ts);
+    if (use_pair)
+        set_time_pair(target, &ts, islink);
+    else
+        set_one_time(target, ATTR_CMN_CRTIME, &ts, islink); /* best-effort */
+}
+
 static void apply_rest(const char *target, const Item *it, int islink) {
-    const Entry *e;
+    const Entry *e_uid = NULL, *e_gid = NULL, *e_mod = NULL;
+    const Entry *e_mtm = NULL, *e_ctm = NULL;
+    for (size_t i = 0; i < it->nents; i++) {
+        const Entry *e = &it->ents[i];
+        uint32_t km = e->tag & 0xFFFFFFu;
+        if (!e_uid && km == KM('U', 'I', 'D')) e_uid = e;
+        else if (!e_gid && km == KM('G', 'I', 'D')) e_gid = e;
+        else if (!e_mod && km == KM('M', 'O', 'D')) e_mod = e;
+        else if (!e_mtm && km == KM('M', 'T', 'M')) e_mtm = e;
+        else if (!e_ctm && km == KM('C', 'T', 'M')) e_ctm = e;
+    }
     if (!islink) {
         /* chown BEFORE chmod: successful chown strips SUID/SGID (191). */
-        e = find_ent(it, "UID");
-        uint64_t uid = e ? e->num : (uint64_t)-1;
-        e = find_ent(it, "GID");
-        uint64_t gid = e ? e->num : (uint64_t)-1;
-        if (uid != (uint64_t)-1 || gid != (uint64_t)-1)
-            chown(target, (uid_t)uid, (gid_t)gid); /* EPERM-tolerant */
-        e = find_ent(it, "MOD");
-        if (e && (e->st == '1' || e->st == '2' || e->st == '4' || e->st == '8'))
-            chmod(target, (mode_t)(e->num & 07777));
+        apply_uidgid(target, 0, e_uid, e_gid);
+        if (e_mod && (e_mod->st == '1' || e_mod->st == '2' ||
+                      e_mod->st == '4' || e_mod->st == '8'))
+            chmod(target, (mode_t)(e_mod->num & 07777));
     } else {
-        e = find_ent(it, "UID");
-        uint64_t uid = e ? e->num : (uint64_t)-1;
-        e = find_ent(it, "GID");
-        uint64_t gid = e ? e->num : (uint64_t)-1;
-        if (uid != (uint64_t)-1 || gid != (uint64_t)-1)
-            lchown(target, (uid_t)uid, (gid_t)gid);
+        apply_uidgid(target, 1, e_uid, e_gid);
     }
-    e = find_ent(it, "MTM");
-    if (e && (e->rawlen == 8 || e->rawlen == 12)) {
-        struct timespec ts;
-        ts_from_raw(e->raw, e->rawlen, &ts);
-        set_time_pair(target, &ts, islink);
-    }
-    e = find_ent(it, "CTM");
-    if (e && (e->rawlen == 8 || e->rawlen == 12)) {
-        struct timespec ts;
-        ts_from_raw(e->raw, e->rawlen, &ts);
-        set_one_time(target, 0, ATTR_CMN_CRTIME, &ts, islink); /* best-effort */
-    }
+    apply_time_key(target, e_mtm, islink, 1);
+    apply_time_key(target, e_ctm, islink, 0);
 }
 
 
@@ -1156,7 +1150,8 @@ static long src_find_block(const Src *s, size_t off) {
     size_t lo = 0, hi = s->nblocks;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        if (s->blocks[mid].inner_off + s->blocks[mid].unc <= off)
+        size_t bo = s->blocks[mid].inner_off;
+        if (bo <= off && s->blocks[mid].unc <= off - bo)
             lo = mid + 1;
         else
             hi = mid;
@@ -1164,45 +1159,47 @@ static long src_find_block(const Src *s, size_t off) {
     return lo < s->nblocks ? (long)lo : -1;
 }
 
-static int src_block_decode(Src *s, size_t idx) {
-    const SBlock *b = &s->blocks[idx];
+static int decode_one_block(int fd, const SBlock *b, int kind,
+                            unsigned char **pay, size_t *paycap,
+                            Buf *cache, size_t *cap, void **scr) {
     size_t got = 0;
     int dr;
-    if (s->validated && s->validated[idx] && s->cache_idx == (long)idx)
-        return 0;
+    if (b->comp > *paycap) {
+        unsigned char *nb = realloc(*pay, b->comp);
+        if (!nb) return -1;
+        *pay = nb;
+        *paycap = b->comp;
+    }
+    if (pread_exact(fd, *pay, b->comp, b->file_off) != 0) return -1;
+    cache->len = 0;
+    dr = decode_into_acc(kind, *pay, b->comp, b->unc, cache, cap, scr, &got);
+    return dr ? -1 : 0;
+}
+
+static int src_block_decode(Src *s, size_t idx) {
+    const SBlock *b = &s->blocks[idx];
     if (s->cache_idx == (long)idx)
         return 0;
-    if (b->comp > s->paycap) {
-        unsigned char *nb = realloc(s->paybuf, b->comp);
-        if (!nb) {
-            s->decfailed = 1;
-            return -1;
-        }
-        s->paybuf = nb;
-        s->paycap = b->comp;
-    }
-    if (pread_exact(s->fd, s->paybuf, b->comp, b->file_off) != 0) {
-        s->decfailed = 1;
-        return -1;
-    }
-    s->cache.len = 0;
-    dr = decode_into_acc(s->kind, s->paybuf, b->comp, b->unc, &s->cache,
-                         &s->cache_cap, &s->scr, &got);
-    if (dr != 0) {
+    if (decode_one_block(s->fd, b, s->kind, &s->paybuf, &s->paycap,
+                         &s->cache, &s->cache_cap, &s->scr) != 0) {
         s->decfailed = 1;
         return -1;
     }
     s->cache_idx = (long)idx;
-    if (s->validated)
-        s->validated[idx] = 1;
+    s->validated[idx] = 1;
     return 0;
 }
 
-static int src_read_range(Src *s, size_t off, unsigned char *dst, size_t len) {
+typedef int (*src_emit_fn)(void *ctx, Src *s, const SBlock *b,
+                           size_t idx, size_t boff, size_t take);
+
+static int src_range_iter(Src *s, size_t off, size_t len,
+                          src_emit_fn emit, void *ctx) {
     while (len) {
         long idx = src_find_block(s, off);
         const SBlock *b;
         size_t boff, take;
+        int r;
         if (idx < 0) {
             s->decfailed = 1;
             return -1;
@@ -1212,68 +1209,74 @@ static int src_read_range(Src *s, size_t off, unsigned char *dst, size_t len) {
         take = b->unc - boff;
         if (take > len)
             take = len;
-        if (b->comp == b->unc) {
-            if (pread_exact(s->fd, dst, take, b->file_off + boff) != 0) {
+        if (b->comp != b->unc && src_block_decode(s, (size_t)idx) != 0)
+            return -1;
+        r = emit(ctx, s, b, (size_t)idx, boff, take);
+        if (r) return r;
+        off += take;
+        len -= take;
+    }
+    return 0;
+}
+
+struct SrcReadCtx { unsigned char *dst; };
+
+static int src_read_emit(void *ctxp, Src *s, const SBlock *b, size_t idx,
+                         size_t boff, size_t take) {
+    struct SrcReadCtx *c = (struct SrcReadCtx *)ctxp;
+    if (b->comp == b->unc) {
+        if (pread_exact(s->fd, c->dst, take, b->file_off + boff) != 0) {
+            s->decfailed = 1;
+            return -1;
+        }
+        s->validated[idx] = 1;
+    } else {
+        memcpy(c->dst, s->cache.data + boff, take);
+    }
+    c->dst += take;
+    return 0;
+}
+
+static int src_read_range(Src *s, size_t off, unsigned char *dst, size_t len) {
+    struct SrcReadCtx c;
+    c.dst = dst;
+    return src_range_iter(s, off, len, src_read_emit, &c);
+}
+
+struct SrcWriteCtx { FILE *f; };
+
+static int src_write_emit(void *ctxp, Src *s, const SBlock *b, size_t idx,
+                          size_t boff, size_t take) {
+    struct SrcWriteCtx *c = (struct SrcWriteCtx *)ctxp;
+    if (b->comp == b->unc) {
+        size_t done = 0;
+        s->validated[idx] = 1;
+        while (done < take) {
+            unsigned char chunk[WRITE_CHUNK];
+            size_t want = take - done < sizeof chunk
+                              ? take - done
+                              : sizeof chunk;
+            if (pread_exact(s->fd, chunk, want,
+                            b->file_off + boff + done) != 0) {
                 s->decfailed = 1;
                 return -1;
             }
-            if (s->validated)
-                s->validated[idx] = 1;
-        } else {
-            if (src_block_decode(s, (size_t)idx) != 0)
-                return -1;
-            memcpy(dst, s->cache.data + boff, take);
+            if (fwrite(chunk, 1, want, c->f) != want)
+                return -2;
+            done += want;
         }
-        dst += take;
-        off += take;
-        len -= take;
+    } else {
+        if (fwrite(s->cache.data + boff, 1, take, c->f) != take)
+            return -2;
     }
     return 0;
 }
 
 /* 0 ok; -1 decode/read failure (s->decfailed set); -2 write failure. */
 static int src_write_range(Src *s, size_t off, size_t len, FILE *f) {
-    while (len) {
-        long idx = src_find_block(s, off);
-        const SBlock *b;
-        size_t boff, take;
-        if (idx < 0) {
-            s->decfailed = 1;
-            return -1;
-        }
-        b = &s->blocks[idx];
-        boff = off - b->inner_off;
-        take = b->unc - boff;
-        if (take > len)
-            take = len;
-        if (b->comp == b->unc) {
-            size_t done = 0;
-            if (s->validated)
-                s->validated[idx] = 1;
-            while (done < take) {
-                unsigned char chunk[65536];
-                size_t want = take - done < sizeof chunk
-                                  ? take - done
-                                  : sizeof chunk;
-                if (pread_exact(s->fd, chunk, want,
-                                b->file_off + boff + done) != 0) {
-                    s->decfailed = 1;
-                    return -1;
-                }
-                if (fwrite(chunk, 1, want, f) != want)
-                    return -2;
-                done += want;
-            }
-        } else {
-            if (src_block_decode(s, (size_t)idx) != 0)
-                return -1;
-            if (fwrite(s->cache.data + boff, 1, take, f) != take)
-                return -2;
-        }
-        off += take;
-        len -= take;
-    }
-    return 0;
+    struct SrcWriteCtx c;
+    c.f = f;
+    return src_range_iter(s, off, len, src_write_emit, &c);
 }
 
 /* Validate every block not already decoded-and-validated during the
@@ -1286,6 +1289,13 @@ typedef struct {
     int fail;
 } VWork;
 
+static void *vwork_ctx(void *base, int t) { return &((VWork *)base)[t]; }
+static void vwork_range(void *ctx, size_t lo, size_t hi) {
+    VWork *w = (VWork *)ctx;
+    w->lo = lo;
+    w->hi = hi;
+}
+
 static void *val_worker(void *argp) {
     VWork *w = (VWork *)argp;
     Src *s = w->s;
@@ -1297,37 +1307,18 @@ static void *val_worker(void *argp) {
     void *scr = NULL;
     for (i = w->lo; i < w->hi && !w->fail; i++) {
         SBlock *b = &s->blocks[i];
-        size_t got = 0;
-        int dr;
-        if (s->validated && s->validated[i])
+        if (s->validated[i])
             continue;
         if (b->comp == b->unc) {
-            if (s->validated)
-                s->validated[i] = 1;
+            s->validated[i] = 1;
             continue;
         }
-        if (b->comp > paycap) {
-            unsigned char *nb = realloc(pay, b->comp);
-            if (!nb) {
-                w->fail = 1;
-                break;
-            }
-            pay = nb;
-            paycap = b->comp;
-        }
-        if (pread_exact(s->fd, pay, b->comp, b->file_off) != 0) {
+        if (decode_one_block(s->fd, b, s->kind, &pay, &paycap, &cache,
+                             &cap, &scr) != 0) {
             w->fail = 1;
             break;
         }
-        cache.len = 0;
-        dr = decode_into_acc(s->kind, pay, b->comp, b->unc, &cache, &cap,
-                             &scr, &got);
-        if (dr != 0) {
-            w->fail = 1;
-            break;
-        }
-        if (s->validated)
-            s->validated[i] = 1;
+        s->validated[i] = 1;
     }
     free(pay);
     free(cache.data);
@@ -1340,35 +1331,17 @@ static int src_validate_rest(Src *s) {
     if (g_threads > 1 && s->nblocks >= 2) {
         int nthr = g_threads, t, anyfail = 0;
         VWork *works;
-        pthread_t *tids;
-        int *created;
         if ((size_t)nthr > s->nblocks)
             nthr = (int)s->nblocks;
         works = calloc((size_t)nthr, sizeof *works);
-        tids = calloc((size_t)nthr, sizeof *tids);
-        created = calloc((size_t)nthr, sizeof *created);
-        if (works && tids && created) {
-            for (t = 0; t < nthr; t++) {
+        if (works)
+            for (t = 0; t < nthr; t++)
                 works[t].s = s;
-                works[t].lo = (size_t)t * s->nblocks / (size_t)nthr;
-                works[t].hi = (size_t)(t + 1) * s->nblocks / (size_t)nthr;
-            }
-            for (t = 1; t < nthr; t++)
-                if (pthread_create(&tids[t], NULL, val_worker,
-                                   &works[t]) == 0)
-                    created[t] = 1;
-            val_worker(&works[0]);
-            for (t = 1; t < nthr; t++) {
-                if (created[t])
-                    pthread_join(tids[t], NULL);
-                else
-                    val_worker(&works[t]);
-            }
+        if (works && run_parts(nthr, val_worker, works, vwork_ctx,
+                               vwork_range, s->nblocks) == 0) {
             for (t = 0; t < nthr; t++)
                 anyfail |= works[t].fail;
             free(works);
-            free(tids);
-            free(created);
             if (anyfail) {
                 s->decfailed = 1;
                 return -1;
@@ -1376,15 +1349,12 @@ static int src_validate_rest(Src *s) {
             return 0;
         }
         free(works);
-        free(tids);
-        free(created);
     }
     for (i = 0; i < s->nblocks; i++) {
-        if (s->validated && s->validated[i])
+        if (s->validated[i])
             continue;
         if (s->blocks[i].comp == s->blocks[i].unc) {
-            if (s->validated)
-                s->validated[i] = 1;
+            s->validated[i] = 1;
             continue;
         }
         if (src_block_decode(s, i) != 0)
@@ -1442,7 +1412,8 @@ static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
         have_cur = 1;
         memset(&cur, 0, sizeof cur);
         cur.hdrcopy = hdr;
-        if (src_read_range(s, pos, hdr, hsize) != 0)
+        memcpy(hdr, first6, 6);
+        if (src_read_range(s, pos + 6, hdr + 6, hsize - 6) != 0)
             goto anomaly;
         cur.streaming = 1;
         cur.blobs = NULL;
@@ -1456,7 +1427,6 @@ static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
             int w;
             if (pp + 4 > hsize)
                 goto anomaly;
-            memcpy(e.key, hdr + pp, 3);
             e.st = hdr[pp + 3];
             e.tag = rd32le(hdr + pp);
             pp += 4;
@@ -1494,18 +1464,12 @@ static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
                     }
                 }
             }
-            if (arena_len == arena_cap) {
-                arena_cap = arena_cap ? arena_cap * 2 : 64;
-                Entry *na = realloc(arena, arena_cap * sizeof *na);
-                if (!na)
-                    goto anomaly;
-                arena = na;
-            }
+            if (arena_len == arena_cap &&
+                grow_array((void **)&arena, &arena_cap, sizeof *arena, 64))
+                goto anomaly;
             arena[arena_len++] = e;
             cur.nents++;
         }
-        if (pp != hsize)
-            goto anomaly;
         if (wrap || blen > (size_t)-1 - end)
             goto anomaly;
         if (end + blen > total)
@@ -1513,8 +1477,6 @@ static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
         cur.bloblen = blen;
         if (cur.r_xat != (size_t)-1) {
             uint64_t xl = arena[cur.r_xat].num;
-            if (xl > (uint64_t)total)
-                goto anomaly;
             if (xl) {
                 cur.xat_copy = malloc((size_t)xl);
                 if (!cur.xat_copy)
@@ -1525,13 +1487,8 @@ static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
                 cur.xat_copy_len = (size_t)xl;
             }
         }
-        if (cnt == cap) {
-            cap = cap ? cap * 2 : 16;
-            Item *na = realloc(arr, cap * sizeof *na);
-            if (!na)
-                goto anomaly;
-            arr = na;
-        }
+        if (grow_items(&arr, &cap))
+            goto anomaly;
         arr[cnt++] = cur;
         have_cur = 0;
         pos = end + blen;
@@ -1583,14 +1540,13 @@ static int repl_contains(const Repl *r, const char *prefix, size_t plen) {
         if (r->ln[i] == plen && !memcmp(r->s[i], prefix, plen)) return 1;
     return 0;
 }
-static int repl_add(Repl *repl, const char *prefix, size_t plen) {
-    if (repl_contains(repl, prefix, plen)) return 0;
-    if (repl->n >= REPLC) return 0; /* cap: replaced but untracked */
+static void repl_add(Repl *repl, const char *prefix, size_t plen) {
+    if (repl_contains(repl, prefix, plen)) return;
+    if (repl->n >= REPLC) return; /* cap: replaced but untracked */
     memcpy(repl->s[repl->n], prefix, plen);
     repl->s[repl->n][plen] = 0;
     repl->ln[repl->n] = plen;
     repl->n++;
-    return 0;
 }
 /* R03: verified-dir prefix cache (never a replaced prefix). */
 typedef struct {
@@ -1608,25 +1564,34 @@ static void pc_insert(PCache *c, const char *prefix, size_t plen,
                       const Repl *repl) {
     if (repl_contains(repl, prefix, plen)) return; /* never replaced */
     if (pc_lookup(c, prefix, plen)) return;
+    if (plen > 0xFFFFFFFFu || c->alen > 0xFFFFFFFFu - plen) return;
     if (c->n == c->cap) {
-        size_t nc = c->cap ? c->cap * 2 : 32;
-        uint32_t *no = realloc(c->off, nc * sizeof *no);
+        size_t nc;
+        uint32_t *no, *np;
+        if (c->cap && c->cap > ((size_t)-1) / 2) return;
+        nc = c->cap ? c->cap * 2 : 32;
+        if (nc > ((size_t)-1) / sizeof(uint32_t)) return;
+        no = realloc(c->off, nc * sizeof *no);
         if (!no) return;
         c->off = no;
-        uint32_t *np = realloc(c->plen, nc * sizeof *np);
+        np = realloc(c->plen, nc * sizeof *np);
         if (!np) return;
         c->plen = np;
         c->cap = nc;
     }
     if (c->alen + plen > c->acap) {
+        size_t need = c->alen + plen;
         size_t nc = c->acap ? c->acap : 8192;
-        while (nc < c->alen + plen) nc *= 2;
-        char *na = realloc(c->arena, nc);
+        char *na;
+        while (nc < need) {
+            if (nc > ((size_t)-1) / 2) { nc = need; break; }
+            nc *= 2;
+        }
+        na = realloc(c->arena, nc);
         if (!na) return;
         c->arena = na;
         c->acap = nc;
     }
-    if (c->alen > 0xFFFFFFFFu) return;
     memcpy(c->arena + c->alen, prefix, plen);
     c->off[c->n] = (uint32_t)c->alen;
     c->plen[c->n] = (uint32_t)plen;
@@ -1635,6 +1600,7 @@ static void pc_insert(PCache *c, const char *prefix, size_t plen,
 }
 static int mkone(char *prefix, size_t plen, Repl *repl, PCache *cache) {
     struct stat st;
+    assert(strlen(prefix) == plen);
     if (pc_lookup(cache, prefix, plen)) return 0;
     if (!lstat(prefix, &st)) {
         if (S_ISDIR(st.st_mode)) {
@@ -1643,7 +1609,8 @@ static int mkone(char *prefix, size_t plen, Repl *repl, PCache *cache) {
         }
         if (unlink(prefix)) return -1;
         if (mkdir(prefix, 0755)) return -1;
-        return repl_add(repl, prefix, plen); /* replaced: never cached */
+        repl_add(repl, prefix, plen); /* replaced: never cached */
+        return 0;
     }
     if (mkdir(prefix, 0755)) {
         if (errno == EEXIST && !lstat(prefix, &st) && S_ISDIR(st.st_mode)) {
@@ -1680,9 +1647,9 @@ static int under_replaced(const char *target, const Repl *repl) {
     return 0;
 }
 /* R02: path arena records (off+len, ~16-24B vs 4104B inline paths). */
-typedef struct { uint32_t off; uint32_t plen; size_t idx; int islink; } Rec;
-typedef struct { unsigned long long grp; uint32_t off; uint32_t plen; } Hlc;
-typedef struct { uint32_t off; uint32_t plen; size_t idx; } Hln;
+typedef struct { uint32_t off; size_t idx; int islink; } Rec;
+typedef struct { unsigned long long grp; uint32_t off; } Hlc;
+typedef struct { uint32_t off; size_t idx; } Hln;
 static int pa_push(char **arena, size_t *len, size_t *cap,
                    const unsigned char *src, size_t n, uint32_t *off_out) {
     if (*len > 0xFFFFFFFFu || n + 1 > (size_t)-1 - *len) return -1;
@@ -1709,7 +1676,7 @@ static int rec_put(Rec *r, char **arena, size_t *len, size_t *cap,
                    int islink) {
     uint32_t off;
     if (pa_push(arena, len, cap, src, n, &off)) return -1;
-    r->off = off; r->plen = (uint32_t)n; r->idx = idx; r->islink = islink;
+    r->off = off; r->idx = idx; r->islink = islink;
     return 0;
 }
 /* H-target PAT (A-027#2: an F under a replaced parent that is an H
@@ -1733,7 +1700,6 @@ static void rec_cf(Cf *cfs, size_t *ncfs, size_t cap,
         uint32_t off;
         if (!pa_push(arena, alen, acap, raw, rl, &off)) {
             cfs[*ncfs].off = off;
-            cfs[*ncfs].plen = (uint32_t)rl;
             cfs[*ncfs].islink = islink;
             (*ncfs)++;
         }
@@ -1741,13 +1707,13 @@ static void rec_cf(Cf *cfs, size_t *ncfs, size_t cap,
     (*fails)++; (*sfails)++;
 }
 
-/* join root + rel (no absolute, no ..); out must hold 4096 */
+/* join root + rel (no absolute, no ..); out must hold outcap */
 static int safe_join(const char *root, size_t rootlen,
                      const unsigned char *rel, size_t rlen,
-                     char *out) {
+                     char *out, size_t outcap) {
     if (!rlen || rel[0] == '/') return -1;
     size_t o = rootlen;
-    if (o + 1 + rlen + 1 > 4096) return -1;
+    if (o + 1 + rlen + 1 > outcap) return -1;
     memcpy(out, root, o);
     out[o++] = '/';
     size_t i = 0;
@@ -1767,13 +1733,77 @@ static int safe_join(const char *root, size_t rootlen,
     return 0;
 }
 
+static int ensure_parent(char *target, Repl *repl, PCache *cache) {
+    char *sl = strrchr(target, '/');
+    int r;
+    if (!sl) return 0;
+    *sl = 0;
+    r = mkdirs(target, repl, cache);
+    *sl = '/';
+    return r;
+}
+
+/* 0 = proceed; 1 = under replaced, rec_cf recorded; 2 = under
+ * replaced but H-target silent (no record, no count). */
+static int modal_child_check(const char *target, const Repl *repl,
+                             Hp *hts, size_t nhts, int check_htarget,
+                             const unsigned char *raw, size_t rawlen,
+                             int islink, Cf *cfs, size_t *ncfs, size_t cfcap,
+                             char **parena, size_t *pa_len, size_t *pa_cap,
+                             unsigned *fails, unsigned *sfails) {
+    if (!under_replaced(target, repl)) return 0;
+    if (check_htarget && is_htarget(hts, nhts, raw, rawlen)) return 2;
+    rec_cf(cfs, ncfs, cfcap, parena, pa_len, pa_cap, raw, rawlen, islink,
+           fails, sfails);
+    return 1;
+}
+
+static int lnk_or_abort(const Item *it, const Entry *p, unsigned *fails,
+                        int *hdr, int *aborted) {
+    const Entry *l = it->e_lnk;
+    if (!l || l->st != 'P') {
+        fprintf(stderr, "YAA link entry has no LNK field: %.*s\n",
+                (int)p->rawlen, p->raw);
+        (*fails)++;
+        *hdr = 1;
+        *aborted = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void meta_apply(const char *path, const Item *it, int islink,
+                       int shortcut, int *hdr, unsigned *fails,
+                       unsigned *sfails, int *dirfail) {
+    if (shortcut) {
+        apply_rest(path, it, islink); /* XAT cut */
+        return;
+    }
+    if (apply_xattr_only(path, it, islink)) {
+        print_hdr(hdr, 0xe8012000);
+        fprintf(stderr, "invalid XAT blob\ninvalid XAT blob\n");
+        if (dirfail) {
+            fprintf(stderr, "applyEntryAttributes failed\n");
+            *dirfail = 1;
+        } else {
+            const Entry *p = it->e_pat;
+            fprintf(stderr, "applyEntryAttributes failed: %.*s\n",
+                    (int)p->rawlen, p->raw);
+            (*sfails)++;
+        }
+        (*fails)++;
+    } else {
+        apply_rest(path, it, islink);
+    }
+}
+
+#define OOM_BREAK(expr) if (expr) { FAIL("out of memory\n"); fails++; hdr = 1; aborted = 1; break; }
+#define OOM_CONT(expr) if (expr) { FAIL("out of memory\n"); fails++; hdr = 1; aborted = 1; continue; }
+
 static int extract(const Item *items, size_t nitems, const char *root,
                      int fcls, int fsub, size_t shortidx, int midchain,
                      int shortpresent, unsigned long long whole,
-                     size_t shortend, unsigned long long obs, int mfkind,
-                     Src *src) {
-    (void)obs;
-    (void)mfkind;
+                     size_t shortend, Src *src) {
     size_t rootlen = strlen(root);
     Repl *repl = malloc(sizeof *repl);
     if (!repl) { FAIL("out of memory\n"); return -1; }
@@ -1854,51 +1884,34 @@ static int extract(const Item *items, size_t nitems, const char *root,
             fails++; hdr = 1; aborted = 1; break;
         }
         if (t->st != '1' && t->st != '2' && t->st != '4' && t->st != '8') {
-            int tn = -1;
-            switch (t->st) {
-            case 'P': tn = 2; break;
-            case 'S': case 'T': tn = 4; break;
-            case '*': tn = 0; break;
-            case 'F': case 'G': case 'H': case 'I': case 'J':
-                tn = 3; break; /* hash family (H probed) */
-            case 'A': case 'B': case 'C': tn = 5; break; /* CR-053 */
-            default: break; /* blob: content-fragile, internal line */
-            }
-            if (tn >= 0) {
-                fprintf(stderr, "Extraction failed\n"
-                        "extract failedError 0xe5099400\n"
-                        "invalid type %d, expected UINT\n"
-                        "Invalid entry: no TYP field\n"
-                        "archive stream read error (header)\n"
-                        "stream cancelled\n", tn);
-            } else {
-                FAIL("TYP non-uint subtype 0x%02x\n", t->st);
-            }
+            const SubInfo *si = subtype_info(t->st);
+            int tn = si ? si->tn : -1;
+            assert(tn >= 0);
+            fprintf(stderr, "Extraction failed\n"
+                    "extract failedError 0xe5099400\n"
+                    "invalid type %d, expected UINT\n"
+                    "Invalid entry: no TYP field\n"
+                    "archive stream read error (header)\n"
+                    "stream cancelled\n", tn);
             fails++; hdr = 1; aborted = 1; break;
         }
         if (!p || p->st != 'P') continue; /* no PAT key: skip */
         if (!p->rawlen) {
             /* PAT-empty: D=root meta target; F=EISDIR counted; else skip */
             if (t->num == 'D') {
-                if (rec_put(&dirs[ndirs], &parena, &pa_len, &pa_cap,
-                            (const unsigned char *)root, rootlen, k, 0)) {
-                    FAIL("out of memory\n");
-                    fails++; hdr = 1; aborted = 1; break;
-                }
+                OOM_BREAK(rec_put(&dirs[ndirs], &parena, &pa_len, &pa_cap,
+                            (const unsigned char *)root, rootlen, k, 0));
                 ndirs++;
             } else if (t->num == 'F') {
-                if (rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
-                            (const unsigned char *)root, rootlen, k, 0)) {
-                    FAIL("out of memory\n");
-                    fails++; hdr = 1; aborted = 1; break;
-                }
+                OOM_BREAK(rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
+                            (const unsigned char *)root, rootlen, k, 0));
                 neis++;
                 fails++; sfails++;
             }
             continue;
         }
         char target[4096];
-        if (safe_join(root, rootlen, p->raw, p->rawlen, target)) {
+        if (safe_join(root, rootlen, p->raw, p->rawlen, target, sizeof target)) {
             FAIL("bad path\n"); fails++; hdr = 1; aborted = 1; break;
         }
         size_t tlen = strlen(target);
@@ -1907,43 +1920,45 @@ static int extract(const Item *items, size_t nitems, const char *root,
             continue; /* midchain clean parse: last item dropped (E4) */
         /* DAT-complete short files take the normal path (unclo FULL). */
         int shortfull = 0;
-        if (k == shortidx && !midchain && t->num == 'F') {
-            size_t sdl = 0;
-            const unsigned char *sdd = item_dat(it, &sdl);
-            if (!sdd) { fsts[nfsts++] = k; fails++; continue; }
-            size_t sdoff = (size_t)(sdd - it->blobs);
-            size_t sdav = sdoff <= it->bloblen ? it->bloblen - sdoff : 0;
-            if (sdav >= sdl)
+        size_t sdl = 0, sdoff = 0, sdav = 0;
+        const unsigned char *sdd = NULL;
+        int hasdat = 0;
+        if (k == shortidx && t->num == 'F') {
+            hasdat = item_dat_len(it, &sdl);
+            sdd = item_dat_ptr(it);
+            if (hasdat) {
+                sdoff = it->dat_off;
+                sdav = sdoff <= it->bloblen ? it->bloblen - sdoff : 0;
+            }
+            if (!midchain && !hasdat) { fsts[nfsts++] = k; fails++; continue; }
+            if (!midchain && sdav >= sdl)
                 shortfull = 1; /* DAT-complete: normal F path (FULL) */
             /* else DAT-short: unified presence+content below (PRE-007) */
         }
         if (k == shortidx && !shortfull) {
             if (t->num == 'F') {
-                /* unified presence+content (midchain + clean PRE-007):
-                 * whole/kcut = (mf / innerlen,nblocks) per path. */
+                size_t dl = sdl;
+                const unsigned char *dd = sdd;
+                size_t dav = sdav;
+                int datcomplete = hasdat && dav >= dl;
+                unsigned long long nch = whole >= 3 * CHUNK ?
+                    (whole - 3 * CHUNK) / CHUNK + 1 : 0;
                 /* unified short file (midchain + clean PRE-007):
                  * absent unless present-rule or DAT-complete; FULL
                  * DAT if complete else 256K chunks; want-0 absent. */
-                size_t dl = 0;
-                const unsigned char *dd = item_dat(it, &dl);
-                size_t doff = 0, dav = 0;
-                if (dd) {
-                    doff = (size_t)(dd - it->blobs);
-                    dav = doff <= it->bloblen ? it->bloblen - doff : 0;
-                }
-                int datcomplete = dd && dav >= dl;
-                unsigned long long nch = whole >= 786432 ?
-                    (whole - 786432) / 262144 + 1 : 0;
                 if (!shortpresent && !datcomplete &&
-                    (nch < 1 || shortend / 262144ULL > nch))
+                    (nch < 1 || shortend / CHUNK > nch))
                     break; /* absent (A-028 LONG-only: create iff
                             * nch>=1 && floor(end/256K) <= nch; SHORT
                             * nch-0 never creates below-gate: po/uc/
                             * mc2-class 20+ absent legs). */
-                unsigned long long hch = 0;
-                for (unsigned long long j = 0; j < nch; j++) {
-                    if (shortend + 0ULL <= (nch - j) * 262144ULL) hch++;
-                    else break;
+                unsigned long long hch;
+                if (shortend == 0) {
+                    hch = nch;
+                } else {
+                    unsigned long long ce = (unsigned long long)shortend / CHUNK +
+                        ((unsigned long long)shortend % CHUNK != 0);
+                    hch = ce <= nch ? nch - ce + 1 : 0;
                 }
                 /* -t-1 holdback-1 (thread-shape TIP, first-hand
                  * NOTE-196/197: midchain DAT-short content =
@@ -1953,43 +1968,33 @@ static int extract(const Item *items, size_t nitems, const char *root,
                  * trunchdr-cap (both held more). */
                 if (midchain && !datcomplete) {
                     unsigned long long full =
-                        (unsigned long long)dav / 262144ULL;
+                        (unsigned long long)dav / CHUNK;
                     hch = full > 0 ? full - 1 : 0;
                 }
-                unsigned long long want = hch * 262144ULL;
+                unsigned long long want = hch * CHUNK;
                 size_t wlen = datcomplete ? dl :
                     (want < dav ? (size_t)want : dav);
                 if (!datcomplete && wlen == 0 && !midchain &&
-                    (shortpresent || shortend / 262144ULL > nch))
+                    (shortpresent || shortend / CHUNK > nch))
                     break; /* clean want-0: absent (v512b1), EXCEPT
                             * below-gate A-028-EMPTY (n6c) which falls
                             * through. Midchain want-0: EMPTY (cxA/E/F,
                             * tr6-class via A-028). */
-                char *sl = strrchr(target, '/');
-                if (sl) {
-                    *sl = 0;
-                    if (mkdirs(target, repl, &cache)) {
-                        FAIL("mkdir %s\n", target);
-                        fails++; hdr = 1; aborted = 1; break;
-                    }
-                    *sl = '/';
+                if (ensure_parent(target, repl, &cache)) {
+                    FAIL("mkdir %s\n", target);
+                    fails++; hdr = 1; aborted = 1; break;
                 }
-                if (under_replaced(target, repl)) {
-                    if (is_htarget(hts, nhts, p->raw, p->rawlen))
-                        break; /* H-target F: silent (A-027#2) */
-                    rec_cf(cfs, &ncfs, cfcap, &parena, &pa_len, &pa_cap,
-                           p->raw, p->rawlen, 0, &fails, &sfails);
-                    break; /* short rest skipped */
-                }
+                if (modal_child_check(target, repl, hts, nhts, 1,
+                                      p->raw, p->rawlen, 0, cfs, &ncfs,
+                                      cfcap, &parena, &pa_len, &pa_cap,
+                                      &fails, &sfails))
+                    break; /* short rest skipped (H-target: silent) */
                 FILE *f = fopen(target, "wb");
                 if (!f) {
                     if (errno == EISDIR) {
-                        if (rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
+                        OOM_BREAK(rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
                                     (const unsigned char *)target, tlen,
-                                    k, 0)) {
-                            FAIL("out of memory\n");
-                            fails++; hdr = 1; aborted = 1; break;
-                        }
+                                    k, 0));
                         neis++;
                         fails++; sfails++; break;
                     }
@@ -2002,11 +2007,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     fails++; hdr = 1; aborted = 1; break;
                 }
                 fclose(f);
-                if (rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
-                            (const unsigned char *)target, tlen, k, 0)) {
-                    FAIL("out of memory\n");
-                    fails++; hdr = 1; aborted = 1; break;
-                }
+                OOM_BREAK(rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
+                            (const unsigned char *)target, tlen, k, 0));
                 nfiles++;
                 break; /* rest skipped */
             } else {
@@ -2014,22 +2016,16 @@ static int extract(const Item *items, size_t nitems, const char *root,
             }
         }
         if (t->num == 'D') {
-            char *sl0 = strrchr(target, '/');
-            if (sl0) {
-                *sl0 = 0;
-                int mdr = mkdirs(target, repl, &cache);
-                *sl0 = '/';
-                if (mdr) {
-                    FAIL("mkdir %s\n", target);
-                    fails++; hdr = 1; aborted = 1; break;
-                }
+            if (ensure_parent(target, repl, &cache)) {
+                FAIL("mkdir %s\n", target);
+                fails++; hdr = 1; aborted = 1; break;
             }
-            if (under_replaced(target, repl)) {
-                /* D-under-replaced: same modal rule (hypothesis) */
-                rec_cf(cfs, &ncfs, cfcap, &parena, &pa_len, &pa_cap,
-                       p->raw, p->rawlen, 0, &fails, &sfails);
+            /* D-under-replaced: same modal rule (hypothesis) */
+            if (modal_child_check(target, repl, hts, nhts, 0,
+                                  p->raw, p->rawlen, 0, cfs, &ncfs, cfcap,
+                                  &parena, &pa_len, &pa_cap,
+                                  &fails, &sfails))
                 continue;
-            }
             struct stat dst;
             if (!lstat(target, &dst) && !S_ISDIR(dst.st_mode)) {
                 /* G9: non-dir occupant -> unlink + replace 0755
@@ -2046,29 +2042,19 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     fails++; hdr = 1; aborted = 1; break;
                 }
             }
-            if (rec_put(&dirs[ndirs], &parena, &pa_len, &pa_cap,
-                        (const unsigned char *)target, tlen, k, 0)) {
-                FAIL("out of memory\n");
-                fails++; hdr = 1; aborted = 1; break;
-            }
+            OOM_BREAK(rec_put(&dirs[ndirs], &parena, &pa_len, &pa_cap,
+                        (const unsigned char *)target, tlen, k, 0));
             ndirs++;
         } else if (t->num == 'F') {
-            char *sl = strrchr(target, '/');
-            if (sl) {
-                *sl = 0;
-                if (mkdirs(target, repl, &cache)) {
-                    FAIL("mkdir %s\n", target);
-                    fails++; hdr = 1; aborted = 1; break;
-                }
-                *sl = '/';
+            if (ensure_parent(target, repl, &cache)) {
+                FAIL("mkdir %s\n", target);
+                fails++; hdr = 1; aborted = 1; break;
             }
-            if (under_replaced(target, repl)) {
-                if (is_htarget(hts, nhts, p->raw, p->rawlen))
-                    continue; /* H-target F: silent (A-027#2) */
-                rec_cf(cfs, &ncfs, cfcap, &parena, &pa_len, &pa_cap,
-                       p->raw, p->rawlen, 0, &fails, &sfails);
-                continue;
-            }
+            if (modal_child_check(target, repl, hts, nhts, 1,
+                                  p->raw, p->rawlen, 0, cfs, &ncfs, cfcap,
+                                  &parena, &pa_len, &pa_cap,
+                                  &fails, &sfails))
+                continue; /* H-target F: silent (A-027#2) */
             const Entry *h = it->e_hlc;
             const char *first = NULL;
             if (h)
@@ -2085,8 +2071,9 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 }
             } else {
                 size_t dl = 0;
-                const unsigned char *dd = item_dat(it, &dl);
-                if (!dd) {
+                int hasdat_f = item_dat_len(it, &dl);
+                const unsigned char *dd = item_dat_ptr(it);
+                if (!hasdat_f) {
                     fsts[nfsts++] = k; /* flushed fwd after S-flush */
                     fails++; continue;
                 }
@@ -2109,12 +2096,9 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 int have_fst = !lstat(target, &fst);
                 if (use_tmp && have_fst && S_ISDIR(fst.st_mode)) {
                     /* EISDIR parity: legacy fopen("wb") fails here */
-                    if (rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
+                    OOM_BREAK(rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
                                 (const unsigned char *)target, tlen,
-                                k, 0)) {
-                        FAIL("out of memory\n");
-                        fails++; hdr = 1; aborted = 1; break;
-                    }
+                                k, 0));
                     neis++;
                     fails++; sfails++; continue;
                 }
@@ -2160,12 +2144,9 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 }
                 if (!f) {
                     if (errno == EISDIR) {
-                        if (rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
+                        OOM_BREAK(rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
                                     (const unsigned char *)target, tlen,
-                                    k, 0)) {
-                            FAIL("out of memory\n");
-                            fails++; hdr = 1; aborted = 1; break;
-                        }
+                                    k, 0));
                         neis++;
                         fails++; sfails++; continue;
                     }
@@ -2196,45 +2177,30 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 }
                 if (h) {
                     uint32_t hoff;
-                    if (pa_push(&parena, &pa_len, &pa_cap,
+                    OOM_BREAK(pa_push(&parena, &pa_len, &pa_cap,
                                 (const unsigned char *)target, tlen,
-                                &hoff)) {
-                        FAIL("out of memory\n");
-                        fails++; hdr = 1; aborted = 1; break;
-                    }
+                                &hoff));
                     hlcs[nhlcs].grp = h->num;
                     hlcs[nhlcs].off = hoff;
-                    hlcs[nhlcs].plen = (uint32_t)tlen;
                     nhlcs++;
                 }
             }
-            if (rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
-                        (const unsigned char *)target, tlen, k, 0)) {
-                FAIL("out of memory\n");
-                fails++; hdr = 1; aborted = 1; break;
-            }
+            OOM_BREAK(rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
+                        (const unsigned char *)target, tlen, k, 0));
             nfiles++;
         } else if (t->num == 'L') {
             const Entry *l = it->e_lnk;
-            if (!l || l->st != 'P') {
-                fprintf(stderr, "YAA link entry has no LNK field: %.*s\n",
-                        (int)p->rawlen, p->raw);
+            if (lnk_or_abort(it, p, &fails, &hdr, &aborted))
+                break;
+            if (ensure_parent(target, repl, &cache)) {
+                FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
-            char *sl = strrchr(target, '/');
-            if (sl) {
-                *sl = 0;
-                if (mkdirs(target, repl, &cache)) {
-                    FAIL("mkdir %s\n", target);
-                    fails++; hdr = 1; aborted = 1; break;
-                }
-                *sl = '/';
-            }
-            if (under_replaced(target, repl)) {
-                rec_cf(cfs, &ncfs, cfcap, &parena, &pa_len, &pa_cap,
-                       p->raw, p->rawlen, 1, &fails, &sfails);
+            if (modal_child_check(target, repl, hts, nhts, 0,
+                                  p->raw, p->rawlen, 1, cfs, &ncfs, cfcap,
+                                  &parena, &pa_len, &pa_cap,
+                                  &fails, &sfails))
                 continue;
-            }
             char lbuf[4096];
             if (l->rawlen >= sizeof lbuf) {
                 FAIL("link target too long\n");
@@ -2246,57 +2212,38 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 FAIL("symlink %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
-            if (rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
-                        (const unsigned char *)target, tlen, k, 1)) {
-                FAIL("out of memory\n");
-                fails++; hdr = 1; aborted = 1; break;
-            }
+            OOM_BREAK(rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
+                        (const unsigned char *)target, tlen, k, 1));
             nfiles++;
         } else if (t->num == 'H') {
-            const Entry *l = it->e_lnk;
-            if (!l || l->st != 'P') {
-                fprintf(stderr, "YAA link entry has no LNK field: %.*s\n",
-                        (int)p->rawlen, p->raw);
-                fails++; hdr = 1; aborted = 1; break;
-            }
+            if (lnk_or_abort(it, p, &fails, &hdr, &aborted))
+                break;
             {
                 uint32_t hoff;
-                if (pa_push(&parena, &pa_len, &pa_cap,
-                            (const unsigned char *)target, tlen, &hoff)) {
-                    FAIL("out of memory\n");
-                    fails++; hdr = 1; aborted = 1; break;
-                }
+                OOM_BREAK(pa_push(&parena, &pa_len, &pa_cap,
+                            (const unsigned char *)target, tlen, &hoff));
                 hlns[nhlns].off = hoff;
-                hlns[nhlns].plen = (uint32_t)tlen;
                 hlns[nhlns].idx = k;
                 nhlns++;
             }
         } else if (t->num == 'P') {
-            char *sl = strrchr(target, '/');
-            if (sl) {
-                *sl = 0;
-                if (mkdirs(target, repl, &cache)) {
-                    FAIL("mkdir %s\n", target);
-                    fails++; hdr = 1; aborted = 1; break;
-                }
-                *sl = '/';
+            if (ensure_parent(target, repl, &cache)) {
+                FAIL("mkdir %s\n", target);
+                fails++; hdr = 1; aborted = 1; break;
             }
-            if (under_replaced(target, repl)) {
-                /* P-under-replaced: triple (A-027#1, non-F rule) */
-                rec_cf(cfs, &ncfs, cfcap, &parena, &pa_len, &pa_cap,
-                       p->raw, p->rawlen, 1, &fails, &sfails);
+            /* P-under-replaced: triple (A-027#1, non-F rule) */
+            if (modal_child_check(target, repl, hts, nhts, 0,
+                                  p->raw, p->rawlen, 1, cfs, &ncfs, cfcap,
+                                  &parena, &pa_len, &pa_cap,
+                                  &fails, &sfails))
                 continue;
-            }
             unlink(target);
             if (mkfifo(target, 0600)) {
                 FAIL("mkfifo %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
-            if (rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
-                        (const unsigned char *)target, tlen, k, 0)) {
-                FAIL("out of memory\n");
-                fails++; hdr = 1; aborted = 1; break;
-            }
+            OOM_BREAK(rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
+                        (const unsigned char *)target, tlen, k, 0));
             nfiles++;
         } else if (t->num == 'S') {
             scols[nscols++] = k; /* flushed forward after files-meta */
@@ -2328,68 +2275,67 @@ static int extract(const Item *items, size_t nitems, const char *root,
     if (fcls && !aborted && !midchain) {
         fails++;
         hdr = 1;
-        switch (fcls) {
-        case PF_TAIL:
-            fprintf(stderr, "Extraction failed\n"
-                    "extract failedError 0xbd011800\n"
-                    "No more data\nread error\ntruncated stream\n"
-                    "archive stream read error (header)\nstream cancelled\n");
-            break;
-        case PF_BADMAGIC:
-            fprintf(stderr, "Extraction failed\n"
-                    "extract failedError 0xe501d800\n"
-                    "invalid header magic\ncorrupted archive header\n"
-                    "parsing entry header\n"
-                    "archive stream read error (header)\nstream cancelled\n");
-            break;
-        case PF_HDRCUT: case PF_ENDMISMATCH:
-            fprintf(stderr, "Extraction failed\n"
-                    "extract failedError 0xe5021800\n"
-                    "truncated header\ncorrupted archive header\n"
-                    "parsing entry header\n"
-                    "archive stream read error (header)\nstream cancelled\n");
-            break;
-        case PF_VALUEOVERRUN:
-            fprintf(stderr, "Extraction failed\n"
-                    "extract failedError 0xe5029400\n"
-                    "truncated header\ncorrupted archive header\n"
-                    "parsing entry header\n"
-                    "archive stream read error (header)\nstream cancelled\n");
-            break;
-        case PF_BADSUBTYPE:
-            fprintf(stderr, "Extraction failed\n"
-                    "extract failedError 0xe5028c00\n"
-                    "invalid field subtype: %d\ncorrupted archive header\n"
-                    "parsing entry header\n"
-                    "archive stream read error (header)\nstream cancelled\n",
-                    fsub);
-            break;
-        case PF_HSIZEMISMATCH:
-            fprintf(stderr, "Extraction failed\n"
-                    "extract failedError 0xe501e000\n"
-                    "header size mismatch: stored %d, got 6\n"
-                    "corrupted archive header\n"
-                    "parsing entry header\n"
-                    "archive stream read error (header)\nstream cancelled\n",
-                    fsub);
-            break;
-        case PF_HDRTAIL:
-            fprintf(stderr, "Extraction failed\n"
-                    "extract failedError 0xbd011800\n"
-                    "No more data\nread error\ntruncated stream\n"
-                    "parsing entry header\n"
-                    "archive stream read error (header)\nstream cancelled\n");
-            break;
-        case PF_STREAMMAGIC:
+        if (fcls == PF_TAIL) {
+            emit_stream_tail();
+        } else if (fcls == PF_STREAMMAGIC) {
             emit_nonsupp();
-            break;
-        case PF_BLOBOVERRUN:
-            fprintf(stderr, "Extraction failed\n"
-                    "extract failedError 0xbd011800\n"
-                    "No more data\nread error\n"
-                    "archive stream read error (blob)\nstream cancelled\n");
-            sfails++;
-            break;
+        } else {
+            static const struct { int cls; const char *fmt; int blob; } pftab[] = {
+                { PF_BADMAGIC,
+                  "Extraction failed\n"
+                  "extract failedError 0xe501d800\n"
+                  "invalid header magic\ncorrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_HDRCUT,
+                  "Extraction failed\n"
+                  "extract failedError 0xe5021800\n"
+                  "truncated header\ncorrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_ENDMISMATCH,
+                  "Extraction failed\n"
+                  "extract failedError 0xe5021800\n"
+                  "truncated header\ncorrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_VALUEOVERRUN,
+                  "Extraction failed\n"
+                  "extract failedError 0xe5029400\n"
+                  "truncated header\ncorrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_BADSUBTYPE,
+                  "Extraction failed\n"
+                  "extract failedError 0xe5028c00\n"
+                  "invalid field subtype: %d\ncorrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_HSIZEMISMATCH,
+                  "Extraction failed\n"
+                  "extract failedError 0xe501e000\n"
+                  "header size mismatch: stored %d, got 6\n"
+                  "corrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_HDRTAIL,
+                  "Extraction failed\n"
+                  "extract failedError 0xbd011800\n"
+                  "No more data\nread error\ntruncated stream\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_BLOBOVERRUN,
+                  "Extraction failed\n"
+                  "extract failedError 0xbd011800\n"
+                  "No more data\nread error\n"
+                  "archive stream read error (blob)\nstream cancelled\n", 1 },
+            };
+            for (size_t i = 0; i < sizeof pftab / sizeof pftab[0]; i++)
+                if (pftab[i].cls == fcls) {
+                    fprintf(stderr, pftab[i].fmt, fsub);
+                    if (pftab[i].blob) sfails++;
+                    break;
+                }
         }
     }
     /* M1 tails: emitted in main (midchain path only), never here:
@@ -2398,20 +2344,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
     for (size_t i = nfiles; i-- > 0;) {
         const Item *it = &items[files[i].idx];
         const char *fpath = parena + files[i].off;
-        if (files[i].idx == shortidx) {
-            apply_rest(fpath, it, files[i].islink); /* XAT cut */
-            continue;
-        }
-        if (apply_xattr_only(fpath, it, files[i].islink)) {
-            const Entry *p = it->e_pat;
-            print_hdr(&hdr, 0xe8012000);
-            fprintf(stderr, "invalid XAT blob\ninvalid XAT blob\n");
-            fprintf(stderr, "applyEntryAttributes failed: %.*s\n",
-                    (int)p->rawlen, p->raw);
-            fails++; sfails++;
-        } else {
-            apply_rest(fpath, it, files[i].islink);
-        }
+        meta_apply(fpath, it, files[i].islink, files[i].idx == shortidx,
+                   &hdr, &fails, &sfails, NULL);
     }
     /* S-flush, forward (S2; after files-meta per E4/E5) */
     for (size_t i = 0; i < nscols; i++) {
@@ -2437,7 +2371,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
             const Entry *l = items[hlns[i].idx].e_lnk;
             char *hpath = parena + hlns[i].off;
             char src[4096];
-            if (safe_join(root, rootlen, l->raw, l->rawlen, src)) {
+            if (safe_join(root, rootlen, l->raw, l->rawlen, src, sizeof src)) {
                 print_hdr(&hdr, 0xc8104800);
                 fprintf(stderr, "invalid path: %.*s\ninvalid 'H' LNK\n",
                         (int)l->rawlen, l->raw);
@@ -2462,16 +2396,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         (int)l->rawlen, l->raw);
                 fails++; hfailed = 1; continue;
             }
-            char *sl = strrchr(hpath, '/');
-            if (sl) {
-                *sl = 0;
-                int merr = mkdirs(hpath, repl, &cache);
-                *sl = '/';
-                if (merr) {
-                    print_hdr(&hdr, 0xc8104800);
-                    FAIL("mkdir for link\n");
-                    fails++; hfailed = 1; continue;
-                }
+            if (ensure_parent(hpath, repl, &cache)) {
+                print_hdr(&hdr, 0xc8104800);
+                FAIL("mkdir for link\n");
+                fails++; hfailed = 1; continue;
             }
             if (under_replaced(hpath, repl)) {
                 /* H PATH-side: inline pair (hypothesis; A-027#2
@@ -2497,18 +2425,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
     for (size_t i = ndirs; i-- > 0;) {
         const Item *it = &items[dirs[i].idx];
         const char *dpath = parena + dirs[i].off;
-        if (dirs[i].idx == shortidx) {
-            apply_rest(dpath, it, 0); /* XAT cut */
-            continue;
-        }
-        if (apply_xattr_only(dpath, it, 0)) {
-            print_hdr(&hdr, 0xe8012000);
-            fprintf(stderr, "invalid XAT blob\ninvalid XAT blob\n");
-            fprintf(stderr, "applyEntryAttributes failed\n");
-            fails++; dirfail = 1;
-        } else {
-            apply_rest(dpath, it, 0);
-        }
+        meta_apply(dpath, it, 0, dirs[i].idx == shortidx, &hdr, &fails,
+                   NULL, &dirfail);
     }
     if (dirfail) fprintf(stderr, "process dirs\n");
     if (sfails && !midchain)
@@ -2694,11 +2612,10 @@ static int cap_begin(FILE **tmp_out, int *saved_out) {
     return 0;
 }
 
-static void cap_restore(FILE *tmp, int saved) {
+static void cap_restore(int saved) {
     fflush(stderr);
     dup2(saved, STDERR_FILENO);
     close(saved);
-    (void)tmp;
 }
 
 static void cap_replay(FILE *tmp, int saved) {
@@ -2707,7 +2624,7 @@ static void cap_replay(FILE *tmp, int saved) {
     ssize_t n;
     (void)tmp;
     fd = fileno(tmp);
-    cap_restore(tmp, saved);
+    cap_restore(saved);
     if (fd < 0 || lseek(fd, 0, SEEK_SET) < 0)
         return;
     while ((n = read(fd, buf, sizeof buf)) > 0) {
@@ -2759,18 +2676,18 @@ static int try_streaming(const char *path, const char *root) {
             goto fallback;
         mg = rd32le(pre);
         if (mg == MG_AA01 || mg == MG_YAA1) {
-            s.kind = 0;
+            s.kind = PBZ_RAW;
             s.blocks = malloc(sizeof *s.blocks);
             if (!s.blocks)
                 goto fallback;
+            if (filesz > 0xFFFFFFFFu)
+                goto fallback; /* unc field width; legacy handles */
             s.blocks[0].file_off = 0;
             s.blocks[0].comp = filesz;
             s.blocks[0].unc = (uint32_t)filesz;
             s.blocks[0].inner_off = 0;
             s.nblocks = 1;
             s.inner_total = filesz;
-            if (filesz > 0xFFFFFFFFu)
-                goto fallback; /* unc field width; legacy handles */
         } else {
             uint64_t bsize, inner = 0;
             size_t off = 12, capb = 0;
@@ -2780,7 +2697,7 @@ static int try_streaming(const char *path, const char *root) {
             if (pread_exact(fd, pre + 6, 6, 6) != 0)
                 goto fallback;
             bsize = rd64be(pre + 4);
-            if (bsize == 0 || bsize > 0x8000000ULL)
+            if (bsize == 0 || bsize > BSIZE_MAX)
                 goto fallback;
             s.kind = kind;
             while (off < filesz) {
@@ -2794,7 +2711,7 @@ static int try_streaming(const char *path, const char *root) {
                 pay = rd64be(hb + 8);
                 if (raw > bsize || pay > bsize)
                     goto fallback;
-                if (off + 16 + (size_t)pay > filesz)
+                if ((size_t)pay > filesz - off - 16)
                     goto fallback;
                 if (s.nblocks == capb) {
                     size_t nc = capb ? capb * 2 : 64;
@@ -2809,6 +2726,8 @@ static int try_streaming(const char *path, const char *root) {
                 s.blocks[s.nblocks].unc = (uint32_t)raw;
                 s.blocks[s.nblocks].inner_off = (size_t)inner;
                 s.nblocks++;
+                if (raw > (uint64_t)((size_t)-1 - inner))
+                    goto fallback;
                 inner += raw;
                 off += 16 + (size_t)pay;
             }
@@ -2833,12 +2752,12 @@ static int try_streaming(const char *path, const char *root) {
         goto fallback_items;
     }
     erc = extract(items, nitems, root, 0, 0, (size_t)-1, 0, 0,
-                  (unsigned long long)s.inner_total, 0, 0, -1, &s);
+                  (unsigned long long)s.inner_total, 0, &s);
     bad = s.decfailed;
     if (!bad && src_validate_rest(&s) != 0)
         bad = 1;
     if (bad) {
-        cap_restore(cap, saved);
+        cap_restore(saved);
         fclose(cap);
         fails = 0;
         clean_walk(root, &snap);
@@ -2861,6 +2780,13 @@ fallback:
     src_free(&s);
     close(fd);
     return -1;
+}
+
+static int present_gate(size_t shortidx, unsigned long long whole,
+                        unsigned long long kcut, size_t shortavail) {
+    return shortidx != (size_t)-1 && whole >= 2 * CHUNK &&
+           (unsigned long long)shortavail >=
+               (kcut > 0 ? kcut - 1 : 0) * GATE_UNIT;
 }
 
 int aad_main(int argc, char **argv) {
@@ -2886,10 +2812,9 @@ int aad_main(int argc, char **argv) {
     MidFail mf;
     memset(&mf, 0, sizeof mf);
     size_t nblocks = 1;
-    unsigned long long obs = 0;
     int rc = 1;
     if (read_file(argv[1], &file)) goto out;
-    int cr = parse_chain(&file, &inner, &mf, &nblocks, &obs);
+    int cr = parse_chain(&file, &inner, &mf, &nblocks);
     if (cr < 0) goto out;
     int fcls = 0, fsub = 0;
     if (parse_inner(&inner, &items, &nitems, &fcls, &fsub, &shortidx,
@@ -2897,16 +2822,14 @@ int aad_main(int argc, char **argv) {
         goto out;
     if (cr > 0) {
         /* midchain (blob) path: extract prefix, then cascade + count. */
-        int present = shortidx != (size_t)-1 && mf.whole >= 524288 &&
-                      shortavail + 0ULL >= (mf.kcut > 0 ? mf.kcut - 1 : 0) *
-                      65536ULL;
+        int present = present_gate(shortidx, mf.whole, mf.kcut, shortavail);
         extract(items, nitems, argv[2], fcls, fsub, shortidx, 1, present,
-                mf.whole, shortend, obs, mf.kind, NULL);
+                mf.whole, shortend, NULL);
         emit_midblob(&mf);
         /* TIP2e M1: modal x2 tails, except short-whole (<512K:
          * mc2/mc3 x0) and kcut==1 any-kind (tp1a/b + m2th1
          * x0-locked, NOTE-180/183; pooled kcut1 65/70 x0). */
-        if (mf.whole >= 524288ULL && mf.kcut != 1)
+        if (mf.whole >= 2 * CHUNK && mf.kcut != 1)
             fprintf(stderr, "reading payload\nreading payload\n");
         fprintf(stderr, "1 entries failed to extract\n");
         fails = 1;
@@ -2914,11 +2837,10 @@ int aad_main(int argc, char **argv) {
     }
     /* clean path: presence gate on (innerlen, nblocks) (PRE-007). */
     {
-        int present = shortidx != (size_t)-1 && inner.len >= 524288 &&
-                      shortavail + 0ULL >= (nblocks > 0 ? nblocks - 1 : 0) *
-                      65536ULL;
+        int present = present_gate(shortidx, (unsigned long long)inner.len,
+                                   (unsigned long long)nblocks, shortavail);
         if (extract(items, nitems, argv[2], fcls, fsub, shortidx, 0, present,
-                    (unsigned long long)inner.len, shortend, obs, -1, NULL))
+                    (unsigned long long)inner.len, shortend, NULL))
             goto out;
     }
     rc = 0;
