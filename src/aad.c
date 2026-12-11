@@ -118,16 +118,30 @@ static int read_file(const char *path, Buf *out) {
  * temp malloc/memcpy/exact realloc). Stored blocks copy pay -> tail
  * once (zero-copy view source, no temp). Compression scratch is
  * allocated once per parse_chain (*scr_p lazy) and freed by caller.
+ * Upfront-reserve cap (ram-advice #1): acc_reserve never reserves
+ * beyond the proven need for large blocks (exact need at >8MiB, no
+ * geometric overshoot past the claim); at <=8MiB the R01 geometric
+ * growth is unchanged. A temp-buffer decode variant was measured
+ * and rejected: it cannot beat direct decode on footprint (the
+ * one-shot dst must hold the claim either way, untouched pages do
+ * not count toward phys_footprint, and temp+append doubles the
+ * touched peak on valid blocks), so direct decode stays.
  * Tri-state: 0 ok (acc.len += unc); 1 size-mismatch (*got = actual,
  * acc unchanged); -1 undecodable (*got = 0 unless over-decode). */
+#define ACC_UPFRONT_CAP (8u * 1024u * 1024u)
 static int acc_reserve(Buf *acc, size_t *cap, size_t extra) {
     if (extra > (size_t)-1 - acc->len) return -1;
     size_t need = acc->len + extra;
     if (need <= *cap) return 0;
-    size_t nc = *cap ? *cap : 8192;
-    while (nc < need) {
-        if (nc > ((size_t)-1) / 2) { nc = need; break; }
-        nc *= 2;
+    size_t nc;
+    if (need > ACC_UPFRONT_CAP) {
+        nc = need; /* cap: no geometric overshoot past the need */
+    } else {
+        nc = *cap ? *cap : 8192;
+        while (nc < need) {
+            if (nc > ((size_t)-1) / 2) { nc = need; break; }
+            nc *= 2;
+        }
     }
     unsigned char *nd = realloc(acc->data, nc);
     if (!nd) return -1;
@@ -1098,7 +1112,13 @@ static void apply_rest(const char *target, const Item *it, int islink) {
  * extract) falls back to the legacy whole-inner path on any anomaly
  * detected before extract, and on a decode failure discovered during
  * extract it cleans its created paths and reruns legacy. */
-#define STREAM_THRESH (16u * 1024u * 1024u)
+#define STREAM_THRESH (16u * 1024u * 1024u) /* archive-size trigger */
+/* Claimed-decoded trigger (ram-advice #1/#9): the sum of outer-block
+ * raw sizes is known from the block-table scan in try_streaming
+ * before any decode, so routing needs no second decode pass. The
+ * legacy whole-inner path runs only when BOTH the claim and the
+ * archive file are at or under their thresholds. */
+#define CLAIMED_THRESH (8u * 1024u * 1024u)
 typedef struct {
     size_t file_off; /* payload offset in archive file */
     size_t comp;
@@ -2512,7 +2532,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
 /* ---- IO-01 streaming driver ----
  * try_streaming returns >=0 for a final rc, or -1 to run the legacy
  * whole-inner path untouched. The legacy path covers: small archives
- * (<= STREAM_THRESH inner), every corrupt/anomalous shape detected
+ * (claimed decoded <= CLAIMED_THRESH and archive <= STREAM_THRESH),
+ * every corrupt/anomalous shape detected
  * before extract (bad prefix, truncated/badval block table, dirty
  * inner parse, DAT-block decode failure found by post-validation),
  * and anything surprising. Post-extract fallback (decode failure
@@ -2794,7 +2815,7 @@ static int try_streaming(const char *path, const char *root) {
             s.inner_total = (size_t)inner;
         }
     }
-    if (s.inner_total <= STREAM_THRESH)
+    if (s.inner_total <= CLAIMED_THRESH && filesz <= STREAM_THRESH)
         goto fallback;
     s.validated = calloc(s.nblocks ? s.nblocks : 1, 1);
     if (!s.validated)

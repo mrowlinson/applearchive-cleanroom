@@ -451,6 +451,14 @@ static int cmd_aar_decode(int argc, char **argv) {
 
 /* ---------- aar-list: pure C reparse (proto/aad.py PAT walk) ---------- */
 
+/* Claimed-decoded routing for aar-list (ram-advice #1/#9): the list
+ * path already streams block-by-block at every size (IO-07), so the
+ * >8MiB claimed rule selects only the pbzx presize cap in dec_block;
+ * the buffered-to-live flush stays gated on ACTUAL decoded bytes
+ * (>=262144) exactly as before, preserving hard-failure discard
+ * semantics and stdout bytes at every size. */
+static int list_claim_big;
+
 static const char STREAM_TAIL[] =
     "Extraction failed\nextract failedError 0xbd011800\nNo more data\n"
     "read error\ntruncated stream\n"
@@ -537,7 +545,13 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
          * exact-fit realloc after the last valid byte. */
         size_t lim = (unc < (unsigned long long)(size_t)-1) ?
                      (size_t)unc + 1 : (size_t)-1;
-        size_t cap = lim, have = 0;
+        /* Claimed-big archives: presize at most 8MiB and let the loop
+         * below grow by actual output (geometric, capped at lim);
+         * small-claimed lists keep the exact base presize. */
+        size_t cap = (list_claim_big &&
+                      lim > (size_t)(8u * 1024u * 1024u))
+                         ? (size_t)(8u * 1024u * 1024u)
+                         : lim, have = 0;
         if (lzma_stream_decoder(&zs, UINT64_MAX, 0) != LZMA_OK) {
             *fail = 1;
             return NULL;
@@ -943,6 +957,7 @@ static int cmd_aar_list(int argc, char **argv) {
     size_t paycap = 0;
     int hard = 0, soft = 0;
     err[0] = 0;
+    list_claim_big = 0;
     if (argc != 1 || argv[0][0] == '-')
         return die_msg("usage: aae-cli aar-list IN.aar");
     {
@@ -1034,6 +1049,39 @@ static int cmd_aar_list(int argc, char **argv) {
                     snprintf(err, sizeof err, "%s", BSIZE_ERR);
                     hard = 1;
                 } else {
+                    /* Claimed-decoded pre-scan (headers only, payloads
+                     * seeked over): sum of block raw sizes, saturating.
+                     * Stops at the first anomalous header (the main
+                     * loop below reproduces the exact error for it);
+                     * the file is rewound to offset 12 afterwards, so
+                     * stdout/stderr/rc are unchanged at every size. */
+                    {
+                        unsigned long long claimed = 0;
+                        size_t soff = 12;
+                        while (soff < size) {
+                            unsigned char hb[16];
+                            uint64_t raw, pay;
+                            if (soff + 16 > size)
+                                break;
+                            if (fseek(f, (long)soff, SEEK_SET) != 0 ||
+                                read_exact(f, hb, 16) != 0)
+                                break;
+                            raw = rd64be(hb);
+                            pay = rd64be(hb + 8);
+                            if (raw > bsize || pay > bsize ||
+                                soff + 16 + (size_t)pay > size)
+                                break;
+                            claimed = (raw >
+                                       (unsigned long long)-1 - claimed)
+                                          ? (unsigned long long)-1
+                                          : claimed + raw;
+                            soff += 16 + (size_t)pay;
+                        }
+                        list_claim_big =
+                            claimed > (8ULL * 1024ULL * 1024ULL);
+                        if (fseek(f, 12, SEEK_SET) != 0)
+                            list_claim_big = 0;
+                    }
                     off = 12;
                     while (off < size && !hard && !soft) {
                         int blob = decoded >= 262144;
