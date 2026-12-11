@@ -340,7 +340,6 @@ parcase enc-noval full -- aar-encode --alg
 parcase enc-threads-noval full -- aar-encode --alg raw --threads
 parcase enc-badalg full -- aar-encode --alg rot13 x y
 parcase enc-usage full -- aar-encode --alg raw onlyone
-parcase enc-dashdash full -- aar-encode --alg raw -- "$WORK/src" "$WORK/pc-dd.aar"
 parcase dec-usage full -- aar-decode onlyone
 parcase dec-dash full -- aar-decode - x
 parcase dec-missing full -- aar-decode /nonexistent-xyz "$WORK/pc-dec"
@@ -356,6 +355,144 @@ parcase dec-unknown full -- aea-decrypt --bogus x y
 parcase id-usage full -- aea-id
 parcase id-usage2 full -- aea-id a b
 parcase id-missing full -- aea-id /nonexistent-xyz
+fi
+
+echo "== cells argvlist wave6 ('--'/'=' reject, aar-list dash-path + --list-format) =="
+# '--' terminator rejected rc2 in all parse_kv subcommands (C surface;
+# the Python reference still accepts '--' as terminator, so these
+# cells are C-only: KNOWN-DIFF skip in Python mode).
+if [ "$IS_C" = 1 ]; then
+  run_impl aar-encode --alg raw -- "$WORK/src" "$WORK/x-dd.aar" 2>"$WORK/dd.stderr"; rc=$?
+  if [ "$rc" -eq 2 ] && grep -qxF "aae-cli: aar-encode: unknown flag: --" "$WORK/dd.stderr"; then pass "enc-dashdash-exit2"; else fail "enc-dashdash-exit2"; fi
+  run_impl aea-encrypt --profile 1 -- "$WORK/msg-aea.txt" "$WORK/x-dd.aea" 2>"$WORK/dd2.stderr"; rc=$?
+  if [ "$rc" -eq 2 ] && grep -qxF "aae-cli: aea-encrypt: unknown flag: --" "$WORK/dd2.stderr"; then pass "aeaenc-dashdash-exit2"; else fail "aeaenc-dashdash-exit2"; fi
+  run_impl aea-decrypt -- "$WORK/e-p1.aea" "$WORK/x-dd.bin" 2>"$WORK/dd3.stderr"; rc=$?
+  if [ "$rc" -eq 2 ] && grep -qxF "aae-cli: aea-decrypt: unknown flag: --" "$WORK/dd3.stderr"; then pass "aeadec-dashdash-exit2"; else fail "aeadec-dashdash-exit2"; fi
+else
+  KDIFF=$((KDIFF+3)); echo "KNOWN-DIFF enc-dashdash-exit2 aeaenc-dashdash-exit2 aeadec-dashdash-exit2 (Python reference accepts '--' terminator)"
+fi
+# '=' forms rejected: aar-decode --threads= (both surfaces rc2).
+run_impl aar-decode --threads=2 "$WORK/impl-raw.aar" "$WORK/x-eq" 2>/dev/null; rc=$?
+[ "$rc" -eq 2 ] && pass "dec-threads-eq-exit2" || fail "dec-threads-eq-exit2"
+# aar-list '--' still usage rc2 (both surfaces rc2).
+run_impl aar-list -- "$WORK/impl-raw.aar" 2>/dev/null; rc=$?
+[ "$rc" -eq 2 ] && pass "list-dashdash-exit2" || fail "list-dashdash-exit2"
+# aar-list --list-format without value: usage rc2 (both surfaces rc2).
+run_impl aar-list --list-format 2>/dev/null; rc=$?
+[ "$rc" -eq 2 ] && pass "list-format-novalue-exit2" || fail "list-format-novalue-exit2"
+if [ "$IS_C" = 1 ]; then
+  # Leading-dash first positional is a literal path (text bytes same
+  # as the plain-name list of the identical archive).
+  cp "$WORK/impl-raw.aar" "$WORK/-dashname.aar"
+  run_impl aar-list "$WORK/impl-raw.aar" >"$WORK/list-plain.txt" 2>/dev/null
+  (cd "$WORK" && run_impl aar-list -dashname.aar >"$WORK/list-dash.txt" 2>/dev/null); rc=$?
+  if [ "$rc" -eq 0 ] && cmp -s "$WORK/list-plain.txt" "$WORK/list-dash.txt"; then pass "list-dashname-path"; else fail "list-dashname-path"; fi
+  # --list-format text bytes identical to default text output.
+  run_impl aar-list --list-format text "$WORK/impl-raw.aar" >"$WORK/list-text.txt" 2>/dev/null; rc=$?
+  if [ "$rc" -eq 0 ] && cmp -s "$WORK/list-plain.txt" "$WORK/list-text.txt"; then pass "list-format-text-bytes"; else fail "list-format-text-bytes"; fi
+  # Invalid and '=' forms of --list-format are usage rc2.
+  run_impl aar-list --list-format bogus "$WORK/impl-raw.aar" 2>/dev/null; rc=$?
+  [ "$rc" -eq 2 ] && pass "list-format-bogus-exit2" || fail "list-format-bogus-exit2"
+  run_impl aar-list --list-format=json "$WORK/impl-raw.aar" 2>/dev/null; rc=$?
+  [ "$rc" -eq 2 ] && pass "list-format-eq-exit2" || fail "list-format-eq-exit2"
+  # JSON output byte-parity vs oracle `aa list -list-format json`
+  # on the same archives (raw live path + pbz4 chain path).
+  run_impl aar-list --list-format json "$WORK/impl-raw.aar" >"$WORK/list-impl.json" 2>/dev/null; rc=$?
+  /usr/bin/aa list -list-format json -i "$WORK/impl-raw.aar" >"$WORK/list-ora.json" 2>/dev/null
+  if [ "$rc" -eq 0 ] && cmp -s "$WORK/list-impl.json" "$WORK/list-ora.json"; then pass "list-json-oracle-raw"; else fail "list-json-oracle-raw"; fi
+  run_impl aar-list --list-format json "$WORK/impl-lz4.aar" >"$WORK/list-impl4.json" 2>/dev/null; rc=$?
+  /usr/bin/aa list -list-format json -i "$WORK/impl-lz4.aar" >"$WORK/list-ora4.json" 2>/dev/null
+  if [ "$rc" -eq 0 ] && cmp -s "$WORK/list-impl4.json" "$WORK/list-ora4.json"; then pass "list-json-oracle-lz4"; else fail "list-json-oracle-lz4"; fi
+  # Embedded expected JSON for a pinned fixture (fixed sec/ns,
+  # uid/gid/mod, blob counts; oracle-verified bytes, see report).
+  python3 - "$WORK/json-fixture.aar" <<'PYEOF'
+import struct, sys
+def ent(k, st, v=b""):
+    return k + st + v
+def uint(k, st, v):
+    return ent(k, st.encode(), v.to_bytes(int(st), "little"))
+def paths(k, b):
+    return ent(k, b"P", struct.pack("<H", len(b)) + b)
+def tsS(k, sec):
+    return ent(k, b"S", struct.pack("<Q", sec))
+def tsT(k, sec, ns):
+    return ent(k, b"T", struct.pack("<Q", sec) + struct.pack("<I", ns))
+def bl(k, n):
+    return ent(k, b"A", struct.pack("<H", n))
+def item(es, blobs=b""):
+    h = b"".join(es)
+    return b"AA01" + struct.pack("<H", 6 + len(h)) + h + blobs
+i1 = item([ent(b"TYP", b"1", b"D"), paths(b"PAT", b""), uint(b"UID", '2', 501),
+           uint(b"GID", '1', 20), uint(b"MOD", '2', 493), uint(b"FLG", '1', 0),
+           tsS(b"CTM", 1700000000), tsS(b"MTM", 1700000000), bl(b"XAT", 36)], b"X" * 36)
+i2 = item([ent(b"TYP", b"1", b"F"), paths(b"PAT", b"f"), uint(b"UID", '2', 501),
+           uint(b"GID", '1', 20), uint(b"MOD", '2', 420), uint(b"FLG", '1', 0),
+           tsT(b"CTM", 1700000000, 123456789), tsS(b"MTM", 1700000000),
+           bl(b"DAT", 1), bl(b"XAT", 36), uint(b"HLC", '1', 0)], b"X" + b"X" * 36)
+i3 = item([ent(b"TYP", b"1", b"L"), paths(b"PAT", b"link"), paths(b"LNK", b"f"),
+           uint(b"UID", '2', 501), uint(b"GID", '1', 20), uint(b"MOD", '2', 493),
+           uint(b"FLG", '1', 0), tsS(b"CTM", 1700000000), tsS(b"MTM", 1700000000),
+           bl(b"XAT", 0)])
+i4 = item([uint(b"UID", '1', 7), paths(b"PAT", b"z"), ent(b"TYP", b"1", b"F"),
+           ent(b"QQQ", b"*", b""), tsT(b"MTM", 1700000001, 42)])
+open(sys.argv[1], "wb").write(i1 + i2 + i3 + i4)
+PYEOF
+  cat > "$WORK/json-expected.txt" <<'JSONEOF'
+[
+  {
+    "TYP": "D",
+    "PAT": "",
+    "UID": 501,
+    "GID": 20,
+    "MOD": 493,
+    "FLG": 0,
+    "CTM": 1700000000.000000000,
+    "MTM": 1700000000.000000000,
+    "XAT": 36
+  },
+  {
+    "TYP": "F",
+    "PAT": "f",
+    "UID": 501,
+    "GID": 20,
+    "MOD": 420,
+    "FLG": 0,
+    "CTM": 1700000000.123456789,
+    "MTM": 1700000000.000000000,
+    "DAT": 1,
+    "XAT": 36,
+    "HLC": 0
+  },
+  {
+    "TYP": "L",
+    "PAT": "link",
+    "LNK": "f",
+    "UID": 501,
+    "GID": 20,
+    "MOD": 493,
+    "FLG": 0,
+    "CTM": 1700000000.000000000,
+    "MTM": 1700000000.000000000,
+    "XAT": 0
+  },
+  {
+    "TYP": "F",
+    "PAT": "z",
+    "UID": 7,
+    "QQQ": true,
+    "MTM": 1700000001.000000042
+  }
+]
+JSONEOF
+  run_impl aar-list --list-format json "$WORK/json-fixture.aar" >"$WORK/list-fixture.json" 2>/dev/null; rc=$?
+  if [ "$rc" -eq 0 ] && cmp -s "$WORK/json-expected.txt" "$WORK/list-fixture.json"; then pass "list-json-embedded"; else fail "list-json-embedded"; fi
+  # Empty archive: JSON is exactly "[]\n".
+  : > "$WORK/empty.aar"
+  run_impl aar-list --list-format json "$WORK/empty.aar" >"$WORK/list-empty.json" 2>/dev/null; rc=$?
+  printf '[]\n' > "$WORK/list-empty-expected.txt"
+  if [ "$rc" -eq 0 ] && cmp -s "$WORK/list-empty-expected.txt" "$WORK/list-empty.json"; then pass "list-json-empty"; else fail "list-json-empty"; fi
+else
+  KDIFF=$((KDIFF+8)); echo "KNOWN-DIFF list-dashname-path list-format-text-bytes list-format-bogus-exit2 list-format-eq-exit2 list-json-oracle-raw list-json-oracle-lz4 list-json-embedded list-json-empty (Python reference has no --list-format / dash-path)"
 fi
 
 echo "== cells=$PASS/$TOTAL fail=$FAIL knowndiff=$KDIFF =="
