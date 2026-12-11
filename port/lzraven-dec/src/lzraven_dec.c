@@ -109,6 +109,16 @@ static uint32_t bypass(rav_reader *r, unsigned n) {
     return bypass_on(r, &r->st[r->next++ & 7u], n);
 }
 
+/* Floor of d / 2^rate, branchless, unsigned ops only (no signed >>). Exact
+ * for d in [-16384, 16384] (rates used here are 6 and 7). */
+static int floor_shift(int d, unsigned rate) {
+    unsigned ud = (unsigned)d;
+    unsigned mask = 0u - (ud >> 31);            /* all-ones iff d < 0 */
+    unsigned mag = (ud ^ mask) - mask;          /* |d| */
+    unsigned q = (mag + (mask & ((1u << rate) - 1u))) >> rate;
+    return (ud >> 31) ? -(int)q : (int)q;
+}
+
 /* One adaptive 16-ary symbol. cdf is ascending, cdf[15] == 16384. */
 static unsigned sym16(rav_reader *r, uint16_t *cdf, unsigned rate) {
     uint64_t *xp = &r->st[r->next++ & 7u];
@@ -126,13 +136,9 @@ static unsigned sym16(rav_reader *r, uint16_t *cdf, unsigned rate) {
     lo = (s == 0) ? 0u : cdf[s - 1];
     f = (uint32_t)cdf[s] - lo;
     for (j = 0; j < 16; j++) {
-        unsigned cj = cdf[j];
-        unsigned t = (cj > x) ? (15904u + 32u * j + bias) : (32u * (j + 1u));
-        /* floor((t - cj) / 2^rate) branchless, unsigned mask split (bias is
-         * 2^rate - 1): high parts subtract, low-part borrow rounds down. */
-        unsigned q = (t >> rate) - (cj >> rate)
-                     - (unsigned)((t & bias) < (cj & bias));
-        cdf[j] = (uint16_t)(cj + q);
+        int t = (cdf[j] > x) ? (int)(15904u + 32u * j + bias)
+                             : (int)(32u * (j + 1u));
+        cdf[j] = (uint16_t)((int)cdf[j] + floor_shift(t - (int)cdf[j], rate));
     }
     *xp = (uint64_t)f * (*xp >> 14) + x - lo;
     return s;
