@@ -419,9 +419,9 @@ static FILE *make_temp(const char *dst) {
     if (slash) {
         size_t dp = (size_t)(slash - dst) + 1;
         memcpy(tmpl, dst, dp);
-        memcpy(tmpl + dp, ".aaetmpXXXXXX", 15);
+        memcpy(tmpl + dp, ".aaetmpXXXXXX", 14);
     } else {
-        memcpy(tmpl, ".aaetmpXXXXXX", 15);
+        memcpy(tmpl, ".aaetmpXXXXXX", 14);
     }
     int fd = mkstemp(tmpl);
     if (fd < 0) die(dst); /* same message base fopen(dst) would give */
@@ -1091,6 +1091,17 @@ static void encode_slot(stream *st, slot *sl, size_t idx) {
         }
         break;
     }
+    case ALG_LZ4: {
+        size_t nch = 0, paylen = 0;
+        lz4_chunk *chs =
+            lz4_encode_block(ch, n, idx * st->blocksize, &nch);
+        uint8_t *pay = lz4_block_payload(ch, n, chs, nch, &paylen);
+        lz4_free_chunks(chs, nch);
+        sl->pay = pay;
+        sl->own = 1;
+        sl->paylen = paylen;
+        break;
+    }
     default:
         sl->pay = sl->in.p;
         sl->paylen = n;
@@ -1500,7 +1511,7 @@ int ae_main(int argc, char **argv) {
      * wrap computes before any final-path write, refusal leaves
      * final dst untouched/absent, temp unlinked. */
     int pipeline = (ak == ALG_RAW || ak == ALG_LZFSE || ak == ALG_ZLIB ||
-                    ak == ALG_LZMA);
+                    ak == ALG_LZMA || ak == ALG_LZ4);
     buf inner = {0};
     if (!pipeline) bgrow_to(&inner, est);
     FILE *tf = make_temp(dst);
