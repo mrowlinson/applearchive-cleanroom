@@ -318,8 +318,21 @@ static int decode_block(rav_model *m, uint8_t *dst, size_t cap, size_t out,
         {
             uint8_t *o = dst + pos;
             const uint8_t *s = o - d;
-            unsigned t;
-            for (t = 0; t < len; t++) o[t] = s[t];  /* overlapping copy, byte order */
+            if (d >= len) {
+                memcpy(o, s, len);
+            } else if (d >= 8) {
+                /* Forward d-stride chunks: each memcpy touches ranges
+                 * distance d apart, so no call overlaps itself. */
+                unsigned done = 0;
+                while (done < len) {
+                    unsigned chunk = len - done < d ? len - done : d;
+                    memcpy(o + done, s + done, chunk);
+                    done += chunk;
+                }
+            } else {
+                unsigned t;
+                for (t = 0; t < len; t++) o[t] = s[t];
+            }
         }
         pos += len;
     }
