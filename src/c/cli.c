@@ -429,47 +429,6 @@ static int cmd_aar_decode(int argc, char **argv) {
 
 /* ---------- aar-list: pure C reparse (proto/aad.py PAT walk) ---------- */
 
-typedef struct {
-    uint8_t *p;
-    size_t n;
-} Blob;
-
-/* 0 ok; -1 cannot read; -2 missing-class (stat would fail). The stat
- * runs only after fopen fails, so the success path pays no pre-stat
- * while every missing/cannot-read split stays as the old pre-stat
- * decided it (incl. EACCES file vs EACCES path-component). */
-static int read_all(const char *path, Blob *out) {
-    FILE *f = fopen(path, "rb");
-    long sz;
-    if (!f) {
-        struct stat st;
-        return stat(path, &st) == 0 ? -1 : -2;
-    }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        return -1;
-    }
-    sz = ftell(f);
-    if (sz < 0) {
-        fclose(f);
-        return -1;
-    }
-    rewind(f);
-    out->p = malloc((size_t)sz ? (size_t)sz : 1);
-    if (!out->p) {
-        fclose(f);
-        return -1;
-    }
-    out->n = fread(out->p, 1, (size_t)sz, f);
-    fclose(f);
-    if (out->n != (size_t)sz) {
-        free(out->p);
-        out->p = NULL;
-        return -1;
-    }
-    return 0;
-}
-
 static const char STREAM_TAIL[] =
     "Extraction failed\nextract failedError 0xbd011800\nNo more data\n"
     "read error\ntruncated stream\n"
@@ -647,162 +606,6 @@ static uint64_t rd64be(const uint8_t *p) {
     return v;
 }
 
-/* parse_chain mirror. 0 ok; -1 FmtErr in errbuf. Partial inner returned
- * even on mid-blob returns (mid set). */
-static int parse_chain(const uint8_t *data, size_t len, Blob *inner,
-                       char *errbuf, size_t errlen, int *mid) {
-    static const char *known[] = {"pbze", "pbz4", "pbzm",
-                                  "pbzb", "pbzx", "pbzz"};
-    uint64_t bsize, raw, pay;
-    size_t off, ki, icap = 0;
-    int ok;
-    inner->p = NULL;
-    inner->n = 0;
-    *mid = 0;
-    if (len == 0)
-        return 0;
-    if (len < 6) {
-        snprintf(errbuf, errlen, "%s", STREAM_TAIL);
-        return -1;
-    }
-    if (!memcmp(data, "AA01", 4) || !memcmp(data, "YAA1", 4)) {
-        inner->p = malloc(len);
-        if (!inner->p)
-            return -1;
-        memcpy(inner->p, data, len);
-        inner->n = len;
-        icap = len;
-        return 0;
-    }
-    if (len < 12) {
-        snprintf(errbuf, errlen, "%s", NONSUPP);
-        return -1;
-    }
-    ok = 0;
-    for (ki = 0; ki < 6; ki++) {
-        if (!memcmp(data, known[ki], 4)) {
-            ok = 1;
-            break;
-        }
-    }
-    if (!ok) {
-        snprintf(errbuf, errlen, "%s", NONSUPP);
-        return -1;
-    }
-    bsize = rd64be(data + 4);
-    if (bsize == 0 || bsize > 0x8000000ULL) {
-        snprintf(errbuf, errlen, "%s", BSIZE_ERR);
-        return -1;
-    }
-    off = 12;
-    while (off < len) {
-        int blob = inner->n >= 262144;
-        size_t comp, have = 0;
-        uint8_t *blk;
-        int fail = 0;
-        char m[512];
-        if (off + 16 > len) {
-            if (!blob) {
-                t1_msg(m, sizeof m, "0x94034400", "truncated stream header",
-                       0);
-                snprintf(errbuf, errlen, "%s", m);
-                return -1;
-            }
-            *mid = 1;
-            return 0;
-        }
-        raw = rd64be(data + off);
-        pay = rd64be(data + off + 8);
-        if (raw > bsize || pay > bsize) {
-            if (!blob) {
-                t1_msg(m, sizeof m, "0x94036800", "corrupted stream header",
-                       0);
-                snprintf(errbuf, errlen, "%s", m);
-                return -1;
-            }
-            *mid = 1;
-            return 0;
-        }
-        comp = (size_t)pay;
-        if (off + 16 + comp > len) {
-            if (!blob) {
-                t1_msg(m, sizeof m, "0x94036c00", "truncated stream payload",
-                       0);
-                snprintf(errbuf, errlen, "%s", m);
-                return -1;
-            }
-            *mid = 1;
-            return 0;
-        }
-        blk = dec_block((const char *)data, data + off + 16, comp, raw,
-                        &have, &fail);
-        if (!blk) {
-            if (!blob) {
-                t1_msg(m, sizeof m, "0x94039800",
-                       "block decompression failed", 0);
-                snprintf(errbuf, errlen, "%s", m);
-                return -1;
-            }
-            *mid = 1;
-            return 0;
-        }
-        if (have) {
-            /* doubling capacity (was exact-fit realloc per block) */
-            if (inner->n + have > icap) {
-                size_t nc = icap ? icap : 8192;
-                uint8_t *no;
-                while (nc < inner->n + have)
-                    nc *= 2;
-                no = realloc(inner->p, nc);
-                if (!no) {
-                    free(blk);
-                    return -1;
-                }
-                inner->p = no;
-                icap = nc;
-            }
-            memcpy(inner->p + inner->n, blk, have);
-            inner->n += have;
-        }
-        free(blk);
-        off += 16 + comp;
-    }
-    return 0;
-}
-
-typedef struct {
-    char key[3];
-    uint8_t st;
-    const uint8_t *val; /* P/HASH/TS bytes (into file buf) */
-    size_t vlen;        /* P byte len */
-    unsigned long long bloblen; /* BLOB_W entries */
-} Entry;
-
-typedef struct {
-    Entry *ents;
-    size_t n, cap;
-} Item;
-
-static int item_push_ent(Item *it, const char key[3], uint8_t st,
-                           const uint8_t *val, size_t vlen,
-                           unsigned long long bloblen) {
-    if (it->n == it->cap) {
-        size_t nc = it->cap ? it->cap * 2 : 8;
-        Entry *ne = realloc(it->ents, nc * sizeof *ne);
-        if (!ne)
-            return -1;
-        it->ents = ne;
-        it->cap = nc;
-    }
-    memcpy(it->ents[it->n].key, key, 3);
-    it->ents[it->n].st = st;
-    it->ents[it->n].val = val;
-    it->ents[it->n].vlen = vlen;
-    it->ents[it->n].bloblen = bloblen;
-    it->n++;
-    return 0;
-}
-
 static int uint_w(uint8_t st) {
     if (st == '1')
         return 1;
@@ -847,180 +650,487 @@ static int ts_l(uint8_t st) {
     return 0;
 }
 
-/* parse one header at pos. 0 ok (endpos set); 1 = break; 2 = BLOBOVERRUN
- * short (item kept, then break); -1 = OOM (item partial, caller fails). */
-static int parse_one_hdr(const uint8_t *data, size_t len, size_t pos,
-                         Item *it, size_t *endpos) {
+/* IO-07: streaming list parser. Decoded inner bytes are fed block by
+ * block; headers are accumulated (<=64KiB) and parsed complete, blob
+ * bytes are counted past, and the first PAT line per item is emitted.
+ * Lines go to a memory buffer until the chain outcome is known to
+ * print (clean end, or decoded >= 262144 where any later chain
+ * failure is the soft/blob flavor that prints the decoded prefix,
+ * exactly as the old whole-inner walk did); from then on lines go
+ * straight to stdout as items complete. Hard chain failures before
+ * that threshold discard the buffer: no stdout, same stanza bytes,
+ * same rc - error precedence of the old parse_chain path preserved.
+ * At true stream end a mid-blob item emits its PAT (old parse_one_hdr
+ * return-2 short item); a mid-header item is discarded (return 1). */
+typedef struct {
+    unsigned char hdr[65536];
+    size_t hdrlen;
     uint16_t hsize;
-    size_t end, p, i;
-    if (pos + 6 > len)
-        return 1;
-    if (memcmp(data + pos, "AA01", 4) && memcmp(data + pos, "YAA1", 4))
-        return 1;
-    hsize = (uint16_t)(data[pos + 4] | ((uint16_t)data[pos + 5] << 8));
-    if (hsize < 6)
-        return 1;
-    end = pos + hsize;
-    if (end > len)
-        return 1;
-    p = pos + 6;
-    while (p < end) {
+    int state; /* 0 first6, 1 header, 2 skip blobs, 3 stopped */
+    unsigned long long skip;
+    int pat_found, pat_hasval;
+    size_t pat_off, pat_len;
+    unsigned char *outbuf;
+    size_t outlen, outcap;
+    int live;
+    int oom;
+} ListParse;
+
+static void lp_reset_item(ListParse *lp) {
+    lp->state = 0;
+    lp->hdrlen = 0;
+    lp->pat_found = 0;
+    lp->pat_hasval = 0;
+    lp->pat_off = 0;
+    lp->pat_len = 0;
+    lp->skip = 0;
+}
+
+static void lp_emit(ListParse *lp) {
+    const unsigned char *v;
+    size_t n;
+    if (!lp->pat_found || lp->oom)
+        return;
+    v = lp->pat_hasval ? lp->hdr + lp->pat_off : NULL;
+    n = lp->pat_hasval ? lp->pat_len : 0;
+    if (lp->live) {
+        if (n)
+            fwrite(v, 1, n, stdout);
+        fputc('\n', stdout);
+        return;
+    }
+    if (lp->outlen + n + 1 > lp->outcap) {
+        size_t nc = lp->outcap ? lp->outcap : 8192;
+        unsigned char *no;
+        while (nc < lp->outlen + n + 1)
+            nc *= 2;
+        no = realloc(lp->outbuf, nc);
+        if (!no) {
+            lp->oom = 1;
+            return;
+        }
+        lp->outbuf = no;
+        lp->outcap = nc;
+    }
+    if (n)
+        memcpy(lp->outbuf + lp->outlen, v, n);
+    lp->outlen += n;
+    lp->outbuf[lp->outlen++] = '\n';
+}
+
+/* Parse one complete header in lp->hdr[0..hsize). Mirrors the old
+ * parse_one_hdr entry walk (bounds, subtypes, first-PAT record, blob
+ * total excluding TYP) but with saturating skip count: the old code
+ * returned short-item (2) when the blob total ran past the inner end;
+ * here the item completes short at stream end (lp_finish). */
+static void lp_parse_header(ListParse *lp) {
+    size_t p = 6, end = lp->hsize;
+    unsigned long long skip = 0;
+    int bad = 0;
+    while (p < end && !bad) {
         uint8_t st;
-        char key[3];
+        const unsigned char *key;
         int uw, bw, hl, tl;
-        if (p + 4 > end)
-            return 1;
-        memcpy(key, data + p, 3);
-        st = data[p + 3];
+        if (p + 4 > end) {
+            bad = 1;
+            break;
+        }
+        key = lp->hdr + p;
+        st = lp->hdr[p + 3];
         p += 4;
         if (st == '*') {
-            if (item_push_ent(it, key, st, NULL, 0, 0))
-                return -1;
+            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
+                lp->pat_found = 1;
+                lp->pat_hasval = 0;
+            }
         } else if ((uw = uint_w(st)) > 0) {
-            if (p + (size_t)uw > end)
-                return 1;
-            if (item_push_ent(it, key, st, NULL, 0, 0))
-                return -1;
+            if (p + (size_t)uw > end) {
+                bad = 1;
+                break;
+            }
+            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
+                lp->pat_found = 1;
+                lp->pat_hasval = 0;
+            }
             p += (size_t)uw;
         } else if ((bw = blob_w(st)) > 0) {
             unsigned long long bl = 0;
             int b;
-            if (p + (size_t)bw > end)
-                return 1;
+            if (p + (size_t)bw > end) {
+                bad = 1;
+                break;
+            }
             for (b = 0; b < bw; b++)
-                bl |= (unsigned long long)data[p + b] << (8 * b);
+                bl |= (unsigned long long)lp->hdr[p + b] << (8 * b);
             p += (size_t)bw;
             if (!memcmp(key, "TYP", 3)) {
-                if (item_push_ent(it, key, st, NULL, 0, 0))
-                    return -1;
+                if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
+                    lp->pat_found = 1;
+                    lp->pat_hasval = 0;
+                }
                 continue;
             }
-            if (item_push_ent(it, key, st, NULL, 0, bl))
-                return -1;
+            if (skip > (unsigned long long)-1 / 4)
+                skip = (unsigned long long)-1 / 4;
+            else {
+                skip += bl;
+                if (skip > (unsigned long long)-1 / 4)
+                    skip = (unsigned long long)-1 / 4;
+            }
+            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
+                lp->pat_found = 1;
+                lp->pat_hasval = 0;
+            }
         } else if ((hl = hash_l(st)) > 0) {
-            if (p + (size_t)hl > end)
-                return 1;
-            if (item_push_ent(it, key, st, data + p, (size_t)hl, 0))
-                return -1;
+            if (p + (size_t)hl > end) {
+                bad = 1;
+                break;
+            }
+            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
+                lp->pat_found = 1;
+                lp->pat_hasval = 1;
+                lp->pat_off = p;
+                lp->pat_len = (size_t)hl;
+            }
             p += (size_t)hl;
         } else if ((tl = ts_l(st)) > 0) {
-            if (p + (size_t)tl > end)
-                return 1;
-            if (item_push_ent(it, key, st, data + p, (size_t)tl, 0))
-                return -1;
+            if (p + (size_t)tl > end) {
+                bad = 1;
+                break;
+            }
+            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
+                lp->pat_found = 1;
+                lp->pat_hasval = 1;
+                lp->pat_off = p;
+                lp->pat_len = (size_t)tl;
+            }
             p += (size_t)tl;
-        } else if (st == 'P')
-{
+        } else if (st == 'P') {
             uint16_t ln;
-            if (p + 2 > end)
-                return 1;
-            ln = (uint16_t)(data[p] | ((uint16_t)data[p + 1] << 8));
-            if (p + 2 + ln > end)
-                return 1;
-            if (item_push_ent(it, key, st, data + p + 2, ln, 0))
-                return -1;
+            if (p + 2 > end) {
+                bad = 1;
+                break;
+            }
+            ln = (uint16_t)(lp->hdr[p] | ((uint16_t)lp->hdr[p + 1] << 8));
+            if (p + 2 + ln > end) {
+                bad = 1;
+                break;
+            }
+            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
+                lp->pat_found = 1;
+                lp->pat_hasval = 1;
+                lp->pat_off = p + 2;
+                lp->pat_len = ln;
+            }
             p += 2 + ln;
         } else {
-            return 1;
+            bad = 1;
+            break;
         }
     }
-    if (p != end)
-        return 1;
-    {
-        size_t bp = end;
-        for (i = 0; i < it->n; i++) {
-            if (blob_w(it->ents[i].st) > 0 &&
-                memcmp(it->ents[i].key, "TYP", 3)) {
-                /* checked: bp <= len invariant, so len - bp cannot
-                 * wrap; a bloblen past it (or wrapping bp) is a
-                 * short item, never a backward endpos (hang). */
-                unsigned long long bl = it->ents[i].bloblen;
-                if (bp > len || bl > (unsigned long long)(len - bp))
-                    return 2;
-                bp += (size_t)bl;
+    if (bad || p != end) {
+        lp->state = 3;
+        return;
+    }
+    lp->skip = skip;
+    if (skip == 0) {
+        lp_emit(lp);
+        lp_reset_item(lp);
+    } else {
+        lp->state = 2;
+    }
+}
+
+static void lp_feed(ListParse *lp, const unsigned char *buf, size_t len) {
+    while (len && lp->state != 3 && !lp->oom) {
+        if (lp->state == 0) {
+            size_t need = 6 - lp->hdrlen;
+            size_t take = need < len ? need : len;
+            memcpy(lp->hdr + lp->hdrlen, buf, take);
+            lp->hdrlen += take;
+            buf += take;
+            len -= take;
+            if (lp->hdrlen == 6) {
+                if (memcmp(lp->hdr, "AA01", 4) && memcmp(lp->hdr, "YAA1", 4)) {
+                    lp->state = 3;
+                    break;
+                }
+                lp->hsize = (uint16_t)(lp->hdr[4] | ((uint16_t)lp->hdr[5] << 8));
+                if (lp->hsize < 6) {
+                    lp->state = 3;
+                    break;
+                }
+                lp->pat_found = 0;
+                lp->pat_hasval = 0;
+                lp->skip = 0;
+                if (lp->hsize == 6)
+                    lp_parse_header(lp);
+                else
+                    lp->state = 1;
+            }
+        } else if (lp->state == 1) {
+            size_t need = (size_t)lp->hsize - lp->hdrlen;
+            size_t take = need < len ? need : len;
+            memcpy(lp->hdr + lp->hdrlen, buf, take);
+            lp->hdrlen += take;
+            buf += take;
+            len -= take;
+            if (lp->hdrlen == lp->hsize)
+                lp_parse_header(lp);
+        } else { /* state 2: skip blob bytes */
+            size_t take = lp->skip < (unsigned long long)len
+                              ? (size_t)lp->skip
+                              : len;
+            lp->skip -= take;
+            buf += take;
+            len -= take;
+            if (lp->skip == 0) {
+                lp_emit(lp);
+                lp_reset_item(lp);
             }
         }
-        *endpos = bp;
     }
+}
+
+static void lp_finish(ListParse *lp) {
+    if (lp->state == 2)
+        lp_emit(lp);
+}
+
+static int read_exact(FILE *f, unsigned char *buf, size_t n) {
+    if (n && fread(buf, 1, n, f) != n)
+        return -1;
     return 0;
 }
 
+static void lp_flush(ListParse *lp) {
+    if (lp->outlen)
+        fwrite(lp->outbuf, 1, lp->outlen, stdout);
+    lp->outlen = 0;
+    lp->live = 1;
+}
+
 static int cmd_aar_list(int argc, char **argv) {
-    Blob file = {NULL, 0}, inner = {NULL, 0};
-    char err[1024], m[4096];
-    Item *items = NULL;
-    size_t nitems = 0, cap = 0, pos = 0, i;
-    int mid = 0, rc = 1;
+    FILE *f;
+    long sz;
+    size_t size, off = 0;
+    unsigned long long decoded = 0;
+    char err[1024];
+    ListParse *lp;
+    unsigned char *paybuf = NULL;
+    size_t paycap = 0;
+    int hard = 0, soft = 0;
+    err[0] = 0;
     if (argc != 1 || argv[0][0] == '-')
         return die_msg("usage: aae-cli aar-list IN.aar");
     {
         static char list_obuf[65536];
         (void)setvbuf(stdout, list_obuf, _IOFBF, sizeof list_obuf);
     }
-    {
-        int rr = read_all(argv[0], &file);
-        if (rr == -2) {
+    f = fopen(argv[0], "rb");
+    if (!f) {
+        struct stat st;
+        if (stat(argv[0], &st) == 0)
+            return die_msg("aar-list: cannot read input");
+        {
             char m2[8192];
             snprintf(m2, sizeof m2, "missing: %s", argv[0]);
             return die_msg(m2);
         }
-        if (rr != 0)
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return die_msg("aar-list: cannot read input");
+    }
+    sz = ftell(f);
+    if (sz < 0) {
+        fclose(f);
+        return die_msg("aar-list: cannot read input");
+    }
+    size = (size_t)sz;
+    rewind(f);
+    lp = calloc(1, sizeof *lp);
+    if (!lp) {
+        fclose(f);
+        return 1;
+    }
+    if (size == 0) {
+        /* empty: silent empty list, rc 0 (old parse_chain len==0) */
+    } else if (size < 6) {
+        snprintf(err, sizeof err, "%s", STREAM_TAIL);
+        hard = 1;
+    } else {
+        unsigned char pre[12];
+        if (read_exact(f, pre, 6) != 0) {
+            free(lp);
+            fclose(f);
             return die_msg("aar-list: cannot read input");
-    }
-    if (parse_chain(file.p, file.n, &inner, err, sizeof err, &mid) != 0) {
-        snprintf(m, sizeof m, "aar-list: %s", err);
-        fprintf(stderr, "aae-cli: %s\n", m);
-        goto out;
-    }
-    (void)mid;
-    while (pos < inner.n) {
-        Item it = {NULL, 0, 0};
-        size_t endpos = 0;
-        int r = parse_one_hdr(inner.p, inner.n, pos, &it, &endpos);
-        if (r < 0) {
-            free(it.ents);
-            rc = 1;
-            goto out;
         }
-        if (r == 1) {
-            free(it.ents);
-            break;
-        }
-        if (nitems == cap) {
-            size_t nc = cap ? cap * 2 : 16;
-            Item *ni = realloc(items, nc * sizeof *ni);
-            if (!ni) {
-                free(it.ents);
-                goto out;
+        if (!memcmp(pre, "AA01", 4) || !memcmp(pre, "YAA1", 4)) {
+            /* raw inner: no chain errors possible; stream live */
+            unsigned char chunk[65536];
+            lp->live = 1;
+            rewind(f);
+            for (;;) {
+                size_t n = fread(chunk, 1, sizeof chunk, f);
+                if (n)
+                    lp_feed(lp, chunk, n);
+                if (n < sizeof chunk)
+                    break;
             }
-            items = ni;
-            cap = nc;
-        }
-        items[nitems++] = it;
-        if (r == 2)
-            break;
-        pos = endpos;
-    }
-    for (i = 0; i < nitems; i++) {
-        size_t e;
-        for (e = 0; e < items[i].n; e++) {
-            if (!memcmp(items[i].ents[e].key, "PAT", 3)) {
-                if (items[i].ents[e].val && items[i].ents[e].vlen)
-                    fwrite(items[i].ents[e].val, 1,
-                           items[i].ents[e].vlen, stdout);
-                fputc('\n', stdout);
-                break;
+            if (ferror(f)) {
+                free(lp->outbuf);
+                free(lp);
+                fclose(f);
+                return die_msg("aar-list: cannot read input");
+            }
+        } else if (size < 12) {
+            snprintf(err, sizeof err, "%s", NONSUPP);
+            hard = 1;
+        } else {
+            static const char *known[] = {"pbze", "pbz4", "pbzm",
+                                          "pbzb", "pbzx", "pbzz"};
+            uint64_t bsize;
+            size_t ki;
+            int ok = 0;
+            for (ki = 0; ki < 6; ki++) {
+                if (!memcmp(pre, known[ki], 4)) {
+                    ok = 1;
+                    break;
+                }
+            }
+            if (!ok) {
+                snprintf(err, sizeof err, "%s", NONSUPP);
+                hard = 1;
+            } else if (read_exact(f, pre + 6, 6) != 0) {
+                free(lp);
+                fclose(f);
+                return die_msg("aar-list: cannot read input");
+            } else {
+                bsize = rd64be(pre + 4);
+                if (bsize == 0 || bsize > 0x8000000ULL) {
+                    snprintf(err, sizeof err, "%s", BSIZE_ERR);
+                    hard = 1;
+                } else {
+                    off = 12;
+                    while (off < size && !hard && !soft) {
+                        int blob = decoded >= 262144;
+                        unsigned char hb[16];
+                        uint64_t raw, pay;
+                        size_t comp, have = 0;
+                        uint8_t *blk;
+                        int fail = 0;
+                        char m[512];
+                        if (off + 16 > size) {
+                            if (!blob) {
+                                t1_msg(m, sizeof m, "0x94034400",
+                                       "truncated stream header", 0);
+                                snprintf(err, sizeof err, "%s", m);
+                                hard = 1;
+                            } else
+                                soft = 1;
+                            break;
+                        }
+                        if (read_exact(f, hb, 16) != 0) {
+                            free(paybuf);
+                            free(lp->outbuf);
+                            free(lp);
+                            fclose(f);
+                            return die_msg("aar-list: cannot read input");
+                        }
+                        raw = rd64be(hb);
+                        pay = rd64be(hb + 8);
+                        if (raw > bsize || pay > bsize) {
+                            if (!blob) {
+                                t1_msg(m, sizeof m, "0x94036800",
+                                       "corrupted stream header", 0);
+                                snprintf(err, sizeof err, "%s", m);
+                                hard = 1;
+                            } else
+                                soft = 1;
+                            break;
+                        }
+                        comp = (size_t)pay;
+                        if (off + 16 + comp > size) {
+                            if (!blob) {
+                                t1_msg(m, sizeof m, "0x94036c00",
+                                       "truncated stream payload", 0);
+                                snprintf(err, sizeof err, "%s", m);
+                                hard = 1;
+                            } else
+                                soft = 1;
+                            break;
+                        }
+                        if (comp > paycap) {
+                            unsigned char *nb = realloc(paybuf, comp);
+                            if (!nb) {
+                                free(paybuf);
+                                free(lp->outbuf);
+                                free(lp);
+                                fclose(f);
+                                return 1;
+                            }
+                            paybuf = nb;
+                            paycap = comp;
+                        }
+                        if (read_exact(f, paybuf, comp) != 0) {
+                            free(paybuf);
+                            free(lp->outbuf);
+                            free(lp);
+                            fclose(f);
+                            return die_msg("aar-list: cannot read input");
+                        }
+                        blk = dec_block((const char *)pre, paybuf, comp,
+                                        raw, &have, &fail);
+                        if (!blk) {
+                            if (!blob) {
+                                t1_msg(m, sizeof m, "0x94039800",
+                                       "block decompression failed", 0);
+                                snprintf(err, sizeof err, "%s", m);
+                                hard = 1;
+                            } else
+                                soft = 1;
+                            break;
+                        }
+                        if (have)
+                            lp_feed(lp, blk, have);
+                        free(blk);
+                        decoded += have;
+                        if (lp->oom) {
+                            free(paybuf);
+                            free(lp->outbuf);
+                            free(lp);
+                            fclose(f);
+                            return 1;
+                        }
+                        if (!lp->live && decoded >= 262144)
+                            lp_flush(lp);
+                        off += 16 + comp;
+                    }
+                }
             }
         }
     }
-    rc = 0;
-out:
-    for (i = 0; i < nitems; i++)
-        free(items[i].ents);
-    free(items);
-    free(file.p);
-    free(inner.p);
-    return rc;
+    fclose(f);
+    free(paybuf);
+    if (hard) {
+        fprintf(stderr, "aae-cli: aar-list: %s\n", err);
+        free(lp->outbuf);
+        free(lp);
+        return 1;
+    }
+    (void)soft;
+    lp_finish(lp);
+    if (lp->oom) {
+        free(lp->outbuf);
+        free(lp);
+        return 1;
+    }
+    if (!lp->live)
+        lp_flush(lp);
+    free(lp->outbuf);
+    free(lp);
+    return 0;
 }
 
 /* ---------- aea (encrypt/decrypt/id in-process via aead_main) ---------- */
