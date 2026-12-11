@@ -3251,26 +3251,77 @@ static void temp_close_unlink(FILE *f, char *p) {
     if (f) fclose(f);
     if (p) { unlink(p); free(p); }
 }
-static FILE *spool_stdin(char **path_out) {
+/* RAM-minimization (P1): stdin acquisition. Seekable redirected
+ * stdin (S_ISREG fd 0) is treated as a regular file input via a
+ * dup'ed fd FILE* (chosen over /dev/fd/0 reopen: same seekable
+ * description, no path lookup; /dev/fd/0 fopen kept as dup
+ * fallback). Non-seekable stdin is probed up to 8MiB in RAM;
+ * beyond that the probe plus the rest spills to an mkstemp spool
+ * in $TMPDIR unlinked right after open, and callers switch to the
+ * streaming path on the spool fd. Read errors on stdin keep the
+ * legacy EOF semantics of read_stdin_all (partial bytes are the
+ * input); only allocation/spool failures report cannot-read-stdin. */
+#define AEAD_RAM_THRESH (8u << 20)
+static const char *tmpdir_env(void) {
     const char *td = getenv("TMPDIR");
-    if (!td || !*td) td = "/tmp";
-    FILE *f = mk_temp(td, ".aae-stdin-", path_out, 0);
-    if (!f) return NULL;
+    return (td && *td) ? td : "/tmp";
+}
+static FILE *mkstemp_unlinked(void) {
+    const char *td = tmpdir_env();
+    size_t n = strlen(td) + 32;
+    char *p = malloc(n);
+    if (!p) return NULL;
+    snprintf(p, n, "%s/.aae-stdin-XXXXXX", td);
+    int fd = mkstemp(p);
+    if (fd < 0) { free(p); return NULL; }
+    unlink(p); free(p);
+    FILE *f = fdopen(fd, "w+b");
+    if (!f) { close(fd); return NULL; }
+    (void)setvbuf(f, NULL, _IOFBF, 1 << 20);
+    return f;
+}
+static int stdin_is_reg(void) {
+    struct stat st;
+    return fstat(0, &st) == 0 && S_ISREG(st.st_mode);
+}
+static FILE *open_stdin_reg(void) {
+    int fd = dup(0);
+    if (fd >= 0) {
+        FILE *f = fdopen(fd, "rb");
+        if (f) return f;
+        close(fd);
+    }
+    return fopen("/dev/fd/0", "rb");
+}
+/* 0: RAM buffer (buf and len set, <=8MiB); 1: spool FILE* rewound (sp set);
+ * -1: allocation or spool failure (caller prints cannot read stdin). */
+static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp) {
+    *buf = NULL; *sp = NULL; *len = 0;
+    size_t cap = (size_t)AEAD_RAM_THRESH + 1;
+    uint8_t *probe = malloc(cap);
+    if (!probe) return -1;
+    size_t got = 0;
+    while (got < cap) {
+        size_t r = fread(probe + got, 1, cap - got, stdin);
+        if (r == 0) break;
+        got += r;
+    }
+    if (got <= AEAD_RAM_THRESH) { *buf = probe; *len = got; return 0; }
+    FILE *f = mkstemp_unlinked();
+    if (!f) { free(probe); return -1; }
+    if (fwrite(probe, 1, got, f) != got) { fclose(f); free(probe); return -1; }
+    free(probe);
     uint8_t tmp[65536]; size_t r;
     while ((r = fread(tmp, 1, sizeof tmp, stdin)) > 0) {
-        if (fwrite(tmp, 1, r, f) != r) {
-            temp_close_unlink(f, *path_out); *path_out = NULL; return NULL;
-        }
+        if (fwrite(tmp, 1, r, f) != r) { fclose(f); return -1; }
     }
-    if (fflush(f) || fseek(f, 0, SEEK_SET)) {
-        temp_close_unlink(f, *path_out); *path_out = NULL; return NULL;
-    }
-    return f;
+    if (fflush(f) || fseeko(f, 0, SEEK_SET)) { fclose(f); return -1; }
+    *sp = f; return 1;
 }
 static FILE *open_input_stream(const char *in, char **spool_out) {
     *spool_out = NULL;
     if (in) return fopen(in, "rb");
-    return spool_stdin(spool_out);
+    return NULL; /* stdin handled by stdin_acquire/open_stdin_reg */
 }
 static void close_input_stream(FILE *f, char *spool) {
     if (f) fclose(f);
@@ -4436,6 +4487,50 @@ sdec_out:
     return sdec_rc;
 }
 
+/* Streaming to stdout (P1): the s_* paths need an output path for
+ * temp+rename; for stdout output stream into a $TMPDIR temp first
+ * (success-only, so a failure still emits nothing on stdout, as the
+ * legacy whole-buffer write did), then cat it to stdout chunked.
+ * Returns 0 ok, -1 failure (aead_err set), -2 temp creation failed
+ * (caller falls back to the legacy whole-buffer path, inf unread). */
+static int cat_file_stdout(FILE *f) {
+    uint8_t tmp[65536]; size_t r;
+    while ((r = fread(tmp, 1, sizeof tmp, f)) > 0) {
+        if (fwrite(tmp, 1, r, stdout) != r) return fail("cannot write stdout");
+    }
+    if (ferror(f)) return fail("cannot read stdin");
+    if (fflush(stdout)) return fail("cannot write stdout");
+    return 0;
+}
+static int sdec_stdout(FILE *inf, const char *inname, const aead_dec_opt *o) {
+    char *tp = NULL;
+    FILE *tf = mk_temp(tmpdir_env(), ".aae-out-", &tp, 0);
+    if (!tf) return -2;
+    fclose(tf);
+    if (s_decrypt(inf, inname, tp, o)) { unlink(tp); free(tp); return -1; }
+    FILE *f = fopen(tp, "rb");
+    if (!f) { unlink(tp); free(tp); return fail("internal error"); }
+    unlink(tp); free(tp);
+    int rc = cat_file_stdout(f);
+    fclose(f);
+    return rc;
+}
+static int senc_stdout(FILE *inf, const char *inname, const char *outp_dummy,
+                       const aead_enc_opt *o) {
+    (void)outp_dummy;
+    char *tp = NULL;
+    FILE *tf = mk_temp(tmpdir_env(), ".aae-out-", &tp, 0);
+    if (!tf) return -2;
+    fclose(tf);
+    if (s_encrypt(inf, inname, tp, o)) { unlink(tp); free(tp); return -1; }
+    FILE *f = fopen(tp, "rb");
+    if (!f) { unlink(tp); free(tp); return fail("internal error"); }
+    unlink(tp); free(tp);
+    int rc = cat_file_stdout(f);
+    fclose(f);
+    return rc;
+}
+
 static int do_decrypt(int argc, char **argv) {
     const char *in = NULL, *outp = NULL;
     const char *key = NULL, *keyval = NULL, *pw = NULL, *pwfile = NULL;
@@ -4458,17 +4553,37 @@ static int do_decrypt(int argc, char **argv) {
     }
     uint8_t *blob = NULL; size_t bl = 0;
     FILE *inf = NULL; char *inspool = NULL;
-    int want_stream = stream_eligible(in, outp);
-    if (want_stream) {
-        inf = open_input_stream(in, &inspool);
-        if (!inf) {
-            if (!in) fprintf(stderr, "aead: cannot read stdin\n");
-            else fprintf(stderr, "aead: cannot open %s\n", in);
-            return 1;
+    const char *inname = in;
+    int force_stream = 0;
+    if (in) {
+        if (stream_eligible(in, outp)) {
+            inf = open_input_stream(in, &inspool);
+            if (!inf) { fprintf(stderr, "aead: cannot open %s\n", in); return 1; }
+        } else if (!outp) {
+            /* stdout output: probe (by stat, no open) for a large
+             * regular file so it can stream via a $TMPDIR temp. */
+            struct stat sti;
+            if (stat(in, &sti) == 0 && S_ISREG(sti.st_mode) &&
+                sti.st_size >= AEAD_RAM_THRESH) {
+                inf = fopen(in, "rb");
+                if (!inf) { fprintf(stderr, "aead: cannot open %s\n", in); return 1; }
+                force_stream = 1;
+            } else if (read_all(in, &blob, &bl)) { fprintf(stderr, "aead: %s\n", aead_err); return 1; }
         }
+        else if (read_all(in, &blob, &bl)) { fprintf(stderr, "aead: %s\n", aead_err); return 1; }
+    } else if (stdin_is_reg()) {
+        struct stat st0;
+        if (fstat(0, &st0) == 0 && st0.st_size >= AEAD_RAM_THRESH) {
+            inf = open_stdin_reg();
+            if (inf) { force_stream = 1; inname = "/dev/fd/0"; }
+        }
+        if (!inf) { blob = read_stdin_all(&bl); if (!blob) { fprintf(stderr, "aead: cannot read stdin\n"); return 1; } }
+    } else {
+        int arc2 = stdin_acquire(&blob, &bl, &inf);
+        if (arc2 < 0) { fprintf(stderr, "aead: cannot read stdin\n"); return 1; }
+        if (arc2 == 1) { force_stream = 1; inname = "stdin"; }
     }
-    else if (!in) { blob = read_stdin_all(&bl); if (!blob) { fprintf(stderr, "aead: cannot read stdin\n"); return 1; } }
-    else if (read_all(in, &blob, &bl)) { fprintf(stderr, "aead: %s\n", aead_err); return 1; }
+    (void)force_stream; /* P1: streaming whenever inf; P2 aligns engage */
     aead_dec_opt o; memset(&o, 0, sizeof o);
     uint8_t *sk = NULL; size_t skl = 0;
     uint8_t *rpl = NULL; size_t rpln = 0;
@@ -4502,11 +4617,19 @@ static int do_decrypt(int argc, char **argv) {
     if (ro) { long x; if (parse_int_arg(ro, "--range-offset", &x)) goto derr2; o.has_range_off = 1; o.range_off = x; }
     if (rs) { long x; if (parse_int_arg(rs, "--range-size", &x)) goto derr2; o.has_range_size = 1; o.range_size = x; }
     if (thr) o.threads = thr_sanitize(thr);
+    int done_stream = 0;
     if (inf) {
-        if (s_decrypt(inf, in ? in : inspool, outp, &o)) {
-            fprintf(stderr, "aead: %s\n", aead_err); goto derr;
+        int v = outp ? (s_decrypt(inf, inname, outp, &o) ? -1 : 0)
+                     : sdec_stdout(inf, inname, &o);
+        if (v == -1) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+        done_stream = (v == 0);
+        if (v == -2) { /* stdout temp failed before reading: legacy */
+            blob = read_stream_all(inf, &bl);
+            close_input_stream(inf, inspool); inf = NULL; inspool = NULL;
+            if (!blob) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
         }
-    } else {
+    }
+    if (!done_stream) {
         uint8_t *p = NULL; size_t pl = 0;
         if (aead_decrypt(blob, bl, &o, &p, &pl)) {
             fprintf(stderr, "aead: %s\n", aead_err); goto derr;
@@ -4570,18 +4693,42 @@ static int do_encrypt(int argc, char **argv) {
     { char *e = NULL; profl = strtol(prof, &e, 10); if (e == prof || *e) { free(adF); free(adV); free(adK); return usage_err("argument --profile: invalid int value"); } }
     uint8_t *data = NULL; size_t dl = 0;
     FILE *inf = NULL; char *inspool = NULL;
-    int want_stream = stream_eligible(in, outp);
-    if (want_stream) {
-        inf = open_input_stream(in, &inspool);
-        if (!inf) {
-            free(adF); free(adV); free(adK);
-            if (!in) fprintf(stderr, "aead: cannot read stdin\n");
-            else fprintf(stderr, "aead: cannot open %s\n", in);
-            return 1;
+    const char *inname = in;
+    int force_stream = 0;
+    if (in) {
+        if (stream_eligible(in, outp)) {
+            inf = open_input_stream(in, &inspool);
+            if (!inf) {
+                free(adF); free(adV); free(adK);
+                fprintf(stderr, "aead: cannot open %s\n", in);
+                return 1;
+            }
+        } else if (!outp) {
+            struct stat sti;
+            if (stat(in, &sti) == 0 && S_ISREG(sti.st_mode) &&
+                sti.st_size >= AEAD_RAM_THRESH) {
+                inf = fopen(in, "rb");
+                if (!inf) {
+                    free(adF); free(adV); free(adK);
+                    fprintf(stderr, "aead: cannot open %s\n", in);
+                    return 1;
+                }
+                force_stream = 1;
+            } else if (read_all(in, &data, &dl)) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
         }
+        else if (read_all(in, &data, &dl)) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
+    } else if (stdin_is_reg()) {
+        struct stat st0;
+        if (fstat(0, &st0) == 0 && st0.st_size >= AEAD_RAM_THRESH) {
+            inf = open_stdin_reg();
+            if (inf) { force_stream = 1; inname = "/dev/fd/0"; }
+        }
+        if (!inf) { data = read_stdin_all(&dl); if (!data) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: cannot read stdin\n"); return 1; } }
+    } else {
+        int arc2 = stdin_acquire(&data, &dl, &inf);
+        if (arc2 < 0) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: cannot read stdin\n"); return 1; }
+        if (arc2 == 1) { force_stream = 1; inname = "stdin"; }
     }
-    else if (!in) { data = read_stdin_all(&dl); if (!data) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: cannot read stdin\n"); return 1; } }
-    else if (read_all(in, &data, &dl)) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
     aead_enc_opt o; memset(&o, 0, sizeof o);
     o.profile = (int)profl;
     char comp = '?';
@@ -4686,12 +4833,18 @@ static int do_encrypt(int argc, char **argv) {
     int use_stream = 0;
     if (inf && o.block_size <= 0xFFFFFFFFull) {
         struct stat ist2;
-        use_stream = fstat(fileno(inf), &ist2) == 0 &&
-                     ist2.st_size >= (64 << 20);
+        use_stream = force_stream ||
+                     (fstat(fileno(inf), &ist2) == 0 &&
+                      ist2.st_size >= (64 << 20));
     }
+    int streamed = 0;
     if (use_stream) {
-        if (s_encrypt(inf, in ? in : inspool, outp, &o)) goto efin;
-    } else {
+        int v = outp ? (s_encrypt(inf, inname, outp, &o) ? -1 : 0)
+                     : senc_stdout(inf, inname, NULL, &o);
+        if (v == -1) goto efin;
+        streamed = (v == 0);
+    }
+    if (!streamed) {
         uint8_t *b = NULL; size_t bl = 0;
         if (inf) { /* oversize block: whole-buffer fallback path */
             data = read_stream_all(inf, &dl);
