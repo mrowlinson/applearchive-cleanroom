@@ -175,3 +175,34 @@ symlink/read-only-dir divergences; AEA dual-fault error precedence
 and ENOSPC no-partial-vs-partial-write on crafted cells; pre-existing
 lz4 rzc-class and dirtree header divergences vs oracle (unchanged,
 bytes identical to pre-pass base).
+
+## RAM-minimization pass addendum (2026-12-11, opus-consult design)
+
+All footprint claims = peak memory footprint (/usr/bin/time -l).
+Parent-verified spots in parentheses; final union gate on merged
+tree: c-battery 1073/1073, aea-battery 187/187, test_aead_c 106/106,
+cli-C 118/118, smoke GREEN.
+
+- AEA: stdin seekable-as-file, pipes spill past 8MiB to unlinked temp
+  spool; seekable streaming engages at 8MiB spool-free (pwrite to
+  final offsets, no segment spool); block_size > u32 rejected; decrypt
+  seg > 16MiB rejected; segment-pool RAM budget (per-job codec cost,
+  budget min(512MiB, phys/4)). Parent spots: enc16 file FP
+  49.78->4.59MiB, pipe 49.77->12.70MiB, redir 49.77->4.58MiB.
+  Carries: TOCTOU mtime-touch fails streaming encrypt (documented);
+  decrypt legacy claimed-expansion below streamable inputs.
+- Decode: streaming routes on claimed decoded >8MiB OR archive
+  >16MiB (was archive-only); legacy acc reserve exact-need above
+  8MiB (temp-buffer variant measured regressing, dropped); forged
+  4GiB-claim cells keep base error classes at ~1.5MiB FP. Parent
+  spot: 9MiB-claim decode FP 23052744B -> 2802072B. List presize
+  aligned to same claimed rule.
+- Encode: thread RAM budget T_eff from per-job footprint table
+  (lzma ~47-57MiB/job at 4MiB blocks measured; budget min(512MiB,
+  phys/4), AAE_MEMBUDGET_MB override for testing, bytes invariant
+  any T). Parent spot on independent corpus: lzma mixed64 FP
+  482526264B -> 69534200B at MB64, SHA identical all modes.
+  Dropped/blocked with evidence: lzma encoder reuse (0.0% FP win,
+  reverted); presize clamp BLOCKED-P3 moot (stat estimate has no
+  allocation in streaming code; growth is capacity-only); reorder
+  backlog bound holds at ~1.0x model (no tightening needed).
