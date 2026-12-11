@@ -357,8 +357,9 @@ typedef enum {
  * for die() paths), final dst untouched/absent as base. Peak input
  * retention = Q slots (Q = resolved threads), each input + payload
  * <= blockcap, vs base whole-inner + whole-out staging.
- * Legacy whole-buffer mode (Phase 1 only, lz4/lzraven/lzbitmap wraps
- * not yet per-block): sink appends to a plain buf like base. */
+ * All algs pipeline per-block (lz4 Phase 2, lzraven/lzbitmap
+ * Phase 3): workers call the per-block codec entries, writer
+ * frames in index order; lowest-index failure wins. */
 enum { SL_EMPTY, SL_FILLING, SL_FILLED, SL_ENCODING, SL_DONE, SL_WRITING };
 typedef struct slot {
     buf in; /* input block bytes (cap presized to blocksize) */
@@ -394,7 +395,6 @@ typedef struct stream {
     size_t nworkers;
     pthread_t writer_tid;
     int writer_spawned;
-    buf *legacy; /* non-NULL: whole-buffer sink mode */
 } stream;
 
 static slot *stream_acquire_fill(stream *st);
@@ -459,10 +459,6 @@ static void tmp_disarm(void) {
  * old whole-inner buf (block boundaries at blocksize offsets). */
 static void sink_put(stream *st, const void *p, size_t n) {
     const uint8_t *s = p;
-    if (st->legacy) {
-        bput(st->legacy, s, n);
-        return;
-    }
     while (n) {
         slot *sl = stream_acquire_fill(st);
         size_t space = st->blocksize - sl->in.n;
@@ -478,13 +474,6 @@ static void sink_put(stream *st, const void *p, size_t n) {
 }
 
 static void sink_put_file(stream *st, FILE *f, size_t len) {
-    if (st->legacy) {
-        buf *out = st->legacy;
-        bneed(out, len);
-        if (len && fread(out->p + out->n, 1, len, f) != len) die("fread");
-        out->n += len;
-        return;
-    }
     size_t rem = len;
     while (rem) {
         slot *sl = stream_acquire_fill(st);
@@ -581,7 +570,7 @@ static void encode_entry(stream *out, escratch *sc, const char *rel,
     }
     sink_put(out, h->p, h->n);
     /* file bytes fread in block-size segments straight into the
-     * current block slot span (legacy mode: old whole-buf splice) */
+     * current block slot span */
     if (datf) {
         sink_put_file(out, datf, datlen);
         fclose(datf);
@@ -1102,6 +1091,49 @@ static void encode_slot(stream *st, slot *sl, size_t idx) {
         sl->paylen = paylen;
         break;
     }
+    case ALG_LZRAVEN: {
+        /* thread-safe: templates/tables static const, per-call
+         * malloc'd template copies, local disposition (lzravenc.c).
+         * encode_stream == wrap's per-block stream; same 15/16 rule. */
+        char ebuf[256];
+        size_t olen = 0;
+        uint8_t *o = lzraven_encode_stream(ch, n, &olen, ebuf, sizeof ebuf);
+        if (!o) {
+            sl->fail = 1;
+            snprintf(sl->err, sizeof sl->err, "%s", ebuf);
+        } else if ((uint64_t)olen * 16 > (uint64_t)n * 15) {
+            free(o);
+            sl->pay = sl->in.p;
+            sl->paylen = n;
+        } else {
+            sl->pay = o;
+            sl->own = 1;
+            sl->paylen = olen;
+        }
+        break;
+    }
+    case ALG_LZBITMAP: {
+        /* thread-safe: refuse workspace is per-call heap (ws_init in
+         * lzbitmap_refuse), emit stateless, kTrailer const.
+         * zbm_encode_literal refuses internally like wrap pass 1;
+         * olen == literal size, same 15/16 rule as wrap. */
+        char ebuf[256];
+        size_t olen = 0;
+        uint8_t *o = zbm_encode_literal(ch, n, &olen, ebuf, sizeof ebuf);
+        if (!o) {
+            sl->fail = 1;
+            snprintf(sl->err, sizeof sl->err, "%s", ebuf);
+        } else if ((uint64_t)olen * 16 > (uint64_t)n * 15) {
+            free(o);
+            sl->pay = sl->in.p;
+            sl->paylen = n;
+        } else {
+            sl->pay = o;
+            sl->own = 1;
+            sl->paylen = olen;
+        }
+        break;
+    }
     default:
         sl->pay = sl->in.p;
         sl->paylen = n;
@@ -1285,7 +1317,6 @@ static void stream_push_filled(stream *st) {
 /* producer end-of-input: push partial block (or one empty block for
  * an empty stream, matching base nch==1), publish dispatched total */
 static void stream_finish_input(stream *st) {
-    if (st->legacy) return;
     if (st->fill_valid) {
         slot *sl = &st->slots[st->fill_idx % st->q];
         if (sl->in.n > 0)
@@ -1312,7 +1343,6 @@ static void stream_finish_input(stream *st) {
 /* join workers/writer; producer assists any missing role to drain */
 static void stream_drain_and_join(stream *st) {
     size_t i;
-    if (st->legacy) return;
     if (!(st->nworkers > 0 && st->writer_spawned)) {
         pthread_mutex_lock(&st->mu);
         for (;;) {
@@ -1363,8 +1393,7 @@ static void stream_free(stream *st) {
 }
 
 static stream *stream_create(alg_kind ak, const char *magic,
-                             size_t blocksize, int nthreads, FILE *out,
-                             int legacy) {
+                             size_t blocksize, int nthreads, FILE *out) {
     stream *st = calloc(1, sizeof *st);
     int t;
     if (!st) die("malloc");
@@ -1372,14 +1401,12 @@ static stream *stream_create(alg_kind ak, const char *magic,
     st->magic = magic;
     st->blocksize = blocksize;
     st->out = out;
-    st->legacy = legacy ? (buf *)1 : NULL; /* ae_main sets real buf */
     st->q = nthreads < 1 ? 1 : (size_t)nthreads;
     st->slots = calloc(st->q, sizeof *st->slots);
     st->tids = calloc(64, sizeof *st->tids);
     if (!st->slots || !st->tids) die("malloc");
     pthread_mutex_init(&st->mu, NULL);
     pthread_cond_init(&st->cv, NULL);
-    if (legacy) return st;
     if (ak == ALG_LZFSE) lzfse_init();
     for (t = 0; t < nthreads && t < 64; t++) {
         if (pthread_create(&st->tids[st->nworkers], NULL, stream_worker,
@@ -1501,92 +1528,16 @@ int ae_main(int argc, char **argv) {
     struct stat st0;
     if (lstat(src, &st0) != 0) die(src);
     /* stat-total walk preserved verbatim: its die/exit paths still
-     * precede the encode walk exactly as base; est presizes the
-     * legacy whole-buffer sink (pipeline mode ignores it) */
+     * precede the encode walk exactly as base (est total unused in
+     * streaming mode; the walk is the validation pass) */
     size_t est = entry_overhead(0, &st0, 'D');
     size_walk(src, g_root_len, "", 0, &est);
-    /* Phase 1 pipeline algs: raw + wave3 pbze pool algs stream
-     * through block slots to temp+rename. lz4/lzraven/lzbitmap stay
-     * whole-buffer wraps (below) but publish via temp+rename too:
-     * wrap computes before any final-path write, refusal leaves
-     * final dst untouched/absent, temp unlinked. */
-    int pipeline = (ak == ALG_RAW || ak == ALG_LZFSE || ak == ALG_ZLIB ||
-                    ak == ALG_LZMA || ak == ALG_LZ4);
-    buf inner = {0};
-    if (!pipeline) bgrow_to(&inner, est);
     FILE *tf = make_temp(dst);
-    stream *st = stream_create(ak, magic, block, thr_resolve(thr_given),
-                               tf, !pipeline);
-    if (!pipeline) st->legacy = &inner;
+    stream *st = stream_create(ak, magic, block, thr_resolve(thr_given), tf);
     encode_entry(st, &sc, "", 0, &st0, 'D');
     walk(st, &sc, src, g_root_len, "", 0);
     free(sc.h.p);
     free(sc.xat.p);
-    if (!pipeline) {
-        const uint8_t *fp = NULL;
-        size_t fn = 0;
-        uint8_t *owned = NULL;
-        if (ak == ALG_LZ4) {
-            size_t nch = 0;
-            lz4_chunk *chs = lz4_encode_all(inner.p, inner.n, block, &nch);
-            size_t olen = 0;
-            uint8_t *o =
-                lz4_wrap_pbz4(inner.p, inner.n, chs, nch, block, &olen);
-            lz4_free_chunks(chs, nch);
-            fp = o;
-            fn = olen;
-            owned = o;
-        } else if (ak == ALG_LZRAVEN) {
-            char err[256];
-            size_t olen = 0;
-            uint8_t *o = lzraven_wrap_pbzm(inner.p, inner.n, block, &olen,
-                                           err, sizeof err);
-            if (!o) {
-                fclose(tf);
-                unlink(g_tmp_path);
-                tmp_disarm();
-                fprintf(stderr, "lzraven unclosed input: %s\n", err);
-                free(inner.p);
-                stream_free(st);
-                return 1;
-            }
-            fp = o;
-            fn = olen;
-            owned = o;
-        } else if (ak == ALG_LZBITMAP) {
-            char err[256];
-            size_t olen = 0;
-            uint8_t *o = lzbitmap_wrap_pbzb(inner.p, inner.n, block, &olen,
-                                            err, sizeof err);
-            if (!o) {
-                fclose(tf);
-                unlink(g_tmp_path);
-                tmp_disarm();
-                fprintf(stderr, "lzbitmap match-class input: %s\n", err);
-                free(inner.p);
-                stream_free(st);
-                return 1;
-            }
-            fp = o;
-            fn = olen;
-            owned = o;
-        }
-        if (fn > 0 && fwrite(fp, 1, fn, tf) != fn) die("fwrite");
-        if (fflush(tf) != 0) die("fwrite");
-        fclose(tf);
-        if (rename(g_tmp_path, dst) != 0) {
-            int e = errno;
-            unlink(g_tmp_path);
-            tmp_disarm();
-            errno = e;
-            die(dst);
-        }
-        tmp_disarm();
-        free(owned);
-        free(inner.p);
-        stream_free(st);
-        return 0;
-    }
     stream_finish_input(st);
     stream_drain_and_join(st);
     {
