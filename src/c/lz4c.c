@@ -82,6 +82,16 @@ static void tab_put_key(tab *t, uint32_t key, uint32_t gpos) {
     (void)tab_fio(t, key, gpos, 1, NULL);
 }
 
+/* index of the first differing byte in a nonzero u64 xor, where the
+ * u64s were memcpy-assembled from memory byte order. */
+static inline unsigned diff_byte0(uint64_t diff) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return (unsigned)(__builtin_clzll(diff) >> 3);
+#else
+    return (unsigned)(__builtin_ctzll(diff) >> 3);
+#endif
+}
+
 typedef struct {
     uint8_t *p;
     size_t n, cap;
@@ -199,27 +209,47 @@ lz4_chunk *lz4_encode_all(const uint8_t *inner, size_t ilen, size_t blocksize, s
                 uint32_t dst = gpos + 4;
                 uint32_t off = gpos - occ;
                 int first = 1;
+                /* Extension caps preserved exactly: later steps stop
+                 * at LIMB (old break), the first step and the tail are
+                 * capped at base + n. dst == gpos + ml invariant, and
+                 * occ < gpos, so the old occ + ml < ilen bound was
+                 * implied by gpos + ml < base + n <= ilen and off > 0
+                 * always held; both loads below stay within
+                 * [0, ilen) because dst + 8 <= base + n here and the
+                 * source window ends at dst - off + 8 < dst + 8. */
                 for (;;) {
                     if (!first && dst + 8 > LIMB) break;
                     if (dst + 8 > base + n) {
-                        while (gpos + ml < base + n &&
-                               off > 0 && occ + ml < ilen &&
-                               inner[gpos + ml] == inner[occ + ml])
-                            ml++;
+                        /* masked tail: only the rem < 8 in-bounds
+                         * bytes are loaded (zero padding beyond rem
+                         * is equal on both sides), never overread. */
+                        size_t rem = dst < base + n ? (base + n) - dst : 0;
+                        uint64_t a = 0, b = 0;
+                        if (rem) {
+                            memcpy(&a, inner + dst, rem);
+                            memcpy(&b, inner + dst - off, rem);
+                        }
+                        uint64_t diff = a ^ b;
+                        size_t adv = rem;
+                        if (diff) {
+                            unsigned lcp = diff_byte0(diff);
+                            if (lcp < adv) adv = lcp;
+                        }
+                        ml += adv;
                         break;
                     }
-                    if (!memcmp(inner + dst, inner + dst - off, 8)) {
-                        ml += 8;
-                        dst += 8;
-                        first = 0;
-                        continue;
-                    }
                     {
-                        uint32_t end = dst + 8;
-                        while (gpos + ml < end && gpos + ml < base + n &&
-                               occ + ml < ilen &&
-                               inner[gpos + ml] == inner[occ + ml])
-                            ml++;
+                        uint64_t a, b;
+                        memcpy(&a, inner + dst, 8);
+                        memcpy(&b, inner + dst - off, 8);
+                        uint64_t diff = a ^ b;
+                        if (!diff) {
+                            ml += 8;
+                            dst += 8;
+                            first = 0;
+                            continue;
+                        }
+                        ml += diff_byte0(diff);
                     }
                     break;
                 }
