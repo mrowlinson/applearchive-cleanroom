@@ -918,6 +918,29 @@ static int z_comp(const uint8_t *in, size_t il, uint8_t **out, size_t *ol) {
     if (compress2(b, &bl, in, il, 6) != Z_OK) { free(b); return fail("zlib failed"); }
     *out = b; *ol = bl; return 0;
 }
+/* Capped streaming compress (AE-06): single logical stream, Z_FINISH at
+ * end, no intermediate flushes, avail_out capped at il total. Returns 0
+ * completed under cap (bytes identical to one-shot), 2 fast-reject when
+ * output reaches cap before stream end (caller takes stored path), -1 fail. */
+static int z_comp_capped(const uint8_t *in, size_t il,
+                         uint8_t **out, size_t *ol) {
+    if (il == 0 || il > 0xFFFFFFFFu) return z_comp(in, il, out, ol);
+    uint8_t *b = malloc(il);
+    if (!b) return fail("out of memory");
+    z_stream zs; memset(&zs, 0, sizeof zs);
+    if (deflateInit(&zs, 6) != Z_OK) { free(b); return fail("zlib failed"); }
+    zs.next_in = (Bytef *)in; zs.avail_in = (uInt)il;
+    for (;;) {
+        zs.next_out = b + zs.total_out;
+        zs.avail_out = (uInt)(il - zs.total_out);
+        int zr = deflate(&zs, Z_FINISH);
+        if (zr == Z_STREAM_END) {
+            *out = b; *ol = zs.total_out; deflateEnd(&zs); return 0;
+        }
+        if (zr != Z_OK) { deflateEnd(&zs); free(b); return fail("zlib failed"); }
+        if (zs.avail_out == 0) { deflateEnd(&zs); free(b); return 2; }
+    }
+}
 static int z_decomp(const uint8_t *in, size_t il, size_t osz,
                     uint8_t **out, size_t *ol) {
     if (!il) return fail("zlib failed"); /* no progress possible */
@@ -966,6 +989,31 @@ static int x_comp(const uint8_t *in, size_t il, uint8_t **out, size_t *ol) {
         }
     } while (r != LZMA_STREAM_END);
     lzma_end(&s); *out = b.p; *ol = b.n; return 0;
+}
+/* Capped streaming lzma compress (AE-06): LZMA_FINISH only (no flushes),
+ * avail_out capped at il total. 0 under cap, 2 fast-reject, -1 fail. */
+static int x_comp_capped(const uint8_t *in, size_t il,
+                         uint8_t **out, size_t *ol) {
+    if (il == 0) return x_comp(in, il, out, ol);
+    uint8_t *b = malloc(il);
+    if (!b) return fail("out of memory");
+    lzma_stream s = LZMA_STREAM_INIT;
+    if (lzma_easy_encoder(&s, 6, LZMA_CHECK_CRC64) != LZMA_OK) {
+        free(b); return fail("lzma failed");
+    }
+    s.next_in = in; s.avail_in = il;
+    size_t total = 0;
+    for (;;) {
+        s.next_out = b + total; s.avail_out = il - total;
+        size_t before = s.avail_out;
+        lzma_ret r = lzma_code(&s, LZMA_FINISH);
+        total += before - s.avail_out;
+        if (r == LZMA_STREAM_END) {
+            lzma_end(&s); *out = b; *ol = total; return 0;
+        }
+        if (r != LZMA_OK) { lzma_end(&s); free(b); return fail("lzma failed"); }
+        if (s.avail_out == 0) { lzma_end(&s); free(b); return 2; }
+    }
 }
 static int x_decomp(const uint8_t *in, size_t il, size_t osz,
                     uint8_t **out, size_t *ol) {
@@ -1128,8 +1176,8 @@ static int comp_enc(char alg, const uint8_t *data, size_t dn,
         if (!p) return fail("out of memory");
         memcpy(p, data, dn); *out = p; *ol = dn; return 0;
     }
-    if (alg == 'z') return z_comp(data, dn, out, ol);
-    if (alg == 'x') return x_comp(data, dn, out, ol);
+    if (alg == 'z') return z_comp_capped(data, dn, out, ol);
+    if (alg == 'x') return x_comp_capped(data, dn, out, ol);
     if (alg == '4') {
         size_t cap = dn + dn / 255 + 16;
         uint8_t *p = malloc(cap ? cap : 16);
@@ -1558,7 +1606,9 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
             size_t off = gi * bs, pl = data_len - off < bs ? data_len - off : bs;
             if (comp == '-') { stored[gi] = NULL; storedl[gi] = pl; continue; }
             uint8_t *cd = NULL; size_t cdl = 0;
-            if (comp_enc(comp, data + off, pl, &cd, &cdl)) {
+            int crc = comp_enc(comp, data + off, pl, &cd, &cdl);
+            if (crc == 2) { stored[gi] = NULL; storedl[gi] = pl; continue; }
+            if (crc) {
                 for (size_t k = 0; k < gi; k++) free(stored[k]);
                 free(stored); free(storedl); return -1;
             }
