@@ -1417,16 +1417,16 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
 
     uint8_t symkey[80]; size_t symlen = 0;
     u256 epriv; /* always established below (parsed or generated) */
+    u256 signd; int has_signd = 0; /* retained sign_priv scalar (AE-02) */
     jpt sender, recip, spub;
     int has_sender = 0, has_recip = 0, has_spub = 0;
     uint8_t pub[65]; size_t publen = 0;
     uint8_t sender96[65]; /* cached sender X9.62, converted once (AE-04) */
     if (profile == 0) {
         if (!o->sign_priv) return fail("sign_priv required");
-        u256 d;
-        if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &d, &spub))
+        if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &signd, &spub))
             return -1;
-        has_spub = 1; memset(&d, 0, sizeof d);
+        has_spub = 1; has_signd = 1;
         randbytes(symkey, 32); symlen = 32;
         memcpy(pub, symkey, 32); publen = 32;
     } else if (profile == 1 || profile == 2) {
@@ -1435,10 +1435,9 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         memcpy(symkey, o->symkey, 32); symlen = 32;
         if (profile == 2) {
             if (!o->sign_priv) return fail("sign_priv required");
-            u256 d;
-            if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &d, &spub))
+            if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &signd, &spub))
                 return -1;
-            has_spub = 1; memset(&d, 0, sizeof d);
+            has_spub = 1; has_signd = 1;
         }
     } else if (profile == 3 || profile == 4) {
         if (!o->recip_pub) return fail("recipient_pub required");
@@ -1466,10 +1465,9 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         symlen = 32;
         if (profile == 4) {
             if (!o->sign_priv) return fail("sign_priv required");
-            u256 d;
-            if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &d, &spub))
+            if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &signd, &spub))
                 return -1;
-            has_spub = 1; memset(&d, 0, sizeof d);
+            has_spub = 1; has_signd = 1;
         }
     } else if (profile == 5) {
         if (check_password(o->password)) return -1;
@@ -1744,9 +1742,8 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     memset(rk, 0, 80);
     uint8_t sigB[160]; size_t sigBlen = 0;
     if (profile == 0 || profile == 2 || profile == 4) {
-        u256 d;
-        const uint8_t *sp = o->sign_priv; size_t spl = o->sign_priv_len;
-        if (!sp) {
+        /* signd retained from early parse above (AE-02; no re-parse) */
+        if (!has_signd) {
             free(rdata_stored);
             for (size_t k = 0; k < ncl; k++) {
                 free(cls[k].sh); free(cls[k].sms);
@@ -1757,20 +1754,6 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
             for (size_t k = 0; k < nseg; k++) free(stored[k]);
             free(stored); free(storedl); free(padB);
             return fail("sign_priv required");
-        }
-        /* re-parse (earlier parse validated + derived spub already) */
-        jpt dummy_pub;
-        if (ec_parse(sp, spl, "sign_priv", 1, &d, &dummy_pub)) {
-            free(rdata_stored);
-            for (size_t k = 0; k < ncl; k++) {
-                free(cls[k].sh); free(cls[k].sms);
-                for (size_t j = 0; j < cls[k].nsegc; j++) free(cls[k].segp[j]);
-                free(cls[k].segp); free(cls[k].segn);
-            }
-            free(cls);
-            for (size_t k = 0; k < nseg; k++) free(stored[k]);
-            free(stored); free(storedl); free(padB);
-            return -1;
         }
         buf pro = {0};
         uint8_t ph[12];
@@ -1791,9 +1774,9 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         uint8_t der[160]; size_t derlen = 0;
         if (!pror) {
             uint8_t h[32]; sha256(pro.p, pro.n, h);
-            if (ecdsa_sign(&d, h, der, &derlen)) pror = 1;
+            if (ecdsa_sign(&signd, h, der, &derlen)) pror = 1;
         }
-        memset(&d, 0, sizeof d);
+        memset(&signd, 0, sizeof signd); has_signd = 0;
         bfree(&pro);
         if (pror) {
             free(rdata_stored);
