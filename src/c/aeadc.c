@@ -1317,6 +1317,10 @@ static const size_t SSZ[6] = {128, 0, 160, 0, 160, 0};
 static const size_t PSZ[6] = {32, 0, 0, 65, 65, 0};
 static const size_t CSZ[3] = {0, 8, 32};
 static const uint32_t SCRYPT_N[4] = {0x4000, 0x10000, 0x40000, 0x100000};
+/* OBS-1: oracle rejects root seg-size <16384 on decrypt and itself clamps
+ * encrypt segmenting to 16384 (probe: oracle -b 1 emits 16384 segments;
+ * ours -b 16383 oracle-rejected, 16384 accepted). Encrypt clamps UP. */
+static const uint64_t AEAD_MIN_SEG_SIZE = 16384;
 
 typedef struct { const uint8_t *p; size_t n, pos; } cur;
 static int cread(cur *c, size_t n, const uint8_t **o) {
@@ -1937,8 +1941,10 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     if (o->nmacs && (o->nmacs_len % 32)) return fail("nmacs must be 32B multiples");
     if (o->smacs && (o->smacs_len % 32)) return fail("smacs must be 32B multiples");
 
-    /* segment pre-compress */
-    size_t bs = (size_t)o->block_size;
+    /* segment pre-compress; OBS-1 clamp (decrypt reads segper from the
+     * authenticated header and never needs this value). */
+    size_t bs = (size_t)(o->block_size < AEAD_MIN_SEG_SIZE
+                             ? AEAD_MIN_SEG_SIZE : o->block_size);
     size_t nseg = data_len ? (data_len + bs - 1) / bs : 0;
     uint8_t **stored = NULL; size_t *storedl = NULL;
     if (nseg) {
