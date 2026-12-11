@@ -63,28 +63,139 @@ static ge *gget(gmap *g, uint32_t key) {
     }
 }
 
+/* gget variant recording first-touch slot indices (clear-list reset). */
+static ge *gget_u(gmap *g, uint32_t key, uint32_t *used, size_t *nused,
+                  size_t *slot_out) {
+    size_t h = ghash(key) & g->mask;
+    for (;;) {
+        ge *e = &g->t[h];
+        if (!e->used) {
+            e->used = 1;
+            e->key = key;
+            used[(*nused)++] = (uint32_t)h;
+            if (slot_out) *slot_out = h;
+            return e;
+        }
+        if (e->key == key) {
+            if (slot_out) *slot_out = h;
+            return e;
+        }
+        h = (h + 1) & g->mask;
+    }
+}
+
 static void gfree(gmap *g) { free(g->t); }
 
-/* G1+G3 single pass over window (early exit on first breach).
- * Check order per i mirrors the Python exactly: 4gram count,
- * 3gram count, 3gram span, 2gram count, 2gram span. */
-static int g13_pass(const uint8_t *W, size_t m, long s,
-                    char *reason, size_t rcap) {
+/* Reusable per-refuse workspace (EN-01/EN-02). Tables sized to the
+ * largest window of the input (bits from m), allocated once and
+ * cleared via used-slot lists between windows; no per-chunk
+ * calloc/free. slot4[i] = m4 slot of the 4-gram at window offset i. */
+typedef struct {
     gmap m4, m3;
-    ginit(&m4, 18);
-    ginit(&m3, 18);
-    ge *a2 = calloc(65536, sizeof(ge)); /* direct 2-gram table */
-    if (!a2) {
+    ge *a2;
+    uint32_t *used4, *used3, *used2;
+    size_t nused4, nused3, nused2;
+    uint32_t *slot4;
+    void *arena;
+    uint32_t *flat;
+    int64_t *f, *ss, *sv, *se, *hv, *he;
+    size_t maxm;
+} zbm_ws;
+
+static int ws_bits(size_t maxm) {
+    int bits = 3;
+    while (((size_t)1 << bits) < 2 * maxm) bits++;
+    return bits;
+}
+
+static void ws_init(zbm_ws *ws, size_t maxm) {
+    int bits = ws_bits(maxm);
+    size_t cap = (size_t)1 << bits;
+    ws->m4.t = calloc(cap, sizeof(ge));
+    ws->m3.t = calloc(cap, sizeof(ge));
+    ws->a2 = calloc(65536, sizeof(ge));
+    ws->used4 = malloc(maxm * sizeof *ws->used4);
+    ws->used3 = malloc(maxm * sizeof *ws->used3);
+    ws->used2 = malloc(maxm * sizeof *ws->used2);
+    ws->slot4 = malloc(maxm * sizeof *ws->slot4);
+    if (!ws->m4.t || !ws->m3.t || !ws->a2 || !ws->used4 || !ws->used3 ||
+        !ws->used2 || !ws->slot4) {
         fprintf(stderr, "lzbitmap: out of memory\n");
         exit(1);
     }
+    ws->m4.mask = cap - 1;
+    ws->m3.mask = cap - 1;
+    ws->nused4 = ws->nused3 = ws->nused2 = 0;
+    ws->maxm = maxm;
+    ws->arena = NULL;
+    /* dp arena (EN-02/EN-27): one block sliced per array. */
+    size_t n1 = maxm + 1, n2 = maxm + 2;
+    size_t bytes = (4 * n1 + 2 * n2) * sizeof(int64_t) +
+                   maxm * sizeof(uint32_t);
+    ws->arena = malloc(bytes);
+    if (!ws->arena) {
+        fprintf(stderr, "lzbitmap: out of memory\n");
+        exit(1);
+    }
+    int64_t *p64 = (int64_t *)ws->arena;
+    ws->f = p64;
+    ws->ss = p64 + n1;
+    ws->sv = ws->ss + n1;
+    ws->se = ws->sv + n1;
+    ws->hv = ws->se + n1;
+    ws->he = ws->hv + n2;
+    ws->flat = (uint32_t *)(ws->he + n2);
+}
+
+static void ws_free(zbm_ws *ws) {
+    free(ws->m4.t);
+    free(ws->m3.t);
+    free(ws->a2);
+    free(ws->used4);
+    free(ws->used3);
+    free(ws->used2);
+    free(ws->slot4);
+    free(ws->arena);
+}
+
+static void ws_clear13(zbm_ws *ws) {
+    for (size_t i = 0; i < ws->nused4; i++)
+        memset(&ws->m4.t[ws->used4[i]], 0, sizeof(ge));
+    for (size_t i = 0; i < ws->nused3; i++)
+        memset(&ws->m3.t[ws->used3[i]], 0, sizeof(ge));
+    for (size_t i = 0; i < ws->nused2; i++)
+        memset(&ws->a2[ws->used2[i]], 0, sizeof(ge));
+    ws->nused4 = ws->nused3 = ws->nused2 = 0;
+}
+
+/* G1+G3 single pass over window (early exit on first breach).
+ * Check order per i mirrors the Python exactly: 4gram count,
+ * 3gram count, 3gram span, 2gram count, 2gram span.
+ * Tables live in ws (cleared by caller after dp_savings, or freed
+ * on refusal). Gram u32 assembled once per position (EN-16);
+ * 3gram/2gram derived by mask. */
+static int g13_pass_ws(const uint8_t *W, size_t m, long s, zbm_ws *ws,
+                       char *reason, size_t rcap) {
     int ndist = 0;
     int rc = 0;
     for (size_t i = 0; i < m && !rc; i++) {
-        if (i + 4 <= m) {
-            uint32_t g = (uint32_t)W[i] | ((uint32_t)W[i + 1] << 8) |
-                          ((uint32_t)W[i + 2] << 16) | ((uint32_t)W[i + 3] << 24);
-            ge *e = gget(&m4, g);
+        int have4 = i + 4 <= m;
+        int have3 = i + 3 <= m;
+        int have2 = i + 1 < m;
+        uint32_t u = 0;
+        if (have4) {
+            u = (uint32_t)W[i] | ((uint32_t)W[i + 1] << 8) |
+                ((uint32_t)W[i + 2] << 16) | ((uint32_t)W[i + 3] << 24);
+        } else if (have3) {
+            u = (uint32_t)W[i] | ((uint32_t)W[i + 1] << 8) |
+                ((uint32_t)W[i + 2] << 16);
+        } else if (have2) {
+            u = (uint32_t)W[i] | ((uint32_t)W[i + 1] << 8);
+        }
+        if (have4) {
+            size_t slot = 0;
+            ge *e = gget_u(&ws->m4, u, ws->used4, &ws->nused4, &slot);
+            ws->slot4[i] = (uint32_t)slot;
             uint32_t k = ++e->count;
             if (k >= K4) {
                 snprintf(reason, rcap, "4gram-x%u window@%ld", k, s);
@@ -92,10 +203,9 @@ static int g13_pass(const uint8_t *W, size_t m, long s,
                 break;
             }
         }
-        if (i + 3 <= m) {
-            uint32_t g = (uint32_t)W[i] | ((uint32_t)W[i + 1] << 8) |
-                         ((uint32_t)W[i + 2] << 16);
-            ge *e = gget(&m3, g);
+        if (have3) {
+            ge *e = gget_u(&ws->m3, u & 0xFFFFFFu, ws->used3,
+                           &ws->nused3, NULL);
             uint32_t k = ++e->count;
             if (k >= K3) {
                 snprintf(reason, rcap, "3gram-x%u window@%ld", k, s);
@@ -118,9 +228,10 @@ static int g13_pass(const uint8_t *W, size_t m, long s,
                 e->npc = 3;
             }
         }
-        if (i + 1 < m) {
-            uint32_t g = (uint32_t)W[i] | ((uint32_t)W[i + 1] << 8);
-            ge *e = &a2[g];
+        if (have2) {
+            uint32_t g = u & 0xFFFFu;
+            ge *e = &ws->a2[g];
+            if (e->count == 0) ws->used2[ws->nused2++] = g;
             uint32_t k = ++e->count;
             if (k >= K2) {
                 snprintf(reason, rcap, "2gram-x%u window@%ld", k, s);
@@ -144,9 +255,6 @@ static int g13_pass(const uint8_t *W, size_t m, long s,
             }
         }
     }
-    gfree(&m4);
-    gfree(&m3);
-    free(a2);
     return rc;
 }
 
@@ -316,6 +424,17 @@ done:
 }
 
 int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap) {
+    zbm_ws ws;
+    int rc = 0;
+    int have_ws = 0;
+    if (n > 0) {
+        size_t maxm = n < (size_t)(ZBM_WIN + ZBM_CHUNK)
+                          ? n
+                          : (size_t)(ZBM_WIN + ZBM_CHUNK);
+        memset(&ws, 0, sizeof ws);
+        ws_init(&ws, maxm);
+        have_ws = 1;
+    }
     for (size_t s = 0; s < n; s += ZBM_CHUNK) {
         size_t clen = n - s > ZBM_CHUNK ? ZBM_CHUNK : n - s;
         const uint8_t *c = d + s;
@@ -331,7 +450,8 @@ int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap) {
             if (hm >= HM1_T) {
                 snprintf(reason, rcap, "order0-hot1 chunk@%ld mass=%.1f",
                          (long)s, hm);
-                return 1;
+                rc = 1;
+                break;
             }
         }
         size_t h0 = s > ZBM_WIN ? s - ZBM_WIN : 0;
@@ -339,14 +459,20 @@ int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap) {
         size_t m = s + clen - h0;
         if (m < 2) continue;
         /* G1+G3 */
-        if (g13_pass(W, m, (long)s, reason, rcap)) return 1;
+        if (g13_pass_ws(W, m, (long)s, &ws, reason, rcap)) {
+            rc = 1;
+            break;
+        }
         /* G2 */
         if (dp_savings(W, m) >= DP_SAV) {
             snprintf(reason, rcap, "lz-savings window@%ld", (long)s);
-            return 1;
+            rc = 1;
+            break;
         }
+        ws_clear13(&ws);
     }
-    return 0;
+    if (have_ws) ws_free(&ws);
+    return rc;
 }
 
 static void u16le(uint8_t *p, unsigned v) {
