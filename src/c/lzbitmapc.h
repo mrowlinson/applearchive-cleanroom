@@ -12,24 +12,17 @@
 #define ZBM_CHUNK 32768u
 #define ZBM_WIN 65535u
 
-/* 1 + reason set (exact G1/G2/G3/G4 string) if outside proven-parity
- * class, else 0. aae prefixes "lzbitmap match-class input: ". */
-int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap);
-
-/* Literal ZBM stream -> malloc'd bytes. NULL on refusal (reason set). */
+/* Literal ZBM stream -> malloc'd bytes. NULL on refusal (reason set)
+ * or OOM (err "lzbitmap: out of memory"). */
 uint8_t *zbm_encode_literal(const uint8_t *d, size_t n, size_t *on,
                             char *err, size_t errcap);
 
 /* As zbm_encode_literal, but refuse analysis aborts (NULL, err cleared,
  * *cancel set on return path by caller) when *cancel becomes nonzero.
+ * Cancel is polled once per 32KiB chunk (at chunk entry): a chunk
+ * already in progress runs to completion before the abort is seen.
  * For speculative parallel blocks past the write frontier only. */
 uint8_t *zbm_encode_literal_cancel(const uint8_t *d, size_t n, size_t *on,
                                    char *err, size_t errcap,
                                    const volatile int *cancel);
-
-/* Outer pbzb framing (mirrors wrap_pbzb): per-block literal stream +
- * 15/16 store rule, independent per-block analysis. NULL on refusal. */
-uint8_t *lzbitmap_wrap_pbzb(const uint8_t *inner, size_t ilen,
-                            size_t blocksize, size_t *on,
-                            char *err, size_t errcap);
 #endif

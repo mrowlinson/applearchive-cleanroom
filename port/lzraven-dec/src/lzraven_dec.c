@@ -193,7 +193,6 @@ static void cdf_uniform(uint16_t *cdf) {
 static void model_init(rav_model *m) {
     uint16_t lit_cdf[16], mat_cdf[16];
     unsigned i, k, acc_l = 0, acc_m = 0;
-    uint16_t *base, *stop;
     /* No full memset: every field below is set before its first read.
      * flags[] is written per block in walk() before any read there. */
     for (i = 0; i < 14; i++)
@@ -205,18 +204,45 @@ static void model_init(rav_model *m) {
         mat_cdf[k] = (uint16_t)(acc_m << 8);
     }
     for (i = 0; i < 14; i++) memcpy(m->cmd[i], i <= 8 ? lit_cdf : mat_cdf, sizeof(lit_cdf));
-    /* Every other 16-ary context, lam_hi .. dist, starts uniform. */
-    base = &m->lam_hi[0][0][0][0];
-    stop = &m->dist[6][1][0] + 16;
-    for (; base < stop; base += 16) cdf_uniform(base);
+    /* Every other 16-ary context, lam_hi .. dist, starts uniform.
+     * Initialise per field with nested indices: each cdf_uniform
+     * call takes the address of one 16-element sub-array (no
+     * pointer arithmetic beyond any subobject). */
+    {
+        unsigned a, b, c;
+        for (a = 0; a < 3; a++)
+            for (b = 0; b < 4; b++)
+                for (c = 0; c < 16; c++) cdf_uniform(m->lam_hi[a][b][c]);
+        for (a = 0; a < 3; a++)
+            for (b = 0; b < 16; b++) cdf_uniform(m->lam_lo[a][b]);
+        for (a = 0; a < 4; a++)
+            for (b = 0; b < 4; b++) cdf_uniform(m->lit_hi[a][b]);
+        for (a = 0; a < 4; a++)
+            for (b = 0; b < 4; b++)
+                for (c = 0; c < 16; c++) cdf_uniform(m->lit_lo[a][b][c]);
+        for (a = 0; a < 4; a++) cdf_uniform(m->rep_short[a]);
+        for (a = 0; a < 4; a++) cdf_uniform(m->rep_r1[a]);
+        for (a = 0; a < 4; a++) cdf_uniform(m->rep_r2[a]);
+        cdf_uniform(m->rep_e10);
+        cdf_uniform(m->rep_e14);
+        for (a = 0; a < 7; a++)
+            for (b = 0; b < 4; b++) cdf_uniform(m->mat_r1[a][b]);
+        for (a = 0; a < 4; a++) cdf_uniform(m->mat_r2[a]);
+        cdf_uniform(m->mat_e10);
+        cdf_uniform(m->mat_e14);
+        for (a = 0; a < 7; a++)
+            for (b = 0; b < 2; b++) cdf_uniform(m->dist[a][b]);
+    }
     for (k = 0; k < 4; k++) m->rep[k] = 1;
     m->prev_size = 0;
     m->state = 0;
 }
 
 /* Seeds the eight states from the payload and reads the block's decoded
- * size. Returns 0 on success. */
-static int block_prologue(rav_reader *r, rav_model *m, const uint8_t *pay, size_t csize, uint32_t *size_out) {
+ * size. *prev_size carries the previous block's size (the size-only
+ * pass keeps it in a plain uint32_t, no model needed). Returns 0 on
+ * success. */
+static int block_prologue(rav_reader *r, uint32_t *prev_size, const uint8_t *pay, size_t csize, uint32_t *size_out) {
     unsigned i, k;
     uint32_t value, size;
     if (csize < 8 || (csize & 3u) != 0) return LZRAVEN_E_CORRUPT;
@@ -240,9 +266,9 @@ static int block_prologue(rav_reader *r, rav_model *m, const uint8_t *pay, size_
         r->next = 1;
     }
     if (r->bad) return LZRAVEN_E_CORRUPT;
-    size = m->prev_size + ((value >> 1) ^ (0u - (value & 1u)));
+    size = *prev_size + ((value >> 1) ^ (0u - (value & 1u)));
     if (size < 64 || size > RAV_BLOCK) return LZRAVEN_E_CORRUPT;
-    m->prev_size = size;
+    *prev_size = size;
     *size_out = size;
     return LZRAVEN_OK;
 }
@@ -253,7 +279,7 @@ static int decode_block(rav_model *m, uint8_t *dst, size_t cap, size_t out,
     uint32_t size;
     size_t pos, end;
     unsigned i;
-    int rc = block_prologue(&r, m, pay, csize, &size);
+    int rc = block_prologue(&r, &m->prev_size, pay, csize, &size);
     if (rc) return rc;
     if (size > cap - out) return LZRAVEN_E_DST;
     pos = out;
@@ -271,7 +297,7 @@ static int decode_block(rav_model *m, uint8_t *dst, size_t cap, size_t out,
             } else {
                 unsigned mb;
                 d = m->rep[0];
-                if (d > pos) return LZRAVEN_E_CORRUPT;
+                if (d == 0 || d > pos) return LZRAVEN_E_CORRUPT;
                 mb = dst[pos - d];
                 hi = sym16(&r, m->lam_hi[lc][prev2][mb >> 4], 6);
                 if (hi == (mb >> 4))
@@ -326,9 +352,19 @@ static int decode_block(rav_model *m, uint8_t *dst, size_t cap, size_t out,
             const uint8_t *s = o - d;
             if (d >= len) {
                 memcpy(o, s, len);
+            } else if (d >= 8 && len <= 348) {
+                /* Expand the period-d pattern once (len <= 348 by
+                 * the ladder/rep maxima), then one memcpy. tmp[t]
+                 * for t >= d reuses tmp[t-d], which is exactly the
+                 * sequential overlap semantics of o[t] = s[t]. */
+                uint8_t tmp[348];
+                unsigned t;
+                for (t = 0; t < len; t++)
+                    tmp[t] = (t < d) ? s[t] : tmp[t - d];
+                memcpy(o, tmp, len);
             } else if (d >= 8) {
-                /* Forward d-stride chunks: each memcpy touches ranges
-                 * distance d apart, so no call overlaps itself. */
+                /* Unreachable today (len <= 348); kept as the
+                 * defined fallback if a ladder change raises len. */
                 unsigned done = 0;
                 while (done < len) {
                     unsigned chunk = len - done < d ? len - done : d;
@@ -352,6 +388,18 @@ static int decode_block(rav_model *m, uint8_t *dst, size_t cap, size_t out,
 }
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+/* Portable count-trailing-zeros for nonzero x (no compiler builtin,
+ * so any C11 compiler builds the NEON path). */
+static unsigned ctz_u32(unsigned x) {
+    unsigned n = 0;
+    if ((x & 0xFFFFu) == 0) { n += 16; x >>= 16; }
+    if ((x & 0xFFu) == 0) { n += 8; x >>= 8; }
+    if ((x & 0xFu) == 0) { n += 4; x >>= 4; }
+    if ((x & 0x3u) == 0) { n += 2; x >>= 2; }
+    if ((x & 1u) == 0) n += 1;
+    return n;
+}
+
 /* Pack per-byte 0/1 lanes into a 16-bit candidate mask: gather the low
  * bit of each byte into the top byte of each 64-bit half by multiply.
  * Exact for all 65536 lane patterns (lane i -> bit i). */
@@ -366,12 +414,12 @@ static unsigned neon_mask16(uint8x16_t bits01) {
 #endif
 
 /* One scalar x86-filter step at p: not a candidate -> p+1; candidate
- * with a bad rel32 high byte -> p+4; patched -> p+5. Returns p
- * unchanged when fewer than 5 bytes remain (no read past end). */
+ * with a bad rel32 high byte -> p+4; patched -> p+5.
+ * Precondition (all callers guard): p + 5 <= end. */
 static size_t patch_one(uint8_t *buf, size_t p, size_t end) {
     size_t q;
     uint32_t a, rel;
-    if (p + 5 > end) return p;
+    (void)end;
     if ((buf[p] & 0xFEu) != 0xE8u) return p + 1;
     q = p + 1;
     if (buf[q + 3] != 0x00 && buf[q + 3] != 0xFF) return p + 4;
@@ -416,7 +464,7 @@ static void unfilter_x86(uint8_t *buf, size_t base, size_t end) {
             }
             m = neon_mask16(bits01);
             while (m) {
-                unsigned bit = (unsigned)__builtin_ctz(m);
+                unsigned bit = ctz_u32(m);
                 size_t cand = block + bit;
                 m &= m - 1;
                 if (cand < p) continue;
@@ -471,18 +519,22 @@ int lzraven_is_stream(const uint8_t *src, size_t n) {
     return src != NULL && n >= 4 && rd_le32(src) == RAV_MAGIC;
 }
 
-/* Shared block walk. dst == NULL: size-only pass (prologues, no symbols). */
+/* Shared block walk. dst == NULL: size-only pass (prologues, no
+ * symbols; m may be NULL then -- only a stack prev_size is used,
+ * and flags[] is never stored or read). */
 static int walk(rav_model *m, const uint8_t *src, size_t n, uint8_t *dst, size_t cap, size_t *out_len) {
     size_t out = 0, hdr = 8;
+    uint32_t size_prev = 0;
     int rc = check_header(src, n);
     if (rc) return rc;
-    if (dst) {
-        model_init(m);
-    } else {
-        m->prev_size = 0;  /* size pass: prologue reads only prev_size */
-    }
+    if (dst) model_init(m);
     for (;;) {
-        uint32_t h = rd_le32(src + hdr), flags;
+        uint32_t h, flags;
+        /* Loop-top bound: check_header covers hdr=8 (n>=12) and the
+         * previous iteration's tail check covers later headers;
+         * state both at the read site. */
+        if (n - hdr < 4) return LZRAVEN_E_FRAMING;
+        h = rd_le32(src + hdr);
         size_t csize, pay, got = 0;
         if (h < 0x1000u) break;  /* terminator: any header with size 0 */
         if (out >= cap) return dst ? LZRAVEN_E_DST : LZRAVEN_E_FRAMING;
@@ -491,7 +543,7 @@ static int walk(rav_model *m, const uint8_t *src, size_t n, uint8_t *dst, size_t
         flags = h & 0xFFFu;
         pay = hdr + 4;
         if (csize > n - pay) return LZRAVEN_E_FRAMING;
-        m->flags[out >> 19] = (uint16_t)flags;
+        if (dst) m->flags[out >> 19] = (uint16_t)flags;
         if (flags & 1u) {
             if (csize > cap - out) return dst ? LZRAVEN_E_DST : LZRAVEN_E_FRAMING;
             if (dst) memcpy(dst + out, src + pay, csize);
@@ -502,7 +554,7 @@ static int walk(rav_model *m, const uint8_t *src, size_t n, uint8_t *dst, size_t
         } else {
             rav_reader r;
             uint32_t size;
-            rc = block_prologue(&r, m, src + pay, csize, &size);
+            rc = block_prologue(&r, &size_prev, src + pay, csize, &size);
             if (rc) return rc;
             if (size > cap - out) return LZRAVEN_E_FRAMING;
             got = size;
@@ -512,8 +564,11 @@ static int walk(rav_model *m, const uint8_t *src, size_t n, uint8_t *dst, size_t
         if (hdr + 4 > n) return LZRAVEN_E_FRAMING;  /* terminator is mandatory */
     }
     if (dst && out != 0) {
-        size_t k;
-        for (k = 0; k * RAV_BLOCK < out; k++) {
+        /* Block count via shift (no k*RAV_BLOCK wrap on 32-bit
+         * size_t): out>=1 here, count = floor((out-1)/2^19)+1. */
+        size_t k, count = ((out - 1) >> 19) + 1;
+        if (count > RAV_NFLAGS) count = RAV_NFLAGS;
+        for (k = 0; k < count; k++) {
             size_t b = k * RAV_BLOCK, e = b + RAV_BLOCK;
             unsigned f = m->flags[k];
             if (e > out) e = out;
@@ -532,39 +587,45 @@ static rav_model *align_scratch(void *scratch) {
     return (rav_model *)p;
 }
 
-int lzraven_decoded_size(const uint8_t *src, size_t src_len, size_t *out_len) {
-    void *mem;
-    int rc;
-    if (!out_len || (!src && src_len)) return LZRAVEN_E_ARG;
-    *out_len = 0;
-    if (!src) return LZRAVEN_E_HEADER;
-    mem = malloc(lzraven_decode_scratch_size());
-    if (!mem) return LZRAVEN_E_NOMEM;
-    rc = walk(align_scratch(mem), src, src_len, NULL, RAV_MAX_OUT, out_len);
-    free(mem);
-    if (rc) *out_len = 0;
-    return rc;
-}
-
-int lzraven_decode(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_cap,
-                   void *scratch, size_t *out_len) {
+/* Shared entry lifecycle: scratch malloc/free (decode path only;
+ * the size path needs no scratch at all) + zero *out_len on error.
+ * dst == NULL means the size-only pass with cap RAV_MAX_OUT. */
+static int run_walk(const uint8_t *src, size_t src_len, uint8_t *dst,
+                    size_t cap, void *scratch, size_t *out_len) {
     void *mem = scratch;
     int rc;
-    if (!out_len || (!src && src_len) || (!dst && dst_cap)) return LZRAVEN_E_ARG;
-    *out_len = 0;
-    if (!src) return LZRAVEN_E_HEADER;
-    if (dst_cap > RAV_MAX_OUT) dst_cap = RAV_MAX_OUT;
+    if (!dst) {
+        rc = walk(NULL, src, src_len, NULL, cap, out_len);
+        if (rc) *out_len = 0;
+        return rc;
+    }
     if (!mem) {
         mem = malloc(lzraven_decode_scratch_size());
         if (!mem) return LZRAVEN_E_NOMEM;
     }
-    {
-        /* dst may be NULL with cap 0: only the empty stream can succeed. */
-        static const uint8_t k_none[1] = {0};
-        uint8_t *d = dst ? dst : (uint8_t *)(uintptr_t)k_none;
-        rc = walk(align_scratch(mem), src, src_len, d, dst_cap, out_len);
-    }
+    rc = walk(align_scratch(mem), src, src_len, dst, cap, out_len);
     if (mem != scratch) free(mem);
     if (rc) *out_len = 0;
     return rc;
+}
+
+int lzraven_decoded_size(const uint8_t *src, size_t src_len, size_t *out_len) {
+    if (out_len) *out_len = 0;
+    if (!out_len || (!src && src_len)) return LZRAVEN_E_ARG;
+    if (!src) return LZRAVEN_E_HEADER;
+    return run_walk(src, src_len, NULL, RAV_MAX_OUT, NULL, out_len);
+}
+
+int lzraven_decode(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_cap,
+                   void *scratch, size_t *out_len) {
+    uint8_t none[1] = {0};
+    if (out_len) *out_len = 0;
+    if (!out_len || (!src && src_len) || (!dst && dst_cap)) return LZRAVEN_E_ARG;
+    if (!src) return LZRAVEN_E_HEADER;
+    if (dst_cap > RAV_MAX_OUT) dst_cap = RAV_MAX_OUT;
+    /* dst may be NULL with cap 0: only the empty stream can succeed
+     * (walk's out>=cap gate fires before any write). Mutable stack
+     * byte, never a const object cast to mutable. */
+    return run_walk(src, src_len, dst ? dst : none, dst_cap, scratch,
+                    out_len);
 }

@@ -37,17 +37,28 @@ typedef struct {
     size_t blen;
 } lz4_chunk;
 
-/* free chunk array from lz4_encode_block (count in *nch). */
+/* free chunk array from lz4_encode_block (count in *nch).
+ * NULL chs is a no-op. */
 void lz4_free_chunks(lz4_chunk *chs, size_t nch);
 
 /* encode one aae block slice blk[0..blen) at global offset blk_off
  * (absolute-gpos semantics preserved; table resets per block, chunk
  * state carries within block only). Thread-safe: per-call tab/obuf.
  * Chunk sizing truncates at the block end (oracle rule pinned by
- * test_lz4 mix --block 100k cell). */
+ * test_lz4 mix --block 100k cell).
+ * Preconditions: nch_out non-NULL; blk valid for blen bytes (blk may
+ * be any pointer only when blen==0); blk_off+blen must not overflow
+ * size_t (blk_off/blen within SIZE_MAX-8 of the end is refused).
+ * Returns NULL on precondition violation or OOM (*nch_out=0 then);
+ * caller must check NULL before using the result. */
 lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen, size_t blk_off, size_t *nch_out);
 
-/* framed-or-stored payload for one block from its chunks. */
+/* framed-or-stored payload for one block from its chunks.
+ * Preconditions: payn_out non-NULL; chs/nch as returned by
+ * lz4_encode_block for this blk/blen (chs may be NULL only when
+ * nch==0); blk valid for blen bytes (any pointer only if blen==0).
+ * Returns NULL on precondition violation or OOM (*payn_out=0 then);
+ * caller must check NULL. */
 uint8_t *lz4_block_payload(const uint8_t *blk, size_t blen,
                            const lz4_chunk *chs, size_t nch,
                            size_t *payn_out);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# rgram_gen.py -- vendored verbatim from scratch tool.
-# Source: /Volumes/NVME/applearchive-cleanroom-ws/tmp/encode-cport/rgram_gen.py
-# Vendored: 2026-11-12 (byte-identical below this header).
+# rgram_gen.py -- vendored from scratch tool (original source path
+# not retained; file now lives in-tree at src/c/rgram_gen.py).
+# Vendored: 2026-11-12.
 """rgram_gen.py -- AST transpiler: OUR src/rgram.py -> src/c/rgramc.c.
 
 Clean-room own-code port (no oracle internals; source of truth is our
@@ -9,15 +9,19 @@ rgram.py + pins). Aborts loudly (line-numbered) on any unhandled
 construct. Usage: rgram_gen.py RGRAM.PY OUT.C [--shard-lines N]
 """
 import ast
+import io
 import os
 import re
 import sys
+import tempfile
+import tokenize
 from collections import Counter
 
 # Emit.stmt top-level segment markers (see Emit.stmt).
 STMT_ARGV = "argv"
 STMT_RAW = "raw"
 STMT_NINIT = "ninit"
+STMT_PAY = "pay"
 
 # Fallback temp/string buffer size when no proven bound exists.
 TEMP_FALLBACK = 512
@@ -33,17 +37,19 @@ def abort(node, msg):
 
 
 def c_escape(s):
+    # Per-byte octal for anything non-printable (UTF-8 encoded
+    # first): \x escapes would eat following hex digits and
+    # codepoints >255 have no single-byte C form.
     out = []
-    for ch in s:
-        o = ord(ch)
-        if ch == '"':
+    for b in s.encode("utf-8"):
+        if b == 34:  # "
             out.append('\\"')
-        elif ch == "\\":
+        elif b == 92:  # backslash
             out.append("\\\\")
-        elif 32 <= o < 127:
-            out.append(ch)
+        elif 32 <= b < 127:
+            out.append(chr(b))
         else:
-            out.append("\\x%02x" % o)
+            out.append("\\%03o" % b)
     return "".join(out)
 
 
@@ -78,8 +84,12 @@ def classify(name, v, node):
                        [[x.value for x in e.elts] for e in es], w)
     if isinstance(v, ast.Dict) and v.keys:
         if all(isinstance(k, ast.Constant) and isinstance(k.value, int)
+               and not isinstance(k.value, bool)
                and isinstance(x, ast.Constant) and isinstance(x.value, str)
                for k, x in zip(v.keys, v.values)):
+            keys = [k.value for k in v.keys]
+            if len(set(keys)) != len(keys):
+                abort(node, "duplicate DICT keys in " + name)
             return Tab(name, "DICT",
                        [(k.value, x.value)
                         for k, x in zip(v.keys, v.values)])
@@ -89,13 +99,115 @@ def classify(name, v, node):
 def collect_tables(mod):
     tabs = {}
     for nd in mod.body:
+        if isinstance(nd, ast.AnnAssign):
+            abort(nd, "module-level annotated assign")
         if isinstance(nd, ast.Assign):
             if len(nd.targets) != 1 or \
                     not isinstance(nd.targets[0], ast.Name):
                 abort(nd, "odd module-level assign")
             nm = nd.targets[0].id
+            if nm in tabs:
+                abort(nd, "duplicate module table " + nm)
             tabs[nm] = classify(nm, nd.value, nd)
     return tabs
+
+
+# ---------------- prologue shape validation ----------------
+def _const_int(node):
+    """int value of a const int / unary +/- const, else None."""
+    if isinstance(node, ast.Constant) and \
+            isinstance(node.value, int) and \
+            not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and \
+            isinstance(node.op, (ast.USub, ast.UAdd)):
+        v = _const_int(node.operand)
+        if v is not None:
+            return -v if isinstance(node.op, ast.USub) else v
+    return None
+
+
+def _slice_const_bad(sl):
+    """True if a slice's const bounds provably violate 0<=lo<=hi."""
+    lo = _const_int(sl.lower) if sl.lower is not None else None
+    hi = _const_int(sl.upper) if sl.upper is not None else None
+    if lo is not None and lo < 0:
+        return True
+    return lo is not None and hi is not None and hi < lo
+
+
+def _is_sys_argv(node):
+    return isinstance(node, ast.Attribute) and node.attr == "argv" and \
+        isinstance(node.value, ast.Name) and node.value.id == "sys"
+
+
+def _mentions_sys_argv(node):
+    return any(_is_sys_argv(nd) for nd in ast.walk(node))
+
+
+def _argv_subscript(node, idx):
+    return isinstance(node, ast.Subscript) and \
+        _is_sys_argv(node.value) and _const_int(node.slice) == idx
+
+
+def validate_raw_rhs(st):
+    """raw = open(sys.argv[1], "rb").read() exactly."""
+    v = st.value
+    ok = isinstance(v, ast.Call) and \
+        isinstance(v.func, ast.Attribute) and v.func.attr == "read" and \
+        not v.args and not v.keywords and \
+        isinstance(v.func.value, ast.Call) and \
+        isinstance(v.func.value.func, ast.Name) and \
+        v.func.value.func.id == "open" and \
+        len(v.func.value.args) == 2 and not v.func.value.keywords and \
+        _argv_subscript(v.func.value.args[0], 1) and \
+        isinstance(v.func.value.args[1], ast.Constant) and \
+        v.func.value.args[1].value == "rb"
+    if not ok:
+        abort(st, 'raw prologue shape (want open(sys.argv[1], "rb").read())')
+
+
+def validate_n_rhs(st):
+    """n = int(sys.argv[2]) exactly."""
+    v = st.value
+    ok = isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and \
+        v.func.id == "int" and len(v.args) == 1 and not v.keywords and \
+        _argv_subscript(v.args[0], 2)
+    if not ok:
+        abort(st, "n prologue shape (want int(sys.argv[2]))")
+
+
+def validate_pay_rhs(st):
+    """pay = raw[12:-4] if len(raw) > 16 else raw[12:] exactly; the
+    emitted C hardcodes these constants, so any drift aborts here."""
+    v = st.value
+    ok = isinstance(v, ast.IfExp) and \
+        isinstance(v.test, ast.Compare) and len(v.test.ops) == 1 and \
+        isinstance(v.test.ops[0], ast.Gt) and \
+        isinstance(v.test.left, ast.Call) and \
+        isinstance(v.test.left.func, ast.Name) and \
+        v.test.left.func.id == "len" and \
+        len(v.test.left.args) == 1 and not v.test.left.keywords and \
+        isinstance(v.test.left.args[0], ast.Name) and \
+        v.test.left.args[0].id == "raw" and \
+        _const_int(v.test.comparators[0]) == 16 and \
+        isinstance(v.body, ast.Subscript) and \
+        isinstance(v.body.value, ast.Name) and \
+        v.body.value.id == "raw" and \
+        isinstance(v.body.slice, ast.Slice) and \
+        v.body.slice.step is None and \
+        _const_int(v.body.slice.lower) == 12 and \
+        _const_int(v.body.slice.upper) == -4 and \
+        isinstance(v.orelse, ast.Subscript) and \
+        isinstance(v.orelse.value, ast.Name) and \
+        v.orelse.value.id == "raw" and \
+        isinstance(v.orelse.slice, ast.Slice) and \
+        v.orelse.slice.step is None and \
+        _const_int(v.orelse.slice.lower) == 12 and \
+        v.orelse.slice.upper is None
+    if not ok:
+        abort(st, "pay shape (want raw[12:-4] if len(raw) > 16 "
+                  "else raw[12:])")
 
 
 # ---------------- type inference ----------------
@@ -105,16 +217,54 @@ class Infer:
     def __init__(self, tabs):
         self.tabs = tabs
         self.vt = {}  # name -> (tag, extra)
+        # Tolerant mode (Versioner): type changes bump a version
+        # instead of aborting; cur tracks (tag, extra, version).
+        self.tolerant = False
+        self.cur = {}
+        self.bumps = set()
+        # Definitely-assigned-on-all-paths names for scope checks.
+        # vt itself is ever-assigned accumulation (Emit's decl map)
+        # and is never rolled back; live is branch-scoped.
+        self.live = set()
 
     def set(self, node, nm, tag, extra=None):
         if nm in ("pay", "raw", "n"):
+            if not self.tolerant:
+                abort(node, "reassign prologue " + nm)
+            return
+        if nm in ("paylen", "rawlen"):
             abort(node, "reassign prologue " + nm)
+        self.live.add(nm)
+        if self.tolerant:
+            old = self.cur.get(nm)
+            if old is None:
+                self.cur[nm] = [tag, extra, 0]
+                self.vt[nm] = (tag, extra)
+                return
+            if tag == "LD":
+                # every LD assign gets its own static arrays
+                self.bumps.add((id(node), nm))
+                self.cur[nm] = [tag, extra, old[2] + 1]
+                self.vt[nm] = (tag, extra)
+                return
+            if (old[0] == "N1" and tag == "L") or \
+                    (old[0] == "L" and tag == "N1"):
+                self.cur[nm] = ["N1", None, old[2]]
+                self.vt[nm] = ("N1", None)
+                return
+            if old[0:2] != [tag, extra]:
+                self.bumps.add((id(node), nm))
+                self.cur[nm] = [tag, extra, old[2] + 1]
+            # Always (re)publish vt: a branch merge may have dropped
+            # the entry while cur kept the version state.
+            self.vt[nm] = (tag, extra)
+            return
         old = self.vt.get(nm)
         if old is None:
             self.vt[nm] = (tag, extra)
             return
-        if old[0] == "N1" and tag == "L" or \
-                old[0] == "L" and tag == "N1":
+        if (old[0] == "N1" and tag == "L") or \
+                (old[0] == "L" and tag == "N1"):
             self.vt[nm] = ("N1", None)
             return
         if old != (tag, extra):
@@ -139,6 +289,8 @@ class Infer:
                     return ("S", None)
                 if t.kind in ("STRS", "DICT", "INT"):
                     abort(node, "whole-table assign " + e.id)
+            if e.id in self.vt and e.id not in self.live:
+                abort(node, "use before assign " + e.id)
             if e.id in self.vt:
                 return self.vt[e.id]
             abort(node, "use before assign " + e.id)
@@ -161,6 +313,10 @@ class Infer:
                     abort(node, "str index in assign")
                 if tag == "ROW":
                     return ("L", None)
+                if tag in ("B", "FH"):
+                    if isinstance(e.slice, ast.Slice):
+                        abort(node, "bytes/fromhex slice in assign")
+                    return ("L", None)
                 abort(node, "subscript of %s in assign" % tag)
             if isinstance(v, ast.Subscript):
                 v2 = v.value
@@ -171,8 +327,13 @@ class Infer:
                     return ("S", None)
                 abort(node, "nested subscript in assign")
             if isinstance(v, ast.Call):
-                return ("S", None)  # .hex()[a:b]
-            return ("L", None)
+                if isinstance(v.func, ast.Attribute) and \
+                        v.func.attr == "hex":
+                    if v.args or v.keywords:
+                        abort(node, "hex() args in assign")
+                    return ("S", None)  # .hex()[a:b]
+                abort(node, "call subscript in assign")
+            abort(node, "subscript shape in assign")
         if isinstance(e, ast.Tuple):
             if not e.elts:
                 abort(node, "empty tuple")
@@ -191,7 +352,8 @@ class Infer:
                 return ("S", None)
             if isinstance(f, ast.Attribute) and f.attr == "fromhex" and \
                     isinstance(f.value, ast.Name) and \
-                    f.value.id == "bytes" and len(e.args) == 1:
+                    f.value.id == "bytes" and len(e.args) == 1 and \
+                    not e.keywords:
                 at = self.typeof(node, e.args[0])
                 if at[0] == "S":
                     return ("FH", None)
@@ -204,15 +366,20 @@ class Infer:
             if isinstance(e.op, ast.Add):
                 lt = self.typeof(node, e.left)
                 rt = self.typeof(node, e.right)
-                if lt[0] == "S" or rt[0] == "S":
-                    if lt[0] == "S" and rt[0] == "S":
-                        return ("S", None)
-                    abort(node, "mixed str add")
-                return ("L", None)
-            if isinstance(e.op, ast.Mod) and \
-                    isinstance(e.left, ast.Constant) and \
-                    isinstance(e.left.value, str):
-                return ("S", None)
+                if lt[0] == "S" and rt[0] == "S":
+                    return ("S", None)
+                if lt[0] in ("L", "N1") and rt[0] in ("L", "N1"):
+                    if "N1" in (lt[0], rt[0]):
+                        return ("N1", None)
+                    return ("L", None)
+                abort(node, "add operand kinds %s + %s" % (lt, rt))
+            if isinstance(e.op, ast.Mod):
+                lt = self.typeof(node, e.left)
+                if lt[0] == "S":
+                    return ("S", None)
+                if lt[0] in ("L", "N1"):
+                    return ("L", None)
+                abort(node, "mod operand kind %s" % (lt,))
             return ("L", None)
         if isinstance(e, ast.IfExp):
             bt = self.typeof(node, e.body)
@@ -229,14 +396,23 @@ class Infer:
                 if bt == ot:
                     return bt
                 abort(node, "mixed ifexp pairtab")
-            return ("L", None)
+            if bt == ot:
+                return bt
+            if {bt[0], ot[0]} == {"L", "N1"}:
+                return ("N1", None)
+            abort(node, "mixed ifexp kinds %s %s" % (bt, ot))
         if isinstance(e, ast.Dict):
             if not e.keys:
                 abort(node, "empty dict")
+            _dkeys = []
             for k, x in zip(e.keys, e.values):
                 if not (isinstance(k, ast.Constant) and
-                        isinstance(k.value, int)):
+                        isinstance(k.value, int) and
+                        not isinstance(k.value, bool)):
                     abort(node, "dict key shape")
+                if k.value in _dkeys:
+                    abort(node, "duplicate dict key")
+                _dkeys.append(k.value)
                 if not (isinstance(x, ast.Name) and
                         x.id in self.tabs and
                         self.tabs[x.id].kind == "STR"):
@@ -254,8 +430,9 @@ class Infer:
     def _slicebounds(node, sl):
         lo = sl.lower.value if isinstance(sl.lower, ast.Constant) else None
         hi = sl.upper.value if isinstance(sl.upper, ast.Constant) else None
-        if not isinstance(lo, int) or not isinstance(hi, int) or \
-                sl.step is not None:
+        if isinstance(lo, bool) or isinstance(hi, bool) or \
+                not isinstance(lo, int) or not isinstance(hi, int) or \
+                sl.step is not None or not (0 <= lo <= hi):
             abort(node, "non-literal bytes slice")
         return (lo, hi)
 
@@ -277,7 +454,15 @@ class Infer:
             if not isinstance(tg, ast.Name):
                 abort(st, "non-name assign target")
             if tg.id in ("raw", "pay", "n"):
-                return  # prologue-handled
+                # prologue-handled; RHS shapes validated here so a
+                # malformed prologue assign aborts at Infer too.
+                if tg.id == "raw":
+                    validate_raw_rhs(st)
+                elif tg.id == "n":
+                    validate_n_rhs(st)
+                else:
+                    validate_pay_rhs(st)
+                return
             tag, ex = self.typeof(st, st.value)
             self.set(st, tg.id, tag, ex)
             return
@@ -291,14 +476,31 @@ class Infer:
                 self.set(st, tg.elts[1].id, "L", None)
             else:
                 abort(st, "for target shape")
+            _pre_live = set(self.live)
             for s in st.body:
                 self.stmt(s)
+            # Zero-trip For: body-only names may be unbound after
+            # the loop; pre-loop live names (incl. the target,
+            # set above) stay live. vt keeps every assigned name.
+            self.live = _pre_live
             if st.orelse:
                 abort(st, "for/else")
             return
         if isinstance(st, ast.If):
-            for s in st.body + st.orelse:
+            _pre_live = set(self.live)
+            for s in st.body:
                 self.stmt(s)
+            _body_live = set(self.live)
+            if st.orelse:
+                self.live = set(_pre_live)
+                for s in st.orelse:
+                    self.stmt(s)
+                # Live after: pre-If names, plus names made live
+                # on BOTH branches.
+                self.live = _pre_live | (_body_live & self.live)
+            else:
+                # No else: only pre-If names are certainly live.
+                self.live = _pre_live
             return
         if isinstance(st, ast.AugAssign):
             if not isinstance(st.target, ast.Name):
@@ -320,33 +522,9 @@ class Versioner:
     def __init__(self, tabs):
         self.tabs = tabs
         self.inf = Infer(tabs)
-        self.inf.set = self.tolerant_set
-        self.cur = {}  # name -> [tag, ver]
-        self.bumps = set()  # (id(node), name)
-
-    def tolerant_set(self, node, nm, tag, extra=None):
-        if nm in ("pay", "raw", "n"):
-            return
-        old = self.cur.get(nm)
-        if old is None:
-            self.cur[nm] = [tag, extra, 0]
-            self.inf.vt[nm] = (tag, extra)
-            return
-        if tag == "LD":
-            # every LD assign gets its own static arrays
-            self.bumps.add((id(node), nm))
-            self.cur[nm] = [tag, extra, old[2] + 1]
-            self.inf.vt[nm] = (tag, extra)
-            return
-        if old[0] == "N1" and tag == "L" or \
-                old[0] == "L" and tag == "N1":
-            self.cur[nm] = ["N1", None, old[2]]
-            self.inf.vt[nm] = ("N1", None)
-            return
-        if old[0:2] != [tag, extra]:
-            self.bumps.add((id(node), nm))
-            self.cur[nm] = [tag, extra, old[2] + 1]
-            self.inf.vt[nm] = (tag, extra)
+        self.bumps = set()  # (id(node), name), shared with inf
+        self.inf.tolerant = True
+        self.inf.bumps = self.bumps
 
     def scan(self, body):
         for st in body:
@@ -412,7 +590,6 @@ class Versioner:
             abort(st, "version stmt " + type(st).__name__)
 
         for st in body:
-            # init version map for prologue-skipped names
             do_stmt(st)
 
     def run(self, body):
@@ -442,7 +619,7 @@ class Emit:
         self.out = []
         self.tempn = 0
         self.loopn = 0
-        self.pending = []  # (indent, line) flushed before current stmt
+        self.pending = []  # plain lines flushed before current stmt
         self.need = set()  # helper usage flags
         self.tabN = set()  # tables needing _N const
         self.folded = set()  # generated _uK folded arrays
@@ -455,22 +632,24 @@ class Emit:
         self.mc_miss = 0
         self.mc_wmiss = 0
         self.prov = {}  # S var -> immutable hex descriptor or absent
+        self._top_seen = set()  # prologue markers already consumed
+        self._hxcache = {}  # bytes -> emitted static array name
+
+    @staticmethod
+    def _note(d, k, b):
+        # max-merge with None-poison: any unproven contribution
+        # makes the whole bound unproven.
+        if k in d:
+            old = d[k]
+            d[k] = None if (old is None or b is None) else max(old, b)
+        else:
+            d[k] = b
 
     def note_temp(self, buf, b):
-        if buf in self.temp_bound:
-            old = self.temp_bound[buf]
-            self.temp_bound[buf] = None if (old is None or b is None) \
-                else max(old, b)
-        else:
-            self.temp_bound[buf] = b
+        self._note(self.temp_bound, buf, b)
 
     def note_var(self, nm, b):
-        if nm in self.sbound:
-            old = self.sbound[nm]
-            self.sbound[nm] = None if (old is None or b is None) \
-                else max(old, b)
-        else:
-            self.sbound[nm] = b
+        self._note(self.sbound, nm, b)
 
     def expr_bound(self, e):
         """Proven max content length incl NUL for S-expr e, or None."""
@@ -536,7 +715,7 @@ class Emit:
         self.out.append("    " * ind + s)
 
     def flush(self, ind):
-        for _, ln in self.pending:
+        for ln in self.pending:
             self.w(ind, ln)
         self.pending = []
 
@@ -593,15 +772,23 @@ class Emit:
         if sl.step is not None:
             abort(node, "str slice step")
         v = e.value
-        if isinstance(v, ast.Subscript):
-            base = self.str_ptr(node, v)
-        elif isinstance(v, ast.Name):
+        if isinstance(v, (ast.Subscript, ast.Name)):
             base = self.str_ptr(node, v)
         else:
             abort(node, "slice base shape")
         lo = self.E(sl.lower) if sl.lower is not None else "0"
         if sl.upper is None:
             return ("((%s) + (%s))" % (base, lo), None)
+        # Const hi<lo would emit a negative length; dynamic bounds
+        # cannot be proven here (see M slice paths).
+        if isinstance(sl.lower, ast.Constant) and \
+                isinstance(sl.upper, ast.Constant) and \
+                isinstance(sl.lower.value, int) and \
+                not isinstance(sl.lower.value, bool) and \
+                isinstance(sl.upper.value, int) and \
+                not isinstance(sl.upper.value, bool) and \
+                sl.upper.value < sl.lower.value:
+            abort(node, "slice hi<lo")
         hi = self.E(sl.upper)
         return ("((%s) + (%s))" % (base, lo),
                 "((%s) - (%s))" % (hi, lo))
@@ -613,7 +800,7 @@ class Emit:
                 return "1" if e.value else "0"
             if isinstance(e.value, int):
                 return repr(e.value)
-            abort(e, "str constant in L-expr")
+            abort(e, "non-int constant in L-expr: %r" % (e.value,))
         if isinstance(e, ast.Name):
             if e.id in ("n", "paylen", "rawlen"):
                 return e.id
@@ -689,6 +876,10 @@ class Emit:
                 abort(e, "grp args")
             t = ag[1]
             if isinstance(t, ast.Tuple):
+                # grp_list shifts by j < k: k > 63 is UB in the
+                # emitted helper (dynamic widths cannot be proven).
+                if len(t.elts) > 63:
+                    abort(e, "grp_list width > 63")
                 self.need.add("grp_list")
                 es = ", ".join("(long)(%s)" % self.E(x) for x in t.elts)
                 return "grp_list(pay, paylen, (const long[]){%s}, %d)" % (
@@ -701,6 +892,10 @@ class Emit:
                     len(t.args[0].args) == 2:
                 self.need.add("grp_range")
                 a0, a1 = t.args[0].args
+                _r0, _r1 = _const_int(a0), _const_int(a1)
+                if _r0 is not None and _r1 is not None and \
+                        _r1 - _r0 > 63:
+                    abort(e, "grp_range width > 63")
                 return "grp_range(pay, paylen, %s, %s)" % (self.E(a0),
                                                            self.E(a1))
             abort(e, "grp index shape")
@@ -726,6 +921,8 @@ class Emit:
             a0 = ag[0]
             if isinstance(a0, ast.Subscript) and isinstance(
                     a0.value, ast.Call):
+                if a0.value.args or a0.value.keywords:
+                    abort(e, ".hex() args unsupported in int()")
                 t0 = self.newtemp()
                 hx = ast.Call(func=a0.value.func, args=[],
                               keywords=[])
@@ -758,14 +955,20 @@ class Emit:
 
     def sub(self, e):
         v = e.value
+        _ci = _const_int(e.slice)
         if isinstance(v, ast.Name) and v.id == "pay":
             if isinstance(e.slice, ast.Slice):
                 abort(e, "pay slice in L-expr")
+            if _ci is not None and _ci < 0:
+                abort(e, "pay negative const index")
             return "(pay[%s])" % self.E(e.slice)
         if isinstance(v, ast.Name) and v.id in self.tabs:
             t = self.tabs[v.id]
             if isinstance(e.slice, ast.Slice):
                 abort(e, "table slice in L-expr")
+            if t.kind == "INT" and _ci is not None and \
+                    not (0 <= _ci < len(t.val)):
+                abort(e, "INT table const index out of range")
             idx = self.E(e.slice)
             if t.kind == "INT":
                 return "(%s[%s])" % (t.name, idx)
@@ -788,23 +991,32 @@ class Emit:
                 self.vt[v.id][0] == "ROW":
             if isinstance(e.slice, ast.Slice):
                 abort(e, "row slice")
+            if _ci is not None and \
+                    not (0 <= _ci < self.vt[v.id][1]):
+                abort(e, "ROW const index out of range")
             return "(%s[%s])" % (v.id, self.E(e.slice))
         if isinstance(v, ast.Name) and v.id in self.vt and \
                 self.vt[v.id][0] == "B":
             if isinstance(e.slice, ast.Slice):
                 abort(e, "bytes-var slice")
+            if _ci is not None and _ci < 0:
+                abort(e, "bytes-var negative const index")
             off, _ = self.vt[v.id][1]
             return "(pay[%d + (%s)])" % (off, self.E(e.slice))
         if isinstance(v, ast.Name) and v.id in self.vt and \
                 self.vt[v.id][0] == "FH":
             if isinstance(e.slice, ast.Slice):
                 abort(e, "fromhex-var slice")
+            if _ci is not None and _ci < 0:
+                abort(e, "fromhex-var negative const index")
             self.need.add("hexval")
             return "(hexval((%s) + (2*(%s)), 2))" % (v.id,
                                                      self.E(e.slice))
         if isinstance(v, ast.Tuple):
             if isinstance(e.slice, ast.Slice):
                 abort(e, "tuple-literal slice")
+            if _ci is not None and not (0 <= _ci < len(v.elts)):
+                abort(e, "tuple-literal const index out of range")
             es = ", ".join("(long)(%s)" % self.E(x) for x in v.elts)
             return "((const long[]){%s}[%s])" % (es, self.E(e.slice))
         if isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) \
@@ -819,11 +1031,15 @@ class Emit:
             if len(hx) % 2:
                 abort(e, "fromhex odd length")
             bs = bytes.fromhex(hx)
+            if bs in self._hxcache:
+                return "(_%s[%s])" % (self._hxcache[bs][1:],
+                                       self.E(e.slice))
             self.loopn += 1
             k = self.loopn
+            self._hxcache[bs] = "_f%d" % k
             self.pending.append(
-                (0, "static const uint8_t _f%d[] = {%s};" % (
-                    k, ", ".join(repr(b) for b in bs))))
+                "static const uint8_t _f%d[] = {%s};" % (
+                    k, ", ".join(repr(b) for b in bs)))
             return "(_f%d[%s])" % (k, self.E(e.slice))
         abort(e, "subscript shape")
 
@@ -854,8 +1070,12 @@ class Emit:
                     return "S"
                 if tag == "B":
                     return "BYTES"
+                if tag == "FH":
+                    return "S"  # fromhex bytes held as hex string
                 if tag == "ROW":
                     return "TUP"
+                # P (pair-ptr) and LD (local dict) names have no
+                # scalar kind: fall through to the abort below.
             abort(e, "kind of name " + e.id)
         if isinstance(e, ast.Subscript):
             v = e.value
@@ -922,7 +1142,16 @@ class Emit:
             if kl == "L" and kr == "L":
                 return "L"
             abort(e, "mixed add kinds")
-        return "L"
+        if isinstance(e, ast.Constant):
+            if isinstance(e.value, str):
+                return "S"
+            if isinstance(e.value, (int, bool)) or e.value is None:
+                return "L"
+            abort(e, "kind of constant")
+        if isinstance(e, (ast.BinOp, ast.UnaryOp, ast.BoolOp,
+                          ast.Compare)):
+            return "L"
+        abort(e, "kind of expr " + type(e).__name__)
 
     @staticmethod
     def fold_tuple(node):
@@ -936,6 +1165,9 @@ class Emit:
                 fa = Emit.fold_tuple(a)
                 if fa is not None and isinstance(
                         b, ast.Constant) and isinstance(b.value, int):
+                    if isinstance(b.value, bool) or b.value < 0 or \
+                            len(fa) * b.value > 10000:
+                        abort(node, "tuple multiplier out of range")
                     return fa * b.value
             return None
         if isinstance(node, ast.BinOp) and isinstance(node.op,
@@ -950,6 +1182,8 @@ class Emit:
     def tup_elems(self, e):
         """Tuple-valued node -> list of L-expr AST nodes."""
         if isinstance(e, ast.Tuple):
+            if not e.elts:
+                abort(e, "empty tuple value")
             return list(e.elts)
         if isinstance(e, ast.Subscript) and isinstance(e.value,
                                                        ast.BinOp):
@@ -957,6 +1191,8 @@ class Emit:
             if rows is not None and rows and all(
                     isinstance(x, ast.Tuple) for x in rows):
                 w = len(rows[0].elts)
+                if w == 0:
+                    abort(e, "folded empty-width tuple")
                 if any(len(x.elts) != w for x in rows):
                     abort(e, "folded width")
                 for x in rows:
@@ -973,12 +1209,13 @@ class Emit:
                 _vals = [y.value for x in rows for y in x.elts]
                 _ut = fit_type(min(_vals), max(_vals))
                 self.pending.append(
-                    (0, "static const %s _u%d[][ %d ] = {%s};" % (
-                        _ut, k, w, txt)))
+                    "static const %s _u%d[][ %d ] = {%s};" % (
+                        _ut, k, w, txt))
                 out = []
                 for j in range(w):
                     nd = ast.parse("_u%d[0][%d]" % (k, j)).body[
                         0].value
+                    ast.copy_location(nd, e)
                     nd.value.slice = e.slice
                     out.append(nd)
                 return out
@@ -986,8 +1223,12 @@ class Emit:
         if isinstance(e, ast.Name) and e.id in self.vt and \
                 self.vt[e.id][0] == "ROW":
             w = self.vt[e.id][1]
-            return [ast.parse("%s[%d]" % (e.id, i)).body[0].value
-                    for i in range(w)]
+            _out = []
+            for i in range(w):
+                _nd = ast.parse("%s[%d]" % (e.id, i)).body[0].value
+                ast.copy_location(_nd, e)
+                _out.append(_nd)
+            return _out
         if isinstance(e, ast.Subscript):
             v = e.value
             if isinstance(v, ast.Name) and v.id in self.tabs and \
@@ -997,6 +1238,7 @@ class Emit:
                 for j in range(t.width):
                     nd = ast.parse("%s[0][%d]" % (
                         t.name, j)).body[0].value
+                    ast.copy_location(nd, e)
                     nd.value.slice = e.slice
                     out.append(nd)
                 return out
@@ -1021,6 +1263,8 @@ class Emit:
         l, r = e.left, e.comparators[0]
         if isinstance(op, (ast.In, ast.NotIn)):
             if isinstance(r, ast.Tuple):
+                if not r.elts:
+                    return "(0)" if isinstance(op, ast.In) else "(1)"
                 code = " || ".join("((%s) == (%s))" % (self.E(l),
                                                        self.E(x))
                                     for x in r.elts)
@@ -1083,11 +1327,11 @@ class Emit:
             if isinstance(l, ast.IfExp) and isinstance(r, ast.IfExp):
                 abort(node, "double-ifexp tuple cmp")
             if isinstance(l, ast.IfExp):
-                t, o = l.test, r
+                t = l.test
                 a = self.tup_cmp(node, l.body, r, True)
                 b = self.tup_cmp(node, l.orelse, r, True)
             else:
-                t, o = r.test, l
+                t = r.test
                 a = self.tup_cmp(node, l, r.body, True)
                 b = self.tup_cmp(node, l, r.orelse, True)
             code = "((%s) ? (%s) : (%s))" % (self.E(t), a, b)
@@ -1121,7 +1365,13 @@ class Emit:
             if not isinstance(a, ast.Tuple):
                 self.need.add("zero")
                 kc = self.E(a)
+                if isinstance(a, ast.Constant) and \
+                        isinstance(a.value, int) and \
+                        not isinstance(a.value, bool) and a.value > 76:
+                    abort(node, "bytes(k) past ZERO76")
                 if blen is not None:
+                    if blen > 76:
+                        abort(node, "bytes(k) past ZERO76")
                     if not (isinstance(a, ast.Constant) and
                             a.value == blen):
                         abort(node, "bytes(k) len mismatch")
@@ -1195,6 +1445,8 @@ class Emit:
         | None. Pure (no emit) except prov reads."""
         if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) \
                 and e.func.attr == "hex":
+            if e.args or e.keywords:
+                return None  # sep form: no pure classify (M aborts)
             po = self._hexcall_payoff(e)
             if po is not None:
                 return ("pay", po[0], po[1])
@@ -1212,6 +1464,8 @@ class Emit:
                 isinstance(e.value, ast.Call) and \
                 isinstance(e.value.func, ast.Attribute) and \
                 e.value.func.attr == "hex":
+            if e.value.args or e.value.keywords:
+                return None
             po = self._hexcall_payoff(e.value)
             if po is not None:
                 bnd = self._slice_bounds(e.slice, 2 * po[1])
@@ -1266,23 +1520,20 @@ class Emit:
         t = self.tabs[tab]
         w = None
         _hx = "0123456789abcdef"
-        try:
-            if t.kind == "STR":
-                if len(t.val) % 2 == 0 and \
-                        all(c in _hx for c in t.val):
-                    w = len(t.val) // 2 or None
-            elif t.kind == "STRS":
-                ws = set()
-                ok = True
-                for s in t.val:
-                    if len(s) % 2 or not all(c in _hx for c in s):
-                        ok = False
-                        break
-                    ws.add(len(s) // 2)
-                if ok and len(ws) == 1:
-                    w = ws.pop() or None
-        except ValueError:
-            w = None
+        if t.kind == "STR":
+            if len(t.val) % 2 == 0 and \
+                    all(c in _hx for c in t.val):
+                w = len(t.val) // 2 or None
+        elif t.kind == "STRS":
+            ws = set()
+            ok = True
+            for s in t.val:
+                if len(s) % 2 or not all(c in _hx for c in s):
+                    ok = False
+                    break
+                ws.add(len(s) // 2)
+            if ok and len(ws) == 1:
+                w = ws.pop() or None
         self.hexclass[tab] = w
         return w
 
@@ -1294,14 +1545,17 @@ class Emit:
             self.note_temp(t, d[2] + 1)
             for i, x in enumerate(d[1]):
                 self.pending.append(
-                    (0, "%s[%d] = (uint8_t)(%s);" % (t, i, self.E(x))))
+                    "%s[%d] = (uint8_t)(%s);" % (t, i, self.E(x)))
             return t
         if d[0] == "constbs":
+            if d[1] in self._hxcache:
+                return self._hxcache[d[1]]
             self.loopn += 1
             k = self.loopn
+            self._hxcache[d[1]] = "_h%d" % k
             self.pending.append(
-                (0, "static const uint8_t _h%d[] = {%s};" % (
-                    k, ", ".join(repr(b) for b in d[1]))))
+                "static const uint8_t _h%d[] = {%s};" % (
+                    k, ", ".join(repr(b) for b in d[1])))
             return "_h%d" % k
         tab, w, sl = d[1], d[2], d[3]
         if tab not in self.hexmod:
@@ -1338,11 +1592,23 @@ class Emit:
                 tst, A, B, X = l.test, l.body, l.orelse, r
             else:
                 tst, A, B, X = r.test, r.body, r.orelse, l
+            # Snapshot emitter state: a one-sided memcmp success
+            # commits pending temps/arrays that the materialize
+            # fallback below must not inherit as orphans.
+            _snap = (len(self.pending), self.loopn, self.tempn,
+                     self.mc_hits, self.mc_miss, self.mc_wmiss,
+                     dict(self.temp_bound), dict(self._hxcache))
             ca = self._memcmp_code(A, X, True)
             cb = self._memcmp_code(B, X, True)
             if ca is not None and cb is not None:
                 code = "((%s) ? (%s) : (%s))" % (self.E(tst), ca, cb)
                 return code if is_eq else "!(%s)" % code
+            del self.pending[_snap[0]:]
+            self.loopn, self.tempn = _snap[1], _snap[2]
+            self.mc_hits, self.mc_miss, self.mc_wmiss = \
+                _snap[3], _snap[4], _snap[5]
+            self.temp_bound = _snap[6]
+            self._hxcache = _snap[7]
             t1, t2, tx = self.newtemp(), self.newtemp(), self.newtemp()
             self.M(A, t1)
             self.M(B, t2)
@@ -1364,17 +1630,16 @@ class Emit:
     def M(self, e, buf):
         self.note_temp(buf, self.expr_bound(e))
         if isinstance(e, ast.Constant) and isinstance(e.value, str):
-            self.pending.append((0, 'strcpy(%s, "%s");' % (
-                buf, c_escape(e.value))))
+            self.pending.append('strcpy(%s, "%s");' % (
+                buf, c_escape(e.value)))
             return
         if isinstance(e, ast.IfExp):
             tst = self.E(e.test)
-            self.pending.append((0, "if (%s) {" % tst))
-            n0 = len(self.pending)
+            self.pending.append("if (%s) {" % tst)
             self.M(e.body, buf)
-            self.pending.append((0, "} else {"))
+            self.pending.append("} else {")
             self.M(e.orelse, buf)
-            self.pending.append((0, "}"))
+            self.pending.append("}")
             # mark block lines (indent handled at flush: keep flat, the
             # C is still valid; readability secondary for temps)
             return
@@ -1382,7 +1647,7 @@ class Emit:
             self.M(e.left, buf)
             t = self.newtemp()
             self.M(e.right, t)
-            self.pending.append((0, "strcat(%s, %s);" % (buf, t)))
+            self.pending.append("strcat(%s, %s);" % (buf, t))
             return
         if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Mod) and \
                 isinstance(e.left, ast.Constant) and \
@@ -1390,9 +1655,14 @@ class Emit:
             r = e.right
             args = r.elts if isinstance(r, ast.Tuple) else [r]
             cfmt, outs = self.fmt_args(e, e.left.value, args)
-            self.pending.append(
-                (0, "snprintf(%s, sizeof %s, \"%s\", %s);" % (
-                    buf, buf, c_escape(cfmt), ", ".join(outs))))
+            if outs:
+                self.pending.append(
+                    "snprintf(%s, sizeof %s, \"%s\", %s);" % (
+                        buf, buf, c_escape(cfmt), ", ".join(outs)))
+            else:
+                self.pending.append(
+                    "snprintf(%s, sizeof %s, \"%s\");" % (
+                        buf, buf, c_escape(cfmt)))
             return
         if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) \
                 and e.func.attr == "hex":
@@ -1403,6 +1673,8 @@ class Emit:
             if isinstance(e.slice, ast.Slice) and isinstance(
                     v, ast.Call):
                 # .hex()[a:b]: materialize then slice
+                if v.args or v.keywords:
+                    abort(e, ".hex() args unsupported in slice")
                 t0 = self.newtemp()
                 hx = ast.Call(func=v.func, args=[], keywords=[])
                 ast.copy_location(hx, v)
@@ -1410,51 +1682,57 @@ class Emit:
                 sl = e.slice
                 if sl.step is not None:
                     abort(e, "hex-slice step")
+                if _slice_const_bad(sl):
+                    abort(e, "hex-slice const bounds")
                 lo = self.E(sl.lower) if sl.lower is not None else "0"
                 if sl.upper is None:
-                    self.pending.append((0, "strcpy(%s, %s + (%s));" % (
-                        buf, t0, lo)))
+                    self.pending.append("strcpy(%s, %s + (%s));" % (
+                        buf, t0, lo))
                 else:
                     hi = self.E(sl.upper)
                     self.pending.append(
-                        (0, "{ long _n = (%s) - (%s); memcpy(%s, %s + "
+                        "{ long _n = (%s) - (%s); memcpy(%s, %s + "
                          "(%s), _n); %s[_n] = 0; }" % (hi, lo, buf,
-                                                       t0, lo, buf)))
+                                                       t0, lo, buf))
                 return
             if isinstance(e.slice, ast.Slice):
+                if _slice_const_bad(e.slice):
+                    abort(e, "str-slice const bounds")
                 p, n = self.slice_ptrlen(e, e)
                 if n is None:
-                    self.pending.append((0, "strcpy(%s, %s);" % (
-                        buf, p)))
+                    self.pending.append("strcpy(%s, %s);" % (
+                        buf, p))
                 else:
                     self.pending.append(
-                        (0, "{ long _n = %s; memcpy(%s, %s, _n); "
-                         "%s[_n] = 0; }" % (n, buf, p, buf)))
+                        "{ long _n = %s; memcpy(%s, %s, _n); "
+                         "%s[_n] = 0; }" % (n, buf, p, buf))
                 return
             # open index on STRS/DICT -> whole string
             p = self.str_ptr(e, e)
-            self.pending.append((0, "strcpy(%s, %s);" % (buf, p)))
+            self.pending.append("strcpy(%s, %s);" % (buf, p))
             return
         if isinstance(e, ast.Name):
             p = self.str_ptr(e, e)
-            self.pending.append((0, "strcpy(%s, %s);" % (buf, p)))
+            self.pending.append("strcpy(%s, %s);" % (buf, p))
             return
         abort(e, "materialize " + type(e).__name__)
 
     def M_hex(self, e, buf):
+        if e.args or e.keywords:
+            abort(e, ".hex() args unsupported")
         self.note_temp(buf, self.expr_bound(e))
         self.need.add("hex_of")
         b = e.func.value
         if isinstance(b, ast.Name) and b.id == "pay":
             self.pending.append(
-                (0, "hex_of(pay, paylen, %s);" % buf))
+                "hex_of(pay, paylen, %s);" % buf)
             return
         if isinstance(b, ast.Name) and b.id in self.vt and \
                 self.vt[b.id][0] == "B":
             off, ln = self.vt[b.id][1]
             self.pending.append(
-                (0, "hex_of(pay + %d, %d, %s);" % (off, ln - off,
-                                                   buf)))
+                "hex_of(pay + %d, %d, %s);" % (off, ln - off,
+                                                   buf))
             return
         if isinstance(b, ast.Subscript) and isinstance(b.value,
                                                       ast.Name) and \
@@ -1463,38 +1741,60 @@ class Emit:
             if sl.step is not None or sl.lower is None or \
                     sl.upper is None:
                 abort(e, "pay hex slice bounds")
+            if _slice_const_bad(sl):
+                abort(e, "pay hex slice const bounds")
             lo, hi = self.E(sl.lower), self.E(sl.upper)
             self.pending.append(
-                (0, "{ long _a = %s, _b = %s; "
-                 "hex_of(pay + _a, _b - _a, %s); }" % (lo, hi, buf)))
+                "{ long _a = %s, _b = %s; "
+                 "hex_of(pay + _a, _b - _a, %s); }" % (lo, hi, buf))
             return
         if isinstance(b, ast.Call) and isinstance(b.func, ast.Name) \
                 and b.func.id == "bytes" and len(b.args) == 1 and \
                 isinstance(b.args[0], (ast.Tuple, ast.List)):
+            if b.keywords:
+                abort(e, "bytes() keywords unsupported")
             es = b.args[0].elts
+            if not es:
+                abort(e, "bytes([]) empty")
             self.loopn += 1
             k = self.loopn
             self.pending.append(
-                (0, "{ uint8_t _b%d[%d];" % (k, len(es))))
+                "{ uint8_t _b%d[%d];" % (k, len(es)))
             for i, x in enumerate(es):
                 self.pending.append(
-                    (0, "_b%d[%d] = (uint8_t)(%s);" % (k, i,
-                                                      self.E(x))))
+                    "_b%d[%d] = (uint8_t)(%s);" % (k, i,
+                                                      self.E(x)))
             self.pending.append(
-                (0, "hex_of(_b%d, %d, %s); }" % (k, len(es), buf)))
+                "hex_of(_b%d, %d, %s); }" % (k, len(es), buf))
             return
         abort(e, "hex base shape")
 
     # ---- statements ----
     def is_argv_check(self, st):
+        """Exact prologue shape only: an argv-length compare
+        (len(sys.argv) ==/!= const, either side) whose body returns
+        a const int (usage exit). Any other sys.argv If is not the
+        prologue and aborts in stmt() instead of being dropped."""
         if not isinstance(st, ast.If):
             return False
-        for nd in ast.walk(st.test):
-            if isinstance(nd, ast.Attribute) and nd.attr == "argv" \
-                    and isinstance(nd.value, ast.Name) and \
-                    nd.value.id == "sys":
-                return True
-        return False
+        t = st.test
+        if not (isinstance(t, ast.Compare) and len(t.ops) == 1 and
+                isinstance(t.ops[0], (ast.NotEq, ast.Eq))):
+            return False
+
+        def _is_len_argv(e):
+            return isinstance(e, ast.Call) and \
+                isinstance(e.func, ast.Name) and e.func.id == "len" and \
+                len(e.args) == 1 and not e.keywords and \
+                _is_sys_argv(e.args[0])
+
+        l, r = t.left, t.comparators[0]
+        if not ((_is_len_argv(l) and _const_int(r) is not None) or
+                (_is_len_argv(r) and _const_int(l) is not None)):
+            return False
+        return any(isinstance(nd, ast.Return) and
+                   _const_int(nd.value) is not None
+                   for _s in st.body for nd in ast.walk(_s))
 
     def is_name_assign(self, st, nm):
         return isinstance(st, ast.Assign) and \
@@ -1514,19 +1814,32 @@ class Emit:
     def stmt(self, st, ind, top=False):
         if top and isinstance(st, ast.If) and \
                 not self.is_argv_check(st):
+            if _mentions_sys_argv(st.test):
+                abort(st, "sys.argv If is not the exact prologue shape")
             self.prov.clear()
         if top and self.is_argv_check(st):
+            if STMT_ARGV in self._top_seen:
+                abort(st, "duplicate argv prologue")
+            self._top_seen.add(STMT_ARGV)
             return STMT_ARGV
         if top and self.is_raw_assign(st):
+            if STMT_RAW in self._top_seen:
+                abort(st, "duplicate raw prologue")
+            self._top_seen.add(STMT_RAW)
+            validate_raw_rhs(st)
             return STMT_RAW
         if top and self.is_n_assign(st):
+            if STMT_NINIT in self._top_seen:
+                abort(st, "duplicate n prologue")
+            self._top_seen.add(STMT_NINIT)
+            validate_n_rhs(st)
             return STMT_NINIT
         if top and self.is_pay_assign(st):
+            if STMT_PAY in self._top_seen:
+                abort(st, "duplicate pay prologue")
+            self._top_seen.add(STMT_PAY)
             self.pay_assign(st, ind)
-            # None here = handled pay-assign segment (ordinary stmts
-            # also return None below; main tells them apart via
-            # is_pay_assign on the segment stmt).
-            return None
+            return STMT_PAY
         if isinstance(st, ast.Assign):
             self.do_assign(st, ind)
         elif isinstance(st, ast.AugAssign):
@@ -1553,9 +1866,10 @@ class Emit:
         return None
 
     def pay_assign(self, st, ind):
-        v = st.value
-        if not isinstance(v, ast.IfExp):
-            abort(st, "pay shape")
+        # Constants/condition extracted+asserted against the
+        # hardcoded emission below (12 / -4 / 16): any drift in the
+        # source pay logic aborts instead of silently diverging.
+        validate_pay_rhs(st)
         self.flush(ind)
         self.w(ind, "pay = raw + 12;")
         self.w(ind, "paylen = rawlen > 16 ? rawlen - 16 : rawlen - 12;")
@@ -1592,7 +1906,10 @@ class Emit:
             # fromhex bytes held as hex string; indexed via hexval
             if not (isinstance(v, ast.Call) and
                     isinstance(v.func, ast.Attribute) and
-                    v.func.attr == "fromhex"):
+                    v.func.attr == "fromhex" and
+                    isinstance(v.func.value, ast.Name) and
+                    v.func.value.id == "bytes" and
+                    len(v.args) == 1 and not v.keywords):
                 abort(st, "FH assign shape")
             t = self.newtemp()
             self.M(v.args[0], t)
@@ -1672,6 +1989,8 @@ class Emit:
                 self.flush(ind)
                 self.w(ind, "%s = (%s); %s_none = 0;" % (nm, code, nm))
             return
+        if tag != "L":
+            abort(st, "assign tag " + str(tag))
         code = self.E(v)
         self.flush(ind)
         self.w(ind, "%s = (%s);" % (nm, code))
@@ -1750,6 +2069,8 @@ class Emit:
         self.loopn += 1
         k = self.loopn
         if isinstance(tg, ast.Name) and isinstance(it, ast.Tuple):
+            if not it.elts:
+                abort(st, "for over empty tuple")
             es = ", ".join("(long)(%s)" % self.E(x)
                            for x in it.elts)
             self.flush(ind)
@@ -1766,6 +2087,8 @@ class Emit:
                 all(isinstance(x, ast.Name) for x in tg.elts):
             b, vv = tg.elts[0].id, tg.elts[1].id
             if isinstance(it, ast.Tuple):
+                if not it.elts:
+                    abort(st, "for over empty tuple")
                 if not all(isinstance(x, ast.Tuple) and
                            len(x.elts) == 2 for x in it.elts):
                     abort(st, "for pair-literal shape")
@@ -1807,40 +2130,49 @@ class Emit:
 
     def fmt_args(self, st, fmt, args):
         """Map python % fmt to C printf fmt + arg exprs."""
-        specs = re.findall(r"%[#0\- +]*(?:\d+)?[diuxXoscp]", fmt)
+        # %% is a literal percent: hide it while counting specs.
+        _HOLD = "\x00PERCENT\x00"
+        _masked = fmt.replace("%%", _HOLD)
+        specs = re.findall(r"%[#0\- +]*(?:\d+)?[diuxXoscp]", _masked)
         if len(specs) != len(args):
             abort(st, "fmt/args count")
         out = []
         for sp, a in zip(specs, args):
-            if sp.endswith("s"):
+            conv = sp[-1]
+            if conv == "s":
                 out.append(self.str_ptr(st, a))
-            elif sp[-1] in "diuxX":
+            elif conv in "diuxX":
                 if self.kind(a) != "L":
                     abort(st, "numeric fmt of non-L")
                 out.append("(long)(%s)" % self.E(a))
             else:
                 abort(st, "fmt spec " + sp)
-        cfmt = fmt
+        cfmt = _masked
         cfmt = re.sub(r"%([#0\- +]*\d*)x", r"%\1lx", cfmt)
+        cfmt = re.sub(r"%([#0\- +]*\d*)X", r"%\1lX", cfmt)
         cfmt = re.sub(r"%([#0\- +]*\d*)d", r"%\1ld", cfmt)
         cfmt = re.sub(r"%([#0\- +]*\d*)i", r"%\1li", cfmt)
         cfmt = re.sub(r"%([#0\- +]*\d*)u", r"%\1lu", cfmt)
-        if re.search(r"%(?![#0\- +]*\d*l[diux]|s)", cfmt):
+        if re.search(r"%(?![#0\- +]*\d*l[diuxX]|s)", cfmt):
             abort(st, "unmapped fmt left: " + cfmt)
-        return cfmt, out
+        return cfmt.replace(_HOLD, "%%"), out
 
     def fail_call(self, st, e):
         if len(e.args) != 1 or e.keywords:
             abort(st, "fail arity")
         a = e.args[0]
         if isinstance(a, ast.Constant) and isinstance(a.value, str):
-            return 'failf("%s")' % c_escape(a.value)
+            # Escape literal % as %% so it cannot become a dangling
+            # conversion in the failf format string.
+            return 'failf("%s")' % c_escape(a.value).replace("%", "%%")
         if isinstance(a, ast.BinOp) and isinstance(a.op, ast.Mod) and \
                 isinstance(a.left, ast.Constant) and \
                 isinstance(a.left.value, str):
             r = a.right
             args = r.elts if isinstance(r, ast.Tuple) else [r]
             cfmt, outs = self.fmt_args(st, a.left.value, args)
+            if not outs:
+                return 'failf("%s")' % c_escape(cfmt)
             return 'failf("%s", %s)' % (c_escape(cfmt),
                                         ", ".join(outs))
         abort(st, "fail arg shape")
@@ -1868,7 +2200,9 @@ class Emit:
         err = False
         for kw in e.keywords:
             if kw.arg == "file" and isinstance(kw.value, ast.Attribute) \
-                    and kw.value.attr == "stderr":
+                    and kw.value.attr == "stderr" \
+                    and isinstance(kw.value.value, ast.Name) \
+                    and kw.value.value.id == "sys":
                 err = True
             else:
                 abort(st, "print kw")
@@ -1876,12 +2210,13 @@ class Emit:
             abort(st, "print arity")
         a = e.args[0]
         if isinstance(a, ast.Constant) and isinstance(a.value, str):
+            # Literal % must not become a printf conversion.
+            _lit = c_escape(a.value).replace("%", "%%")
             self.flush(ind)
             if err:
-                self.w(ind, 'fprintf(stderr, "%s\\n");' %
-                       c_escape(a.value))
+                self.w(ind, 'fprintf(stderr, "%s\\n");' % _lit)
             else:
-                self.w(ind, 'printf("%s\\n");' % c_escape(a.value))
+                self.w(ind, 'printf("%s\\n");' % _lit)
             return
         if isinstance(a, ast.BinOp) and isinstance(a.op, ast.Mod) and \
                 isinstance(a.left, ast.Constant) and \
@@ -1890,12 +2225,13 @@ class Emit:
             args = r.elts if isinstance(r, ast.Tuple) else [r]
             cfmt, outs = self.fmt_args(st, a.left.value, args)
             self.flush(ind)
+            _tail = (", " + ", ".join(outs)) if outs else ""
             if err:
-                self.w(ind, 'fprintf(stderr, "%s\\n", %s);' % (
-                    c_escape(cfmt), ", ".join(outs)))
+                self.w(ind, 'fprintf(stderr, "%s\\n"%s);' % (
+                    c_escape(cfmt), _tail))
             else:
-                self.w(ind, 'printf("%s\\n", %s);' % (
-                    c_escape(cfmt), ", ".join(outs)))
+                self.w(ind, 'printf("%s\\n"%s);' % (
+                    c_escape(cfmt), _tail))
             return
         abort(st, "print arg shape")
 
@@ -1913,14 +2249,20 @@ def fit_type(lo, hi):
         return "int16_t"
     if -2147483648 <= lo and hi <= 2147483647:
         return "int32_t"
+    if 0 <= lo and hi <= 4294967295:
+        return "uint32_t"
     return "long"
 
 
 def _type_fits(typ, lo, hi):
-    rng = {"uint8_t": (0, 255), "int8_t": (-128, 127),
-           "uint16_t": (0, 65535), "int16_t": (-32768, 32767),
-           "int32_t": (-2147483648, 2147483647),
-           "long": (-(1 << 62), 1 << 62)}[typ]
+    _rng = {"uint8_t": (0, 255), "int8_t": (-128, 127),
+            "uint16_t": (0, 65535), "int16_t": (-32768, 32767),
+            "int32_t": (-2147483648, 2147483647),
+            "uint32_t": (0, 4294967295),
+            "long": (-(1 << 63), (1 << 63) - 1)}
+    if typ not in _rng:
+        raise SystemExit("unknown C integer type %r" % (typ,))
+    rng = _rng[typ]
     return rng[0] <= lo and hi <= rng[1]
 
 
@@ -1936,6 +2278,7 @@ def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
     strtables = 0
     strblob = 0
     stru32 = 0
+    _intlo = _inthi = _prlo = _prhi = None
 
     def note(kind, typ):
         stats[kind][typ] = stats[kind].get(typ, 0) + 1
@@ -1946,6 +2289,8 @@ def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
         t = tabs[nm]
         if t.kind == "INT":
             lo, hi = min(t.val), max(t.val)
+            _intlo = lo if _intlo is None else min(_intlo, lo)
+            _inthi = hi if _inthi is None else max(_inthi, hi)
             typ = fit_type(lo, hi)
             if not _type_fits(typ, lo, hi):
                 raise SystemExit("INT fit fail %s [%d,%d] %s"
@@ -1966,9 +2311,7 @@ def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
             for s in t.val:
                 offs.append(_acc)
                 _acc += len(s) + 1
-            if _acc != len(blob) or "".join(
-                    blob[o:o + len(s)] for o, s in zip(offs, t.val)) != \
-                    "".join(t.val):
+            if _acc != len(blob):
                 raise SystemExit("STRS blob assert fail " + nm)
             offt = "uint32_t" if len(blob) > 65535 else "uint16_t"
             if not _type_fits(offt, 0, max(offs) if offs else 0):
@@ -1980,11 +2323,47 @@ def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
             decls.append("extern const char %s_blob[];" % nm)
             decls.append("extern const %s %s_off[];" % (offt, nm))
             defs.append("const char %s_blob[] =" % nm)
+            _blob_start = len(defs)
             chunks = [t.val[i:i + 8] for i in range(0, len(t.val), 8)]
             for ci, ch in enumerate(chunks):
                 tail = ";" if ci == len(chunks) - 1 else ""
                 defs.append("    %s%s" % (
                     " ".join('"%s" "\\0"' % c_escape(s) for s in ch), tail))
+            # Verify the EMITTED literals decode back to the blob
+            # (the old check reconstructed from the same offs/blob
+            # it was checking and could pass by construction).
+            _emit = "".join(defs[_blob_start:])
+            _dec = bytearray()
+            for _m in re.finditer(r'"((?:\\.|[^"\\])*)"', _emit):
+                _body = _m.group(1)
+                _i = 0
+                while _i < len(_body):
+                    if _body[_i] == "\\" and _i + 1 < len(_body):
+                        _n = _body[_i + 1]
+                        if _n.isdigit():
+                            _j = _i + 1
+                            _oct = ""
+                            while _j < len(_body) and \
+                                    len(_oct) < 3 and \
+                                    _body[_j] in "01234567":
+                                _oct += _body[_j]
+                                _j += 1
+                            _dec.append(int(_oct, 8) & 0xFF)
+                            _i = _j
+                        elif _n == "n":
+                            _dec.append(10)
+                            _i += 2
+                        elif _n == "t":
+                            _dec.append(9)
+                            _i += 2
+                        else:
+                            _dec.extend(_n.encode("utf-8"))
+                            _i += 2
+                    else:
+                        _dec.extend(_body[_i].encode("utf-8"))
+                        _i += 1
+            if bytes(_dec) != blob.encode("utf-8"):
+                raise SystemExit("STRS emitted-literal decode fail " + nm)
             defs.append("const %s %s_off[] = {" % (offt, nm))
             och = [offs[i:i + 16] for i in range(0, len(offs), 16)]
             for ci, ch in enumerate(och):
@@ -1995,6 +2374,8 @@ def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
             w = t.width
             _vs = [v for row in t.val for v in row]
             lo, hi = min(_vs), max(_vs)
+            _prlo = lo if _prlo is None else min(_prlo, lo)
+            _prhi = hi if _prhi is None else max(_prhi, hi)
             typ = p2type if w == 2 else fit_type(lo, hi)
             if not _type_fits(typ, lo, hi):
                 raise SystemExit("PAIRS fit fail %s [%d,%d] %s"
@@ -2013,6 +2394,8 @@ def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
                 defs.append("const long %s_N = %d;" % (
                     nm, len(t.val)))
         elif t.kind == "DICT":
+            if not t.val:
+                raise SystemExit("empty DICT table " + nm)
             decls.append("extern const long %s_KEYS[];" % nm)
             decls.append("extern const char *%s_VALS[];" % nm)
             decls.append("extern const long %s_N;" % nm)
@@ -2026,6 +2409,8 @@ def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
                 nm, len(t.val)))
     if hexmod:
         for tab, (_kind, bs) in hexmod.items():
+            if not bs:
+                raise SystemExit("empty hexmod table " + tab)
             decls.append("extern const uint8_t _hg_%s[];" % tab)
             defs.append("const uint8_t _hg_%s[] = {" % tab)
             bch = [bs[i:i + 32] for i in range(0, len(bs), 32)]
@@ -2035,15 +2420,10 @@ def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
                     ", ".join(repr(b) for b in ch), tail))
             if not bch:
                 defs.append("};")
-    _intvals = [v for t in tabs.values() if t.kind == "INT" and t.name in used
-                for v in t.val]
-    _prvals = [v for t in tabs.values()
-               if t.kind == "PAIRS" and t.name in used
-               for row in t.val for v in row]
-    _intrg = ("[%d,%d]" % (min(_intvals), max(_intvals))
-              if _intvals else "[-]")
-    _prrg = ("[%d,%d]" % (min(_prvals), max(_prvals))
-             if _prvals else "[-]")
+    _intrg = ("[%d,%d]" % (_intlo, _inthi)
+              if _intlo is not None else "[-]")
+    _prrg = ("[%d,%d]" % (_prlo, _prhi)
+             if _prlo is not None else "[-]")
     stat = ("narrow INT=%s range=%s PAIRS=%s range=%s "
             "p2type=%s STRS tables=%d blob=%dB u32=%d hexmod=%d"
             % (stats["INT"], _intrg,
@@ -2053,8 +2433,6 @@ def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
     return decls, defs, stat
 
 
-HELPER_ORDER = ("failf", "bit", "grp_list", "grp_range", "hex_of",
-                "hexval", "lmin", "dictstr", "dict_has")
 HELPER_PROTO = {
     "failf": "int failf(const char *fmt, ...);",
     "bit": "long bit_at(const uint8_t *pay, long paylen, long i);",
@@ -2071,6 +2449,13 @@ HELPER_PROTO = {
     "dict_has": "long dict_has(const long *keys, long n, long key);",
 }
 
+# Single source for helper enumeration: order comes from
+# HELPER_PROTO; HELPERS (below) is cross-checked against it after
+# its definition, and the dispatch loop iterates HELPER_DISPATCH.
+HELPER_ORDER = tuple(HELPER_PROTO.keys())
+HELPER_DISPATCH = ("zero",) + tuple(
+    k for k in HELPER_ORDER if k != "failf")
+
 
 def helper_def(key):
     txt = HELPERS[key]
@@ -2081,32 +2466,45 @@ def helper_def(key):
 
 # ---------------- tier intervals / dispatch ----------------
 def tier_interval(test):
-    """Top-level n-test -> (lo, hi) inclusive over n>=0, or None (guard)."""
+    """Top-level n-test -> (lo, hi) inclusive over n>=0, or None (guard).
+
+    Bounds must be non-bool const ints with 0 <= lo <= hi. A Compare
+    mentioning n in an unhandled shape raises (None is only for
+    non-n guard tests), so a malformed tier cannot silently become
+    an unwrapped guard."""
+    def _iv(lo, hi):
+        if lo is None or hi is None or lo < 0 or hi < lo:
+            raise SystemExit("tier interval shape: %r" %
+                             (ast.dump(test)[:200],))
+        return (lo, hi)
+
     if isinstance(test, ast.Compare) and len(test.ops) == 2 and \
             all(isinstance(o, ast.LtE) for o in test.ops):
         l, m, r = test.left, test.comparators[0], test.comparators[1]
-        if isinstance(l, ast.Constant) and isinstance(l.value, int) and \
-                isinstance(m, ast.Name) and m.id == "n" and \
-                isinstance(r, ast.Constant) and isinstance(r.value, int):
-            return (l.value, r.value)
+        if isinstance(m, ast.Name) and m.id == "n":
+            return _iv(_const_int(l), _const_int(r))
         raise SystemExit("tier chain shape: " + ast.dump(test)[:200])
     if isinstance(test, ast.Compare) and len(test.ops) == 1 and \
             isinstance(test.ops[0], ast.Eq):
         l, r = test.left, test.comparators[0]
-        if isinstance(l, ast.Name) and l.id == "n" and \
-                isinstance(r, ast.Constant) and isinstance(r.value, int):
-            return (r.value, r.value)
-        if isinstance(l, ast.Constant) and isinstance(l.value, int) and \
-                isinstance(r, ast.Name) and r.id == "n":
-            return (l.value, l.value)
+        if isinstance(l, ast.Name) and l.id == "n":
+            v = _const_int(r)
+            return _iv(v, v)
+        if isinstance(r, ast.Name) and r.id == "n":
+            v = _const_int(l)
+            return _iv(v, v)
         raise SystemExit("tier eq shape: " + ast.dump(test)[:200])
     if isinstance(test, ast.Compare) and len(test.ops) == 1 and \
             isinstance(test.ops[0], ast.LtE):
         l, r = test.left, test.comparators[0]
-        if isinstance(l, ast.Name) and l.id == "n" and \
-                isinstance(r, ast.Constant) and isinstance(r.value, int):
-            return (0, r.value)
+        if isinstance(l, ast.Name) and l.id == "n":
+            return _iv(0, _const_int(r))
         raise SystemExit("tier upper shape: " + ast.dump(test)[:200])
+    if isinstance(test, ast.Compare) and \
+            any(isinstance(nd, ast.Name) and nd.id == "n"
+                for nd in ast.walk(test)):
+        raise SystemExit("tier-shaped n test unhandled: " +
+                         ast.dump(test)[:200])
     return None
 
 
@@ -2156,21 +2554,18 @@ def stmt_list_always_returns(stmts):
     return any(stmt_always_returns(s) for s in stmts)
 
 
-def var_decl_lines(vt, names, temps, sbound=None, p2type="long"):
-    """Prologue decl lines (indent-1) for vt vars in names + temp ids."""
+def var_decl_lines(vt, names, sbound=None, p2type="long"):
+    """Prologue decl lines (indent-1) for vt vars in names."""
     out = []
     names = set(names)
-    if any(vt[nm][0] == "P" for nm in names):
-        out.append("    enum { PAIRW_P2 = 2 };")
+    for _w in sorted({vt[nm][1] for nm in names if vt[nm][0] == "P"}):
+        out.append("    enum { PAIRW_P%d = %d };" % (_w, _w))
     for nm, (tag, ex) in vt.items():
         if nm not in names:
             continue
         if tag == "L":
             out.append("    long %s = 0;" % nm)
-        elif tag == "S":
-            sz = sbound.get(nm) if sbound else None
-            out.append("    char %s[%d] = {0};" % (nm, sz if sz else TEMP_FALLBACK))
-        elif tag == "FH":
+        elif tag in ("S", "FH"):
             sz = sbound.get(nm) if sbound else None
             out.append("    char %s[%d] = {0};" % (nm, sz if sz else TEMP_FALLBACK))
         elif tag == "B":
@@ -2186,8 +2581,9 @@ def var_decl_lines(vt, names, temps, sbound=None, p2type="long"):
             out.append("    long %s = 0; int %s_none = 1;" % (nm, nm))
         elif tag == "LD":
             out.append("    /* local dict %s (statics at site) */" % nm)
-    for k in temps:
-        out.append("    char _t%d[%d];" % (k, TEMP_FALLBACK))
+        else:
+            raise SystemExit("var_decl_lines: unknown tag %r for %s"
+                             % (tag, nm))
     return out
 
 
@@ -2267,6 +2663,10 @@ HELPERS = {
         "    return 0;\n"
         "}\n"),
 }
+
+if set(HELPERS) != set(HELPER_PROTO) | {"zero"}:
+    raise SystemExit("helper drift: HELPERS=%s PROTO=%s" %
+                     (sorted(HELPERS), sorted(HELPER_PROTO)))
 
 CHEAD = """/* rgramc -- lzraven zeros-N payload grammar verifier.
  * C port of ../rgram.py (own-code port; generated by NVME scratch
@@ -2451,24 +2851,45 @@ def collect_used(body, tabs):
 
 
 def tier_comment(srclines, st):
+    """Real COMMENT token on the stmt's source line (a # inside a
+    string literal on the line is not a comment)."""
     ln = getattr(st, "lineno", 0)
-    if 1 <= ln <= len(srclines) and "#" in srclines[ln - 1]:
-        c = srclines[ln - 1].split("#", 1)[1].strip()
-        return "/* T%d: %s */" % (ln, c.replace("*/", "* /"))
+    if not (1 <= ln <= len(srclines)):
+        return None
+    src = srclines[ln - 1].strip()
+    try:
+        toks = tokenize.generate_tokens(io.StringIO(src + "\n").readline)
+        for tok in toks:
+            if tok.type == tokenize.COMMENT:
+                c = tok.string[1:].strip() if tok.string.startswith("#") \
+                    else tok.string.strip()
+                return "/* T%d: %s */" % (ln, c.replace("*/", "* /"))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return None
     return None
 
 
 def main(argv):
+    _USAGE = ("usage: rgram_gen.py RGRAM.PY OUT.C "
+              "[--shard-lines N]")
     src = outc = None
     shard_lines = SHARD_LINES
+    _seen_shard = False
     i = 0
     while i < len(argv):
         if argv[i] == "--shard-lines":
-            if i + 1 >= len(argv):
-                raise SystemExit("usage: rgram_gen.py RGRAM.PY OUT.C "
-                                 "[--shard-lines N]")
-            shard_lines = int(argv[i + 1])
+            if i + 1 >= len(argv) or _seen_shard:
+                raise SystemExit(_USAGE)
+            _seen_shard = True
+            try:
+                shard_lines = int(argv[i + 1])
+            except ValueError:
+                raise SystemExit(_USAGE)
+            if shard_lines <= 0:
+                raise SystemExit(_USAGE)
             i += 2
+        elif argv[i].startswith("-") and argv[i] != "-":
+            raise SystemExit(_USAGE)
         elif src is None:
             src = argv[i]
             i += 1
@@ -2476,11 +2897,9 @@ def main(argv):
             outc = argv[i]
             i += 1
         else:
-            raise SystemExit("usage: rgram_gen.py RGRAM.PY OUT.C "
-                             "[--shard-lines N]")
+            raise SystemExit(_USAGE)
     if src is None or outc is None:
-        raise SystemExit("usage: rgram_gen.py RGRAM.PY OUT.C "
-                         "[--shard-lines N]")
+        raise SystemExit(_USAGE)
     text = open(src).read()
     srclines = text.splitlines()
     mod = ast.parse(text)
@@ -2502,10 +2921,13 @@ def main(argv):
     for st in body:
         start = len(em.out)
         c = tier_comment(srclines, st)
-        if c is not None and isinstance(st, ast.If):
+        # Never attach a tier comment to the argv prologue If: its
+        # segment must stay empty (checked below).
+        if c is not None and isinstance(st, ast.If) and \
+                not em.is_argv_check(st):
             em.out.append("    " + c)
         r = em.stmt(st, 1, top=True)
-        if r is not None:
+        if r is not None and r != STMT_PAY:
             prologue.add(r)
         if isinstance(st, ast.If):
             em.out.append("")
@@ -2514,13 +2936,6 @@ def main(argv):
         raise SystemExit("prologue incomplete: %s" % prologue)
     if em.pending:
         raise SystemExit("pending lines left over")
-    pos = 0
-    for _st, s0, s1, _r in segs:
-        if s0 != pos:
-            raise SystemExit("segment tile gap at %d != %d" % (s0, pos))
-        pos = s1
-    if pos != len(em.out):
-        raise SystemExit("segment tile tail mismatch")
     need = set(em.need)
     if "grp_list" in need or "grp_range" in need:
         need.add("bit")
@@ -2528,10 +2943,10 @@ def main(argv):
         if tag == "P" and ex != 2:
             raise SystemExit("P var width != 2: %s" % nm)
     _w2vals = [v for t in tabs.values()
-               if t.kind == "PAIRS" and t.width == 2
+               if t.kind == "PAIRS" and t.width == 2 and t.name in used
                for row in t.val for v in row] + em.pcvals
     p2type = fit_type(min(_w2vals), max(_w2vals)) if _w2vals else "long"
-    if not _type_fits(p2type, min(_w2vals), max(_w2vals)):
+    if _w2vals and not _type_fits(p2type, min(_w2vals), max(_w2vals)):
         raise SystemExit("p2type fit fail %s" % p2type)
     for _i, _ln in enumerate(em.out):
         _m = re.search(r"static const long (_c\d+)\[\]\[2\]", _ln)
@@ -2552,7 +2967,9 @@ def main(argv):
             if [ln for ln in lines if ln.strip()]:
                 raise SystemExit("prologue segment nonempty: %r" % (lines,))
             continue
-        if em.is_pay_assign(st):
+        if r == STMT_PAY:
+            if pay_lines is not None:
+                raise SystemExit("duplicate pay_assign segment")
             pay_lines = list(lines)
             pay_seg_idx = si
             continue
@@ -2609,14 +3026,68 @@ def main(argv):
         slot size is the max proven bound of its temps (512 if any
         temp unproven)."""
         flat = [ln for seg in seg_list for ln in seg]
+
+        def _code_spans(lines):
+            # [(start, end)] code-only spans per line: string/char
+            # literals and // /* */ comments are skipped, so a _tK
+            # mentioned inside a literal or comment is neither
+            # counted for liveness nor renamed in the output.
+            out = []
+            state = "code"
+            for ln in lines:
+                spans = []
+                start = i = 0
+                while i < len(ln):
+                    if state == "code":
+                        if ln.startswith("//", i):
+                            spans.append((start, i))
+                            start = i = len(ln)
+                            break
+                        if ln.startswith("/*", i):
+                            spans.append((start, i))
+                            state = "block"
+                            i += 2
+                            start = i
+                            continue
+                        if ln[i] in "\"'":
+                            spans.append((start, i))
+                            state = "str" if ln[i] == '"' else "chr"
+                            i += 1
+                            start = i
+                            continue
+                        i += 1
+                    elif state == "block":
+                        if ln.startswith("*/", i):
+                            state = "code"
+                            i += 2
+                            start = i
+                            continue
+                        i += 1
+                    else:  # str / chr literal
+                        if ln[i] == "\\":
+                            i += 2
+                            continue
+                        if ln[i] == ('"' if state == "str" else "'"):
+                            state = "code"
+                            i += 1
+                            start = i
+                            continue
+                        i += 1
+                if state == "code" and start < len(ln):
+                    spans.append((start, len(ln)))
+                out.append(spans)
+            return out
+
+        _spans = _code_spans(flat)
         first = {}
         last = {}
         for i, ln in enumerate(flat):
-            for m in re.finditer(r"\b_t(\d+)\b", ln):
-                k = int(m.group(1))
-                if k not in first:
-                    first[k] = i
-                last[k] = i
+            for a, b in _spans[i]:
+                for m in re.finditer(r"\b_t(\d+)\b", ln[a:b]):
+                    k = int(m.group(1))
+                    if k not in first:
+                        first[k] = i
+                    last[k] = i
         slot_end = []
         slot_size = []
         assign = {}
@@ -2639,8 +3110,21 @@ def main(argv):
         def repl(m):
             return "_s%d" % assign[int(m.group(1))]
 
-        packed = [[re.sub(r"\b_t(\d+)\b", repl, ln) for ln in seg]
-                  for seg in seg_list]
+        packed = []
+        _fi = 0
+        for seg in seg_list:
+            _pseg = []
+            for ln in seg:
+                _parts = []
+                _cur = 0
+                for a, b in _spans[_fi]:
+                    _parts.append(ln[_cur:a])
+                    _parts.append(re.sub(r"\b_t(\d+)\b", repl, ln[a:b]))
+                    _cur = b
+                _parts.append(ln[_cur:])
+                _pseg.append("".join(_parts))
+                _fi += 1
+            packed.append(_pseg)
         decls = ["    char _s%d[%d];" % (s, slot_size[s])
                  for s in range(len(slot_size))]
         pack_stats.append((len(first), len(slot_size), list(slot_size)))
@@ -2659,14 +3143,13 @@ def main(argv):
                     re.search(r"\b%s_n\b" % e, txt):
                 names.append(nm)
         packed, slot_decls = pack_temps(seg_list)
-        return var_decl_lines(inf.vt, names, [], em.sbound, p2type) \
+        return var_decl_lines(inf.vt, names, em.sbound, p2type) \
             + slot_decls, packed
 
     # shard banding: tiers sorted by effective lo, balanced by seg lines
     order = sorted(range(len(tiers)), key=lambda i: (
         tiers[i]["pieces"][0][0] if tiers[i]["pieces"]
         else tiers[i]["raw"][0], tiers[i]["raw"][0], i))
-    shard_of = [0] * len(tiers)
     shard_tiers = []
     cur = []
     cur_lines = 0
@@ -2740,19 +3223,22 @@ def main(argv):
         nm = "rgramc_shard%02d.c" % j
         shard_names.append(nm)
         shard_texts[nm] = "\n".join(sl) + "\n"
-    for f in os.listdir(outdir):
-        if re.fullmatch(r"rgramc_shard\d+\.c", f) and f not in shard_names:
-            os.remove(os.path.join(outdir, f))
-    for nm, txt in shard_texts.items():
-        open(os.path.join(outdir, nm), "w").write(txt)
-    open(os.path.join(outdir, "rgramc_tab.h"), "w").write("\n".join(th) + "\n")
-    open(os.path.join(outdir, "rgramc_tab.c"), "w").write("\n".join(tc) + "\n")
+    # All outputs are collected first, then written via temp+rename
+    # per file (stale shards removed only after every replace), so a
+    # crash mid-emit cannot leave a mixed old/new file set. The
+    # dispatch output name must not collide with a generated table/
+    # shard name or with the source input.
+    _gen_texts = dict(shard_texts)
+    _gen_texts["rgramc_tab.h"] = "\n".join(th) + "\n"
+    _gen_texts["rgramc_tab.c"] = "\n".join(tc) + "\n"
+    if os.path.abspath(outc) == os.path.abspath(src):
+        raise SystemExit("rgram_gen: OUT.C must differ from input")
+    if os.path.basename(outc) in _gen_texts:
+        raise SystemExit("rgram_gen: OUT.C name clobbers generated file")
     # dispatch TU (outc): helpers + RTAB binary search + guards + fallthrough
     chunks = [CHEAD]
-    chunks.append(HELPERS["failf"].replace("static int failf",
-                                           "int failf", 1))
-    for k in ("zero", "bit", "grp_list", "grp_range", "hex_of",
-              "hexval", "lmin", "dictstr", "dict_has"):
+    chunks.append(helper_def("failf"))
+    for k in HELPER_DISPATCH:
         if k in need:
             chunks.append(helper_def(k))
     chunks.append("static const struct rtab_ent { long lo; long hi; "
@@ -2810,7 +3296,30 @@ def main(argv):
     chunks += fall_lines
     chunks.append("}")
     chunks.append(CMAIN)
-    open(outc, "w").write("\n".join(chunks) + "\n")
+    _gen_texts[os.path.basename(outc)] = "\n".join(chunks) + "\n"
+    _tmps = []
+    try:
+        for _nm, _txt in _gen_texts.items():
+            _fd, _tmp = tempfile.mkstemp(dir=outdir,
+                                         prefix=".rgram_gen-",
+                                         suffix=".tmp")
+            _tmps.append((_tmp, os.path.join(outdir, _nm)))
+            with os.fdopen(_fd, "w") as _fh:
+                _fh.write(_txt)
+                _fh.flush()
+                os.fsync(_fh.fileno())
+        for _tmp, _dst in _tmps:
+            os.replace(_tmp, _dst)
+        _tmps = []
+    finally:
+        for _tmp, _dst in _tmps:
+            try:
+                os.remove(_tmp)
+            except OSError:
+                pass
+    for f in os.listdir(outdir):
+        if re.fullmatch(r"rgramc_shard\d+\.c", f) and f not in shard_names:
+            os.remove(os.path.join(outdir, f))
     print("rgram_gen: tables=%d/%d temps=%d loops=%d bumps=%d "
           "shards=%d pieces=%d -> %s" % (
               len(used), len(tabs), em.tempn, em.loopn,

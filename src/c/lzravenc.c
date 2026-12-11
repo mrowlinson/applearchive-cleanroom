@@ -229,8 +229,8 @@ static void t3_into(uint8_t *p, long off) {
     if (off <= 216) {
         long c = off + 7;
         dup44_into(p, T3a);
-        p[0] = (uint8_t)((((c & 7) << 5) | 0x00) & 0xFF);
-        p[1] = (uint8_t)((((c >> 3) & 1) | ((c == 224 ? 1 : 0) << 7)) & 0xFF);
+        p[0] = (uint8_t)((c & 7) << 5);
+        p[1] = (uint8_t)((c >> 3) & 1);
         set_p4(p, off);
         p[5] = (uint8_t)((off >> 7) & 0xFF);
         p[6] = (uint8_t)(((((c >> 4) + 2) & 15) << 4) & 0xFF);
@@ -321,6 +321,14 @@ static int slice_disposition(const uint8_t *d, size_t n, size_t *payn,
         *payn = n;
         *store = 1;
     }
+    /* f3 packs payn*4096+store into u32 (emit_stream_into); refuse
+     * payn values that would truncate there instead of emitting a
+     * header with wrapped size bits. */
+    if (*payn > (UINT32_MAX - (size_t)*store) / 4096) {
+        snprintf(err, errcap, "lzraven: slice %zu too large for f3 field",
+                 *payn);
+        return -1;
+    }
     return 0;
 }
 
@@ -372,94 +380,11 @@ uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
     size_t total = (n == 0) ? RV_HDR_LEN : RV_HDR_LEN + payn + RV_TRAILER_LEN;
     uint8_t *o = malloc(total);
     if (!o) {
-        fprintf(stderr, "lzraven: out of memory\n");
-        exit(1);
+        snprintf(err, errcap, "lzraven: out of memory");
+        return NULL;
     }
     emit_stream_into(o, d, n, payn, store, allzero);
     *on = total;
     return o;
 }
 
-uint8_t *lzraven_wrap_pbzm(const uint8_t *inner, size_t ilen,
-                           size_t blocksize, size_t *on,
-                           char *err, size_t errcap) {
-    size_t nch = (ilen + blocksize - 1) / blocksize;
-    if (nch == 0) nch = 1; /* unreachable via encode path (inner never
-                            * empty: always holds the root entry) */
-    size_t *ul = calloc(nch, sizeof *ul);
-    size_t *cl = calloc(nch, sizeof *cl);
-    uint8_t *framed = calloc(nch, sizeof *framed);
-    size_t *payns = calloc(nch, sizeof *payns);
-    uint8_t *stores = calloc(nch, sizeof *stores);
-    uint8_t *allzeros = calloc(nch, sizeof *allzeros);
-    if (!ul || !cl || !framed || !payns || !stores || !allzeros) {
-        fprintf(stderr, "lzraven: out of memory\n");
-        exit(1);
-    }
-    /* decide 15/16 store rule from disposition before alloc; pass-1
-     * payn/store/allzero are cached for pass 2 (no re-disposition). */
-    size_t total = 12 + 16 * nch; /* prefix + one 16B header per block */
-    for (size_t i = 0; i < nch; i++) {
-        size_t off = i * blocksize;
-        size_t m = (ilen > off) ? ilen - off : 0;
-        if (m > blocksize) m = blocksize;
-        ul[i] = m;
-        size_t payn = 0;
-        int store = 0;
-        int allzero = 0;
-        if (slice_disposition(inner + off, m, &payn, &store, &allzero,
-                              err, errcap) != 0) {
-            free(ul);
-            free(cl);
-            free(framed);
-            free(payns);
-            free(stores);
-            free(allzeros);
-            return NULL;
-        }
-        payns[i] = payn;
-        stores[i] = (uint8_t)store;
-        allzeros[i] = (uint8_t)allzero;
-        size_t cn = (m == 0) ? RV_HDR_LEN : RV_HDR_LEN + payn + RV_TRAILER_LEN;
-        if (pbz_is_stored(cn, m)) {
-            /* 15/16 store rule (NOTE-008): keep raw slice */
-            framed[i] = 0;
-            cl[i] = m;
-        } else {
-            framed[i] = 1;
-            cl[i] = cn;
-        }
-        total += cl[i];
-    }
-    uint8_t *o = malloc(total ? total : 1);
-    if (!o) {
-        fprintf(stderr, "lzraven: out of memory\n");
-        exit(1);
-    }
-    uint8_t *p = o;
-    pbz_write_prefix(&p, "pbzm", (uint32_t)blocksize,
-                     (uint32_t)ul[0], (uint32_t)cl[0]);
-    for (size_t i = 0; i < nch; i++) {
-        size_t off = i * blocksize;
-        size_t m = ul[i];
-        if (framed[i]) {
-            emit_stream_into(p, inner + off, m, payns[i], stores[i],
-                             allzeros[i]);
-            p += cl[i];
-        } else if (m) {
-            memcpy(p, inner + off, m);
-            p += m;
-        }
-        if (i + 1 < nch) {
-            pbz_write_sep(&p, (uint32_t)ul[i + 1], (uint32_t)cl[i + 1]);
-        }
-    }
-    free(ul);
-    free(cl);
-    free(framed);
-    free(payns);
-    free(stores);
-    free(allzeros);
-    *on = total;
-    return o;
-}
