@@ -5,6 +5,8 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <CommonCrypto/CommonHMAC.h>
 #include <compression.h>
+#include <ctype.h>
+#include <limits.h>
 #include <lzma.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -1645,16 +1647,28 @@ static const uint32_t SCRYPT_N[4] = {0x4000, 0x10000, 0x40000, 0x100000};
  * encrypt segmenting to 16384 (probe: oracle -b 1 emits 16384 segments;
  * ours -b 16383 oracle-rejected, 16384 accepted). Encrypt clamps UP. */
 static const uint64_t AEAD_MIN_SEG_SIZE = 16384;
-/* P4: format/profile segment sizes max out at 16MiB; decrypt
- * validates the authenticated header seg size against this before
- * any allocation sizing trusts it. */
-static const uint32_t AEAD_MAX_SEG_SIZE = 16u << 20;static int scrypt_derive(const char *pw, const uint8_t salt[32],
+/* P4: decrypt validates the authenticated header seg size against
+ * this before any allocation sizing trusts it. Bed Q3 probe: the
+ * oracle encrypt clamp emits segment sizes up to 256MiB and the
+ * oracle decrypts its own such files, so the cap is 256MiB. */
+static const uint32_t AEAD_MAX_SEG_SIZE = 256u << 20;
+/* Password-file bytes (CLI): explicit length so NUL/binary passwords
+ * reach scrypt byte-exact (oracle has no text gate, bed Q4). Set by
+ * do_encrypt/do_decrypt when the password came from a file; key
+ * derivation is main-thread serial, so a file-static pair is safe. */
+static const uint8_t *g_pw_bytes = NULL;
+static size_t g_pw_len = 0;
+static size_t pw_len_of(const char *pw) {
+    if (g_pw_bytes && (const uint8_t *)pw == g_pw_bytes) return g_pw_len;
+    return strlen(pw);
+}
+static int scrypt_derive(const char *pw, const uint8_t salt[32],
                          uint8_t sstr, uint8_t symkey[32],
                          uint8_t kdsalt[32]) {
     uint8_t ext[64];
     hkdf(salt, 32, (uint8_t *)"AEA_SCRYPT", 10, NULL, 0, ext, 64);
     memcpy(kdsalt, ext + 32, 32);
-    int rc = scrypt((uint8_t *)pw, strlen(pw), ext, 32,
+    int rc = scrypt((uint8_t *)pw, pw_len_of(pw), ext, 32,
                     SCRYPT_N[sstr], symkey);
     memset(ext, 0, 64);
     return rc;
@@ -1691,6 +1705,11 @@ static void hdr12(uint8_t dst[12], uint32_t profile, uint8_t sstr,
     dst[6] = (profile >> 16) & 0xFF; dst[7] = sstr;
     put32le(dst + 8, asz);
 }
+static long sat_add_long(long a, long b) {
+    if (b > 0 && a > LONG_MAX - b) return LONG_MAX;
+    if (b < 0 && a < LONG_MIN - b) return LONG_MIN;
+    return a + b;
+}
 static int slice_range(const uint8_t *full, size_t fl,
                        int has_off, long off, int has_size, long size,
                        uint8_t **out, size_t *ol) {
@@ -1702,8 +1721,8 @@ static int slice_range(const uint8_t *full, size_t fl,
         if (!has_size) end = fl;
         else {
             /* Python: full[off:off+size]; replicate via raw indices then clamp */
-            long e = off + size;
-            if (off < 0) { long o2 = (long)fl + off; e = o2 + size; }
+            long e = sat_add_long(off, size);
+            if (off < 0) { long o2 = (long)fl + off; e = sat_add_long(o2, size); }
             end = e;
             if (end < 0) end = 0; if (end > (long)fl) end = fl;
             if (end < start) end = start;
@@ -1716,7 +1735,14 @@ static int slice_range(const uint8_t *full, size_t fl,
 }
 
 static int check_password(const char *pw) {
-    if (!pw || !*pw) {
+    if (!pw) return fail("password required");
+    if (g_pw_bytes && (const uint8_t *)pw == g_pw_bytes) {
+        /* file bytes: explicit length (NUL-safe; bed Q4) */
+        if (g_pw_len == 0) return fail("password required");
+        if (g_pw_len < 20) return fail("Password is too short");
+        return 0;
+    }
+    if (!*pw) {
         /* NOTE: Python `if password is None` -> "password required"; empty
          * string is falsy at CLI layer (never passed). Library: "" treated
          * as absent to match CLI. */
@@ -2711,15 +2737,8 @@ static int fail_bad_size(const char *t) {
     char r[80]; pyrepr(t, r, sizeof r);
     return fail("bad size %s", r);
 }
-static int parse_python_int(const char *v, long *out, const char **tail,
-                            const char **start) {
-    while (*v == ' ' || *v == '\t' || *v == '\n') v++;
-    *start = v;
-    char *e = NULL;
-    *out = strtol(v, &e, 10);
-    *tail = e;
-    return 0;
-}
+/* parse_python_int removed: profile now uses inline strtol (item c)
+ * and range/block use parse_size_oracle below (items a/b, bed Q3). */
 static int parse_size(const char *s, uint64_t *out) {
     if (!s) return fail("bad size");
     while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
@@ -2758,23 +2777,8 @@ static int parse_size(const char *s, uint64_t *out) {
     else *out = v * mult;
     return 0;
 }
-static int utf8_valid(const uint8_t *d, size_t n) {
-    size_t i = 0;
-    while (i < n) {
-        uint8_t c = d[i];
-        size_t need = 0;
-        if (c < 0x80) { i++; continue; }
-        else if ((c & 0xE0) == 0xC0) need = 1;
-        else if ((c & 0xF0) == 0xE0) need = 2;
-        else if ((c & 0xF8) == 0xF0) need = 3;
-        else return 0;
-        if (i + need >= n) return 0;
-        for (size_t k = 1; k <= need; k++)
-            if ((d[i+k] & 0xC0) != 0x80) return 0;
-        i += need + 1;
-    }
-    return 1;
-}
+/* utf8_valid removed (bed Q4): the oracle password file has no text
+ * gate -- any bytes of sufficient length are accepted as-is. */
 
 /* ================= selftest (mirrors tests/test_aead_units.py logic) == */
 static int st_n = 0, st_fail = 0;
@@ -3289,18 +3293,48 @@ static uint8_t *read_stdin_all(size_t *n) {
     if (fstat(0, &st) == 0 && st.st_size > 0) hint = (size_t)st.st_size;
     return read_stream_all_hint(stdin, n, hint);
 }
-static int parse_int_arg(const char *v, const char *flag, long *out) {
-    if (!v || !*v) return usage_err("expected integer");
-    const char *e = NULL, *start = NULL;
-    long x;
-    /* Python int(): strip whitespace, optional sign, digits only. */
-    parse_python_int(v, &x, &e, &start);
-    while (e && (*e == ' ' || *e == '\t' || *e == '\n')) e++;
-    if (!e || *e) {
-        char m[128]; snprintf(m, sizeof m, "argument %s: invalid int value", flag);
-        return usage_err(m);
+/* Oracle parse_size for --block/--range-offset/--range-size (bed Q3,
+ * probed value matrix): first char must be a digit, else silent -1
+ * sentinel (covers space/empty/sign-leading/garbage-leading). Digits
+ * accumulate strtoll-style, saturating at INT64_MAX. The suffix char
+ * right after the digits: 'b'/'\0' plain, 'k'/'m'/'g' (lowercase
+ * only) multiply by 1K/1M/1G in u64 with the rest of the string
+ * ignored; anything else warns 'invalid size: %s' (no NL) to stderr
+ * and returns -1. The u64 product is cast to int64 (wrap), so
+ * overflowed multiples surface negative (= sentinel class). Callers:
+ * block clamps negative/huge to 256MiB; range-size treats negative
+ * as absent; range-offset fails rc1 on negative. */
+static int64_t parse_size_oracle(const char *s) {
+    if (!s || !isdigit((unsigned char)s[0])) return -1;
+    const char *p = s;
+    uint64_t v = 0;
+    int sat = 0;
+    while (isdigit((unsigned char)*p)) {
+        unsigned d = (unsigned)(*p - '0');
+        if (!sat) {
+            if (v > (uint64_t)INT64_MAX / 10 ||
+                (v == (uint64_t)INT64_MAX / 10 &&
+                 d > (uint64_t)INT64_MAX % 10)) {
+                v = (uint64_t)INT64_MAX;
+                sat = 1;
+            } else v = v * 10 + d;
+        }
+        p++;
     }
-    *out = x; return 0;
+    uint64_t mult;
+    switch (*p) {
+    case 'b': case '\0': mult = 1; break;
+    case 'k': mult = 1ull << 10; break;
+    case 'm': mult = 1ull << 20; break;
+    case 'g': mult = 1ull << 30; break;
+    default:
+        fprintf(stderr, "invalid size: %s", s);
+        return -1;
+    }
+    uint64_t r = v * mult;
+    int64_t out;
+    memcpy(&out, &r, sizeof out);
+    return out;
 }
 
 /* Windowed segment pipeline a bounded ring of slots. The
@@ -3642,8 +3676,8 @@ static void range_bounds(uint64_t fl, int has_off, long off,
         end = start;
         if (!has_size) end = fl;
         else {
-            long e = off + size;
-            if (off < 0) { long o2 = (long)fl + off; e = o2 + size; }
+            long e = sat_add_long(off, size);
+            if (off < 0) { long o2 = (long)fl + off; e = sat_add_long(o2, size); }
             end = e;
             if (end < 0) end = 0; if (end > (long)fl) end = fl;
             if (end < start) end = start;
@@ -4764,23 +4798,26 @@ static int acquire_input(const char *in, const char *outp, FILE **inf,
     if (read_all(in, blob, bl)) return 1; /* fail() set by read_all */
     return 0;
 }
-static int load_password_file(const char *path, char **pw_out) {
+static int load_password_file(const char *path, char **pw_out,
+                              size_t *pw_len) {
     uint8_t *raw = NULL; size_t n = 0;
     if (read_all(path, &raw, &n)) return -1;
-    if (!utf8_valid(raw, n)) {
-        free(raw); return fail("password file not text");
-    }
+    /* No text gate (bed Q4): any bytes are the password; CRNL strip
+     * rules unchanged, length threaded explicitly (NUL-safe). */
     rstrip_crnl(raw, &n);
     char *pw = malloc(n + 1);
     if (!pw) { free(raw); return fail("out of memory"); }
     memcpy(pw, raw, n); pw[n] = 0; free(raw);
-    *pw_out = pw; return 0;
+    *pw_out = pw; *pw_len = n; return 0;
 }
 static int do_decrypt(int argc, char **argv) {
     const char *in = NULL, *outp = NULL;
     const char *key = NULL, *keyval = NULL, *pw = NULL, *pwfile = NULL;
     const char *recpriv = NULL, *signpub = NULL;
-    const char *ro = NULL, *rs = NULL, *thr = NULL;
+    const char *thr = NULL;
+    int have_ro = 0, have_rs = 0;
+    int64_t ro_v = -1, rs_v = -1;
+    size_t pwlen = 0;
     for (int i = 0; i < argc; i++) {
         const char *v; int orc;
         if (!strcmp(argv[i], "-i")) { if (need_arg(i, argc, "-i")) return 2; in = argv[++i]; }
@@ -4791,8 +4828,8 @@ static int do_decrypt(int argc, char **argv) {
         else if ((orc = opt_val2(&i, argc, argv, "--password-file", &v)) != 0) { if (opt_missing(orc, "--password-file")) return 2; pwfile = v; }
         else if ((orc = opt_val2(&i, argc, argv, "--recipient-priv", &v)) != 0) { if (opt_missing(orc, "--recipient-priv")) return 2; recpriv = v; }
         else if ((orc = opt_val2(&i, argc, argv, "--sign-pub", &v)) != 0) { if (opt_missing(orc, "--sign-pub")) return 2; signpub = v; }
-        else if ((orc = opt_val2(&i, argc, argv, "--range-offset", &v)) != 0) { if (opt_missing(orc, "--range-offset")) return 2; ro = v; }
-        else if ((orc = opt_val2(&i, argc, argv, "--range-size", &v)) != 0) { if (opt_missing(orc, "--range-size")) return 2; rs = v; }
+        else if ((orc = opt_val2(&i, argc, argv, "--range-offset", &v)) != 0) { if (opt_missing(orc, "--range-offset")) return 2; have_ro = 1; ro_v = parse_size_oracle(v); }
+        else if ((orc = opt_val2(&i, argc, argv, "--range-size", &v)) != 0) { if (opt_missing(orc, "--range-size")) return 2; have_rs = 1; rs_v = parse_size_oracle(v); }
         else if ((orc = opt_val2(&i, argc, argv, "--threads", &v)) != 0) { if (opt_missing(orc, "--threads")) return 2; thr = v; }
         else { char m[160]; snprintf(m, sizeof m, "unrecognized arguments: %s", argv[i]); return usage_err(m); }
     }
@@ -4815,9 +4852,10 @@ static int do_decrypt(int argc, char **argv) {
     if (kvb) { o.symkey = kvb; o.symkey_len = kvn; } /* key_value wins (proto order) */
     if (pw && pw[0]) o.password = pw;
     if (pwfile) {
-        if (load_password_file(pwfile, &pwbuf)) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
-        o.password = pwbuf; /* file wins (proto order); empty->absent via falsy */
-        if (!pwbuf[0]) o.password = NULL;
+        if (load_password_file(pwfile, &pwbuf, &pwlen)) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+        g_pw_bytes = (const uint8_t *)pwbuf; g_pw_len = pwlen;
+        /* file wins (proto order); empty-after-strip -> absent below */
+        o.password = pwlen ? pwbuf : NULL;
     }
     if (recpriv) {
         if (read_all(recpriv, &rpl, &rpln)) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
@@ -4827,8 +4865,18 @@ static int do_decrypt(int argc, char **argv) {
         if (read_all(signpub, &spl, &spln)) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
         o.sign_pub = spl; o.sign_pub_len = spln;
     }
-    if (ro) { long x; if (parse_int_arg(ro, "--range-offset", &x)) goto derr2; o.has_range_off = 1; o.range_off = x; }
-    if (rs) { long x; if (parse_int_arg(rs, "--range-size", &x)) goto derr2; o.has_range_size = 1; o.range_size = x; }
+    if (have_ro) {
+        if (ro_v < 0) {
+            /* oracle: warn (already printed) + 'Decryption' (no NL),
+             * rc1, and the output file exists at 0B (bed Q3). */
+            fprintf(stderr, "Decryption");
+            if (outp) { FILE *of = fopen(outp, "wb"); if (of) fclose(of); }
+            goto derr;
+        }
+        o.has_range_off = 1; o.range_off = (long)ro_v;
+    }
+    if (have_rs && rs_v >= 0) { o.has_range_size = 1; o.range_size = (long)rs_v; }
+    /* range-size negative sentinel = absent (to end), oracle rc0. */
     if (thr) o.threads = thr_sanitize(thr);
     int done_stream = 0; int drc = 0;
     if (inf) { /* seekable/spooled input: always stream (above) */
@@ -4857,9 +4905,8 @@ static int do_decrypt(int argc, char **argv) {
 derr:
     drc = 1;
     goto ddone;
-derr2:
-    drc = 2;
 ddone:
+    g_pw_bytes = NULL; g_pw_len = 0;
     free(blob); free(sk); free(kvb); free(pwbuf); free(rpl); free(spl);
     close_input_stream(inf);
     return drc;
@@ -4890,6 +4937,7 @@ static int do_encrypt(int argc, char **argv) {
     uint8_t *sk = NULL; size_t skl = 0;
     uint8_t *kvb = NULL; size_t kvn = 0;
     char *pwbuf = NULL;
+    size_t pwlen = 0;
     uint8_t *rpb = NULL; size_t rpn = 0;
     uint8_t *spb = NULL; size_t spn = 0;
     uint8_t *fsb = NULL; size_t fsn = 0;
@@ -4923,7 +4971,9 @@ static int do_encrypt(int argc, char **argv) {
     }
     if (!prof) { (void)usage_err("the following arguments are required: --profile"); rc = 2; goto efin; }
     long profl = -1;
-    { const char *ptail = NULL, *pstart = NULL; parse_python_int(prof, &profl, &ptail, &pstart); if (ptail == pstart || *ptail) { (void)usage_err("argument --profile: invalid int value"); rc = 2; goto efin; } }
+    { char *pend = NULL; long pv = strtol(prof, &pend, 10);
+      if (pend == prof || !pend || *pend || pv < 0 || pv > 5) { fail("bad profile"); goto efin; }
+      profl = pv; }
     inname = in;
     if (acquire_input(in, outp, &inf, &data, &dl, &inname)) goto efin;
     aead_enc_opt o; memset(&o, 0, sizeof o);
@@ -4935,9 +4985,12 @@ static int do_encrypt(int argc, char **argv) {
     o.ckalg = -1; /* -> "bad checksum" */
     for (size_t i_ = 0; i_ < sizeof CK_MAP / sizeof CK_MAP[0]; i_++)
         if (!strcmp(ck, CK_MAP[i_].name)) o.ckalg = CK_MAP[i_].ckalg;
-    uint64_t bsz = 0;
-    if (parse_size(bs, &bsz)) goto efin;
-    o.block_size = bsz; /* 0 -> "bad block size" in lib */
+    /* Oracle --block clamp (bed Q3 map): effective segment size is
+     * clamped to [16KiB, 256MiB]; parse sentinel/huge -> 256MiB. */
+    { int64_t bv = parse_size_oracle(bs);
+      if (bv < 0 || bv > (int64_t)(1ull << 28)) o.block_size = 1ull << 28;
+      else o.block_size = bv < (int64_t)AEAD_MIN_SEG_SIZE
+                              ? AEAD_MIN_SEG_SIZE : (uint64_t)bv; }
     if (thr) o.threads = thr_sanitize(thr);
     if (!strcmp(pad, "none") || !strcmp(pad, "0")) o.padq = 0;
     else if (!strcmp(pad, "adaptive")) {
@@ -4954,8 +5007,9 @@ static int do_encrypt(int argc, char **argv) {
     if (kvb) { o.symkey = kvb; o.symkey_len = kvn; }
     if (pw && pw[0]) o.password = pw;
     if (pwfile) {
-        if (load_password_file(pwfile, &pwbuf)) goto efin;
-        o.password = pwbuf[0] ? pwbuf : NULL;
+        if (load_password_file(pwfile, &pwbuf, &pwlen)) goto efin;
+        g_pw_bytes = (const uint8_t *)pwbuf; g_pw_len = pwlen;
+        o.password = pwlen ? pwbuf : NULL;
     }
     if (recpub && read_all(recpub, &rpb, &rpn)) goto efin;
     if (rpb) { o.recip_pub = rpb; o.recip_pub_len = rpn; }
@@ -4995,10 +5049,8 @@ static int do_encrypt(int argc, char **argv) {
     if (fnb) { o.nmacs = fnb; o.nmacs_len = fnn; }
     if (fsmacs && parse_key_value(fsmacs, &fmb, &fmn)) goto efin;
     if (fmb) { o.smacs = fmb; o.smacs_len = fmn; }
-    /* oversized block_size errors here (existing bad-block class,
-     * rc 1 via efin) instead of the old whole-buffer fallback that
-     * read the whole input and truncated the u32 header field. */
-    if (o.block_size > 0xFFFFFFFFull) { fail("bad block size"); goto efin; }
+    /* block_size already clamped to [16KiB, 256MiB] above (bed Q3),
+     * so the u32 header field always fits. */
     /* Streaming encrypt engages when inf is set and the input is
      * >=8MiB (use_stream below); smaller or non-seekable inputs
      * take the whole-buffer path. Bytes identical either way. */
@@ -5029,6 +5081,7 @@ static int do_encrypt(int argc, char **argv) {
     }
     rc = 0;
 efin:
+    g_pw_bytes = NULL; g_pw_len = 0;
     if (rc == 1) fprintf(stderr, "aead: %s\n", aead_err);
     free(adF); free(adV); free(adK); free(data);
     close_input_stream(inf);
