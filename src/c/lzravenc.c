@@ -225,71 +225,70 @@ static uint32_t f2_expected(uint64_t rawlen) {
     return (uint32_t)((u << 26) & 0xFFFFFFFFu);
 }
 
-uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
-                               char *err, size_t errcap) {
-    const uint8_t *pay = NULL;
-    size_t payn = 0;
-    int store = 0;
-    uint8_t *tmp = NULL;
-    if (n == 0) {
-        uint8_t *o = malloc(12);
-        if (!o) {
-            fprintf(stderr, "lzraven: out of memory\n");
-            exit(1);
-        }
-        memcpy(o, kMagic, 4);
-        memset(o + 4, 0, 8);
-        *on = 12;
-        return o;
-    }
-    int allzero = 1;
+/* EN-06: disposition (payn/store) is known before any alloc, so the
+ * pbzm wrapper can decide the 15/16 store rule up front and emit the
+ * raw slice (or the framed stream) straight into the final output.
+ * Returns 0 ok, -1 on refusal (err set, same bytes as before). */
+static int slice_disposition(const uint8_t *d, size_t n, size_t *payn,
+                             int *store, int *allzero, char *err,
+                             size_t errcap) {
+    int az = 1;
     for (size_t i = 0; i < n; i++) {
         if (d[i]) {
-            allzero = 0;
+            az = 0;
             break;
         }
     }
-    if (allzero) {
+    *allzero = az;
+    if (az) {
         if (n <= 63) {
-            pay = d;
-            payn = n;
-            store = 1;
+            *payn = n;
+            *store = 1;
         } else if (n <= (size_t)LZRAVEN_SCOPE_MAX) {
-            long nn = (long)n;
-            if (nn <= 127)
-                tmp = t0(nn - 64);
-            else if (nn <= 255)
-                tmp = t1(nn - 128);
-            else if (nn <= 511)
-                tmp = t2(nn - 256);
-            else
-                tmp = t3(nn - 512);
-            pay = tmp;
-            payn = 44;
-            store = 0;
+            *payn = 44;
+            *store = 0;
         } else {
             snprintf(err, errcap, "zeros N=%zu beyond proto scope %d",
                      n, LZRAVEN_SCOPE_MAX);
-            return NULL;
+            return -1;
         }
     } else if (n < 64) {
-        pay = d;
-        payn = n;
-        store = 1;
+        *payn = n;
+        *store = 1;
     } else {
         /* STORED-GUESS (proto gap, kept loud): byte-identical iff the
          * oracle stores this input; divergent inputs stay RED. */
-        pay = d;
-        payn = n;
-        store = 1;
+        *payn = n;
+        *store = 1;
+    }
+    return 0;
+}
+
+/* Write one framed stream into o (caller sized it via disposition).
+ * n==0 writes the 12-byte empty stream. */
+static void emit_stream_into(uint8_t *o, const uint8_t *d, size_t n,
+                             size_t payn, int store, int allzero) {
+    if (n == 0) {
+        memcpy(o, kMagic, 4);
+        memset(o + 4, 0, 8);
+        return;
+    }
+    uint8_t *tmp = NULL;
+    const uint8_t *pay = d;
+    if (allzero && n > 63) {
+        long nn = (long)n;
+        if (nn <= 127)
+            tmp = t0(nn - 64);
+        else if (nn <= 255)
+            tmp = t1(nn - 128);
+        else if (nn <= 511)
+            tmp = t2(nn - 256);
+        else
+            tmp = t3(nn - 512);
+        pay = tmp;
     }
     uint32_t f3 = (uint32_t)(payn * 4096 + (size_t)store);
     uint32_t f2 = f2_expected((uint64_t)n);
-    uint8_t *o = malloc(12 + payn + 4);
-    if (!o) {
-        fprintf(stderr, "lzraven: out of memory\n");
-        exit(1);
-    }
     memcpy(o, kMagic, 4);
     o[4] = (uint8_t)f2;
     o[5] = (uint8_t)(f2 >> 8);
@@ -302,7 +301,23 @@ uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
     if (payn) memcpy(o + 12, pay, payn);
     memcpy(o + 12 + payn, kTrailer, 4);
     free(tmp);
-    *on = 12 + payn + 4;
+}
+
+uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
+                               char *err, size_t errcap) {
+    size_t payn = 0;
+    int store = 0;
+    int allzero = 0;
+    if (slice_disposition(d, n, &payn, &store, &allzero, err, errcap) != 0)
+        return NULL;
+    size_t total = (n == 0) ? 12 : 12 + payn + 4;
+    uint8_t *o = malloc(total);
+    if (!o) {
+        fprintf(stderr, "lzraven: out of memory\n");
+        exit(1);
+    }
+    emit_stream_into(o, d, n, payn, store, allzero);
+    *on = total;
     return o;
 }
 
@@ -321,42 +336,41 @@ uint8_t *lzraven_wrap_pbzm(const uint8_t *inner, size_t ilen,
     size_t nch = (ilen + blocksize - 1) / blocksize;
     if (nch == 0) nch = 1; /* unreachable via encode path (inner never
                             * empty: always holds the root entry) */
-    uint8_t **pay = calloc(nch, sizeof *pay);
     size_t *ul = calloc(nch, sizeof *ul);
     size_t *cl = calloc(nch, sizeof *cl);
-    if (!pay || !ul || !cl) {
+    uint8_t *framed = calloc(nch, sizeof *framed);
+    if (!ul || !cl || !framed) {
         fprintf(stderr, "lzraven: out of memory\n");
         exit(1);
     }
+    /* EN-06: decide 15/16 store rule from disposition before alloc;
+     * no per-block stream alloc, no free+recopy, no final pay->o copy. */
     size_t total = 12 + 16 * nch; /* prefix + one 16B header per block */
     for (size_t i = 0; i < nch; i++) {
         size_t off = i * blocksize;
         size_t m = (ilen > off) ? ilen - off : 0;
         if (m > blocksize) m = blocksize;
         ul[i] = m;
-        size_t cn = 0;
-        uint8_t *cf = lzraven_encode_stream(inner + off, m, &cn, err, errcap);
-        if (!cf) {
-            for (size_t k = 0; k < i; k++) free(pay[k]);
-            free(pay);
+        size_t payn = 0;
+        int store = 0;
+        int allzero = 0;
+        if (slice_disposition(inner + off, m, &payn, &store, &allzero,
+                              err, errcap) != 0) {
             free(ul);
             free(cl);
+            free(framed);
             return NULL;
         }
+        size_t cn = (m == 0) ? 12 : 12 + payn + 4;
         if ((uint64_t)cn * 16 > (uint64_t)m * 15) {
             /* 15/16 store rule (NOTE-008): keep raw slice */
-            free(cf);
-            cf = malloc(m ? m : 1);
-            if (!cf) {
-                fprintf(stderr, "lzraven: out of memory\n");
-                exit(1);
-            }
-            if (m) memcpy(cf, inner + off, m);
-            cn = m;
+            framed[i] = 0;
+            cl[i] = m;
+        } else {
+            framed[i] = 1;
+            cl[i] = cn;
         }
-        pay[i] = cf;
-        cl[i] = cn;
-        total += cn;
+        total += cl[i];
     }
     uint8_t *o = malloc(total ? total : 1);
     if (!o) {
@@ -373,19 +387,31 @@ uint8_t *lzraven_wrap_pbzm(const uint8_t *inner, size_t ilen,
     be32(&p, 0);
     be32(&p, (uint32_t)cl[0]);
     for (size_t i = 0; i < nch; i++) {
-        memcpy(p, pay[i], cl[i]);
-        p += cl[i];
+        size_t off = i * blocksize;
+        size_t m = ul[i];
+        if (framed[i]) {
+            size_t payn = 0;
+            int store = 0;
+            int allzero = 0;
+            /* already dispositioned above; cannot refuse here */
+            (void)slice_disposition(inner + off, m, &payn, &store,
+                                    &allzero, err, errcap);
+            emit_stream_into(p, inner + off, m, payn, store, allzero);
+            p += cl[i];
+        } else if (m) {
+            memcpy(p, inner + off, m);
+            p += m;
+        }
         if (i + 1 < nch) {
             be32(&p, 0);
             be32(&p, (uint32_t)ul[i + 1]);
             be32(&p, 0);
             be32(&p, (uint32_t)cl[i + 1]);
         }
-        free(pay[i]);
     }
-    free(pay);
     free(ul);
     free(cl);
+    free(framed);
     *on = total;
     return o;
 }
