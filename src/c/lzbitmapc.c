@@ -40,29 +40,6 @@ static uint32_t ghash(uint32_t k) {
     return k;
 }
 
-static void ginit(gmap *g, int bits) {
-    g->t = calloc((size_t)1 << bits, sizeof(ge));
-    if (!g->t) {
-        fprintf(stderr, "lzbitmap: out of memory\n");
-        exit(1);
-    }
-    g->mask = ((size_t)1 << bits) - 1;
-}
-
-static ge *gget(gmap *g, uint32_t key) {
-    size_t h = ghash(key) & g->mask;
-    for (;;) {
-        ge *e = &g->t[h];
-        if (!e->used) {
-            e->used = 1;
-            e->key = key;
-            return e;
-        }
-        if (e->key == key) return e;
-        h = (h + 1) & g->mask;
-    }
-}
-
 /* gget variant recording first-touch slot indices (clear-list reset). */
 static ge *gget_u(gmap *g, uint32_t key, uint32_t *used, size_t *nused,
                   size_t *slot_out) {
@@ -83,8 +60,6 @@ static ge *gget_u(gmap *g, uint32_t key, uint32_t *used, size_t *nused,
         h = (h + 1) & g->mask;
     }
 }
-
-static void gfree(gmap *g) { free(g->t); }
 
 /* Reusable per-refuse workspace (EN-01/EN-02). Tables sized to the
  * largest window of the input (bits from m), allocated once and
@@ -310,62 +285,40 @@ static void hpop(int64_t *hv, int64_t *he, size_t *hn) {
 }
 
 /* relaxed optimal-parse LZ savings over W (matches len>=DP_M at cost
- * DP_C). Returns savings; DP_SAV on the single-match instant-refuse. */
-static long dp_savings(const uint8_t *W, size_t m) {
+ * DP_C). Returns savings; DP_SAV on the single-match instant-refuse.
+ * Reuses the g13 m4 counts/slots in ws (EN-02): no rehash pass, no
+ * full-table scans (used-slot list only), flat/f/ss/sv/se/hv/he all
+ * live in the single ws arena (EN-27). */
+static long dp_savings_ws(const uint8_t *W, size_t m, zbm_ws *ws) {
     if (m < (size_t)(DP_M + 1)) return 0;
-    /* pass 1: 4-gram counts */
-    gmap mc;
-    ginit(&mc, 18);
     int rep4 = 0;
-    for (size_t i = 0; i + 4 <= m; i++) {
-        uint32_t g = (uint32_t)W[i] | ((uint32_t)W[i + 1] << 8) |
-                     ((uint32_t)W[i + 2] << 16) | ((uint32_t)W[i + 3] << 24);
-        ge *e = gget(&mc, g);
-        if (++e->count == 2) rep4 = 1;
+    for (size_t u = 0; u < ws->nused4; u++) {
+        if (ws->m4.t[ws->used4[u]].count >= 2) {
+            rep4 = 1;
+            break;
+        }
     }
-    if (!rep4) {
-        gfree(&mc);
-        return 0;
-    }
-    /* prefix pass: flat position array */
-    size_t ncap = (size_t)1 << 18;
-    uint32_t *flat = malloc(m * sizeof *flat);
-    int64_t *f = malloc((m + 1) * sizeof *f);
-    int64_t *ss = malloc((m + 1) * sizeof *ss);
-    int64_t *sv = malloc((m + 1) * sizeof *sv);
-    int64_t *se = malloc((m + 1) * sizeof *se);
-    int64_t *hv = malloc((m + 2) * sizeof *hv);
-    int64_t *he = malloc((m + 2) * sizeof *he);
-    if (!flat || !f || !ss || !sv || !se || !hv || !he) {
-        fprintf(stderr, "lzbitmap: out of memory\n");
-        exit(1);
-    }
-    for (size_t h = 0; h < ncap; h++) {
-        ge *e = &mc.t[h];
-        if (!e->used) continue;
-        e->npc = 0;
-        e->pos[0] = e->pos[1] = 0; /* reuse pos[0..1] as (start, fill) */
-        e->tight = 0;
-    }
+    if (!rep4) return 0;
+    /* prefix pass over used slots: flat position array. pos[0..1]
+     * reused as (start, fill), as before. */
+    uint32_t *flat = ws->flat;
+    int64_t *f = ws->f, *ss = ws->ss, *sv = ws->sv, *se = ws->se;
+    int64_t *hv = ws->hv, *he = ws->he;
     uint32_t next = 0;
-    for (size_t h = 0; h < ncap; h++) {
-        ge *e = &mc.t[h];
-        if (!e->used) continue;
+    for (size_t u = 0; u < ws->nused4; u++) {
+        ge *e = &ws->m4.t[ws->used4[u]];
         e->pos[0] = next;
         e->pos[1] = 0;
         next += e->count;
     }
     for (size_t i = 0; i + 4 <= m; i++) {
-        uint32_t g = (uint32_t)W[i] | ((uint32_t)W[i + 1] << 8) |
-                     ((uint32_t)W[i + 2] << 16) | ((uint32_t)W[i + 3] << 24);
-        ge *e = gget(&mc, g);
+        ge *e = &ws->m4.t[ws->slot4[i]];
         flat[e->pos[0] + e->pos[1]++] = (uint32_t)i;
     }
     const int64_t INF = (int64_t)1 << 60;
     for (size_t j = 0; j <= m; j++) f[j] = INF;
     f[0] = 0;
     size_t nst = 0, si = 0, hn = 0;
-    long ret = 0;
     for (size_t j = 0; j <= m; j++) {
         while (si < nst && (size_t)ss[si] <= j) {
             hpush(hv, he, &hn, sv[si], se[si]);
@@ -376,30 +329,20 @@ static long dp_savings(const uint8_t *W, size_t m) {
         if (j >= m) break;
         if (f[j] + 1 < f[j + 1]) f[j + 1] = f[j] + 1;
         if (j + DP_M > m) continue;
-        uint32_t g = (uint32_t)W[j] | ((uint32_t)W[j + 1] << 8) |
-                     ((uint32_t)W[j + 2] << 16) | ((uint32_t)W[j + 3] << 24);
-        /* lookup without inserting */
-        size_t h = ghash(g) & mc.mask;
-        ge *e = NULL;
-        for (;;) {
-            ge *c = &mc.t[h];
-            if (!c->used) break;
-            if (c->key == g) {
-                e = c;
-                break;
-            }
-            h = (h + 1) & mc.mask;
-        }
-        if (!e) continue;
+        ge *e = &ws->m4.t[ws->slot4[j]];
         size_t lm = 0;
         for (uint32_t k = 0; k < e->count; k++) {
             size_t o = flat[e->pos[0] + k];
             if (o == j) continue;
+            /* EN-13 bound-only screen: glcp length is capped at
+             * m - max(j, o), so a candidate with m - max(j, o) <= lm
+             * cannot beat lm. lm < 34 here (any l >= 34 returns
+             * below), so it also cannot reach 34. Skipping its glcp
+             * leaves lm and the instant-refuse verdict unchanged. */
+            size_t mx = o > j ? o : j;
+            if (m - mx <= lm) continue;
             size_t l = glcp(W, m, j, o, m - j);
-            if (l >= 34) {
-                ret = DP_SAV;
-                goto done;
-            }
+            if (l >= 34) return DP_SAV;
             if (l > lm) lm = l;
             if (lm >= m - j) break;
         }
@@ -410,17 +353,7 @@ static long dp_savings(const uint8_t *W, size_t m) {
             nst++;
         }
     }
-    ret = (long)(m - (size_t)f[m]);
-done:
-    gfree(&mc);
-    free(flat);
-    free(f);
-    free(ss);
-    free(sv);
-    free(se);
-    free(hv);
-    free(he);
-    return ret;
+    return (long)(m - (size_t)f[m]);
 }
 
 int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap) {
@@ -464,7 +397,7 @@ int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap) {
             break;
         }
         /* G2 */
-        if (dp_savings(W, m) >= DP_SAV) {
+        if (dp_savings_ws(W, m, &ws) >= DP_SAV) {
             snprintf(reason, rcap, "lz-savings window@%ld", (long)s);
             rc = 1;
             break;
