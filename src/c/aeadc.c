@@ -3041,6 +3041,7 @@ static FILE *mk_temp(const char *dir, const char *tag, char **path_out,
     }
     FILE *f = fdopen(fd, "w+b"); /* spools are read back (seek/reverse) */
     if (!f) { close(fd); unlink(p); free(p); return NULL; }
+    (void)setvbuf(f, NULL, _IOFBF, 1 << 20);
     *path_out = p; return f;
 }
 static void temp_close_unlink(FILE *f, char *p) {
@@ -3151,6 +3152,7 @@ static void range_bounds(uint64_t fl, int has_off, long off,
  * nondeterministic mode, where bytes differ run to run anyway). */
 static int s_encrypt(FILE *inf, const char *inname, const char *outp,
                      const aead_enc_opt *o) {
+    (void)setvbuf(inf, NULL, _IOFBF, 1 << 20);
     p256_init();
     int profile = o->profile;
     if (profile < 0 || profile > 5) return fail("bad profile");
@@ -3564,6 +3566,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
     char *odir = NULL, *outpath_t = NULL;
     FILE *outf = NULL;
     uint8_t *auth = NULL;
+    (void)setvbuf(blobf, NULL, _IOFBF, 1 << 20);
     p256_init();
     struct stat bst;
     if (fstat(fileno(blobf), &bst) != 0 || bst.st_size < 0) {
@@ -4115,7 +4118,17 @@ static int do_encrypt(int argc, char **argv) {
     if (fnb) { o.nmacs = fnb; o.nmacs_len = fnn; }
     if (fsmacs && parse_key_value(fsmacs, &fmb, &fmn)) goto efin;
     if (fmb) { o.smacs = fmb; o.smacs_len = fmn; }
+    /* Streaming encrypt engages at >=64MiB input: below that the
+     * spool write+read passes cost more wall than the RAM they save
+     * (measured +21..41% at 10MiB), and the whole-buffer path keeps
+     * the parallel segment pool. Bytes identical either way. */
+    int use_stream = 0;
     if (inf && o.block_size <= 0xFFFFFFFFull) {
+        struct stat ist2;
+        use_stream = fstat(fileno(inf), &ist2) == 0 &&
+                     ist2.st_size >= (64 << 20);
+    }
+    if (use_stream) {
         if (s_encrypt(inf, in ? in : inspool, outp, &o)) goto efin;
     } else {
         uint8_t *b = NULL; size_t bl = 0;
