@@ -5,6 +5,7 @@
  * Derived from: quiz answers (A-001/PRE-001/PRE-002/A-007/A-008),
  * allow-listed OSS craft (A-006), own oracle runs. No vendor material.
  */
+#define _DARWIN_C_SOURCE 1
 #include <compression.h>
 #include <errno.h>
 #include <stdint.h>
@@ -17,6 +18,8 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 #include <zlib.h>
+#include <dirent.h>
+#include <fcntl.h>
 
 static int fails = 0;
 #define FAIL(...) do { fprintf(stderr, "aad: " __VA_ARGS__); fails = 1; } while (0)
@@ -442,6 +445,14 @@ typedef struct {
     /* resolved-once at parse, first-match (R06) */
     const Entry *e_typ, *e_pat, *e_dat, *e_xat, *e_lnk, *e_hlc;
     size_t dat_off, xat_off;
+    /* IO-01 streaming (large clean archives only): entries' raw bytes
+     * point into hdrcopy (owned per item), XAT blob is copied out,
+     * DAT bytes are supplied on demand from Src by inner offset. */
+    int streaming;
+    unsigned char *hdrcopy;
+    unsigned char *xat_copy;
+    size_t xat_copy_len;
+    size_t blobs_off_inner;
     /* parse-time only (offsets into arena; fixed up at end) */
     size_t eoff;
     size_t r_typ, r_pat, r_dat, r_xat, r_lnk, r_hlc;
@@ -657,9 +668,19 @@ static const Entry *find_ent(const Item *it, const char key[3]) {
 static const unsigned char *item_dat(const Item *it, size_t *len) {
     if (!it->e_dat) return NULL;
     *len = (size_t)it->e_dat->num;
+    /* streaming items: sentinel non-NULL (presence + len only); the
+     * bytes come from Src in extract's F-path. The short-item pointer
+     * arithmetic in extract is unreachable for streaming items
+     * (shortidx == -1 by construction). */
+    if (it->streaming) return (const unsigned char *)(uintptr_t)1;
     return it->blobs + it->dat_off;
 }
 static const unsigned char *item_xat(const Item *it, size_t *len) {
+    if (it->streaming) {
+        if (!it->e_xat) return NULL;
+        *len = it->xat_copy_len;
+        return it->xat_copy;
+    }
     if (!it->e_xat) return NULL;
     *len = (size_t)it->e_xat->num;
     return it->blobs + it->xat_off;
@@ -789,6 +810,363 @@ static void apply_rest(const char *target, const Item *it, int islink) {
         ts_from_raw(e->raw, e->rawlen, &ts);
         set_one_time(target, 0, ATTR_CMN_CRTIME, &ts, islink); /* best-effort */
     }
+}
+
+
+/* ---- IO-01 streaming source (large clean archives only) ----
+ * The outer block table is scanned with pread (no decode); inner
+ * ranges are supplied on demand: stored blocks by direct pread,
+ * compressed blocks via a one-block decode cache reusing
+ * decode_into_acc verbatim (same tri-state semantics). Nothing is
+ * emitted and nothing is created by this layer; try_streaming (below
+ * extract) falls back to the legacy whole-inner path on any anomaly
+ * detected before extract, and on a decode failure discovered during
+ * extract it cleans its created paths and reruns legacy. */
+#define STREAM_THRESH (16u * 1024u * 1024u)
+typedef struct {
+    size_t file_off; /* payload offset in archive file */
+    size_t comp;
+    uint32_t unc;
+    size_t inner_off;
+} SBlock;
+typedef struct Src {
+    int fd;
+    int kind;
+    SBlock *blocks;
+    size_t nblocks;
+    size_t inner_total;
+    Buf cache;
+    size_t cache_cap;
+    void *scr;
+    long cache_idx;
+    unsigned char *paybuf;
+    size_t paycap;
+    unsigned char *validated;
+    int decfailed;
+} Src;
+
+static int pread_exact(int fd, unsigned char *buf, size_t n, size_t off) {
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = pread(fd, buf + got, n - got, (off_t)(off + got));
+        if (r <= 0)
+            return -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+static long src_find_block(const Src *s, size_t off) {
+    size_t lo = 0, hi = s->nblocks;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (s->blocks[mid].inner_off + s->blocks[mid].unc <= off)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < s->nblocks ? (long)lo : -1;
+}
+
+static int src_block_decode(Src *s, size_t idx) {
+    const SBlock *b = &s->blocks[idx];
+    size_t got = 0;
+    int dr;
+    if (s->validated && s->validated[idx] && s->cache_idx == (long)idx)
+        return 0;
+    if (s->cache_idx == (long)idx)
+        return 0;
+    if (b->comp > s->paycap) {
+        unsigned char *nb = realloc(s->paybuf, b->comp);
+        if (!nb) {
+            s->decfailed = 1;
+            return -1;
+        }
+        s->paybuf = nb;
+        s->paycap = b->comp;
+    }
+    if (pread_exact(s->fd, s->paybuf, b->comp, b->file_off) != 0) {
+        s->decfailed = 1;
+        return -1;
+    }
+    s->cache.len = 0;
+    dr = decode_into_acc(s->kind, s->paybuf, b->comp, b->unc, &s->cache,
+                         &s->cache_cap, &s->scr, &got);
+    if (dr != 0) {
+        s->decfailed = 1;
+        return -1;
+    }
+    s->cache_idx = (long)idx;
+    if (s->validated)
+        s->validated[idx] = 1;
+    return 0;
+}
+
+static int src_read_range(Src *s, size_t off, unsigned char *dst, size_t len) {
+    while (len) {
+        long idx = src_find_block(s, off);
+        const SBlock *b;
+        size_t boff, take;
+        if (idx < 0) {
+            s->decfailed = 1;
+            return -1;
+        }
+        b = &s->blocks[idx];
+        boff = off - b->inner_off;
+        take = b->unc - boff;
+        if (take > len)
+            take = len;
+        if (b->comp == b->unc) {
+            if (pread_exact(s->fd, dst, take, b->file_off + boff) != 0) {
+                s->decfailed = 1;
+                return -1;
+            }
+            if (s->validated)
+                s->validated[idx] = 1;
+        } else {
+            if (src_block_decode(s, (size_t)idx) != 0)
+                return -1;
+            memcpy(dst, s->cache.data + boff, take);
+        }
+        dst += take;
+        off += take;
+        len -= take;
+    }
+    return 0;
+}
+
+/* 0 ok; -1 decode/read failure (s->decfailed set); -2 write failure. */
+static int src_write_range(Src *s, size_t off, size_t len, FILE *f) {
+    while (len) {
+        long idx = src_find_block(s, off);
+        const SBlock *b;
+        size_t boff, take;
+        if (idx < 0) {
+            s->decfailed = 1;
+            return -1;
+        }
+        b = &s->blocks[idx];
+        boff = off - b->inner_off;
+        take = b->unc - boff;
+        if (take > len)
+            take = len;
+        if (b->comp == b->unc) {
+            size_t done = 0;
+            if (s->validated)
+                s->validated[idx] = 1;
+            while (done < take) {
+                unsigned char chunk[65536];
+                size_t want = take - done < sizeof chunk
+                                  ? take - done
+                                  : sizeof chunk;
+                if (pread_exact(s->fd, chunk, want,
+                                b->file_off + boff + done) != 0) {
+                    s->decfailed = 1;
+                    return -1;
+                }
+                if (fwrite(chunk, 1, want, f) != want)
+                    return -2;
+                done += want;
+            }
+        } else {
+            if (src_block_decode(s, (size_t)idx) != 0)
+                return -1;
+            if (fwrite(s->cache.data + boff, 1, take, f) != take)
+                return -2;
+        }
+        off += take;
+        len -= take;
+    }
+    return 0;
+}
+
+/* Validate every block not already decoded-and-validated during the
+ * header/write sweeps. Stored blocks cannot fail (identity decode in
+ * decode_into_acc). -1 on first failure (order-free: the legacy
+ * rerun replays the exact first-failure semantics). */
+static int src_validate_rest(Src *s) {
+    size_t i;
+    for (i = 0; i < s->nblocks; i++) {
+        if (s->validated && s->validated[i])
+            continue;
+        if (s->blocks[i].comp == s->blocks[i].unc) {
+            if (s->validated)
+                s->validated[i] = 1;
+            continue;
+        }
+        if (src_block_decode(s, i) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static void free_stream_items(Item *arr, size_t n, Entry *arena) {
+    size_t i;
+    if (arr)
+        for (i = 0; i < n; i++) {
+            free(arr[i].hdrcopy);
+            free(arr[i].xat_copy);
+        }
+    free(arr);
+    free(arena);
+}
+
+/* Clean-only inner parse over Src: every item must parse fully and
+ * tile the inner exactly (the checks mirror parse_inner's). Any
+ * anomaly returns -1 with everything freed (caller falls back to the
+ * legacy path, which reproduces the exact error classes). Emits
+ * nothing, creates nothing. */
+static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
+                             Entry **arena_out) {
+    size_t total = s->inner_total, pos = 0, cap = 0, cnt = 0;
+    Entry *arena = NULL;
+    size_t arena_len = 0, arena_cap = 0;
+    Item *arr = NULL;
+    Item cur;
+    int have_cur = 0;
+    memset(&cur, 0, sizeof cur);
+    while (pos < total) {
+        unsigned char first6[6];
+        size_t hsize, end, pp;
+        unsigned char *hdr;
+        size_t blen = 0;
+        int wrap = 0;
+        if (pos + 6 > total)
+            goto anomaly;
+        if (src_read_range(s, pos, first6, 6) != 0)
+            goto anomaly;
+        if (rd32le(first6) != MG_AA01 && rd32le(first6) != MG_YAA1)
+            goto anomaly;
+        hsize = rd16le(first6 + 4);
+        if (hsize < 6)
+            goto anomaly;
+        end = pos + hsize;
+        if (end > total)
+            goto anomaly;
+        hdr = malloc(hsize);
+        if (!hdr)
+            goto anomaly;
+        have_cur = 1;
+        memset(&cur, 0, sizeof cur);
+        cur.hdrcopy = hdr;
+        if (src_read_range(s, pos, hdr, hsize) != 0)
+            goto anomaly;
+        cur.streaming = 1;
+        cur.blobs = NULL;
+        cur.blobs_off_inner = end;
+        cur.eoff = arena_len;
+        cur.r_typ = cur.r_pat = cur.r_dat = cur.r_xat = cur.r_lnk =
+            cur.r_hlc = (size_t)-1;
+        pp = 6;
+        while (pp < hsize) {
+            Entry e;
+            int w;
+            if (pp + 4 > hsize)
+                goto anomaly;
+            memcpy(e.key, hdr + pp, 3);
+            e.st = hdr[pp + 3];
+            e.tag = rd32le(hdr + pp);
+            pp += 4;
+            w = entry_val_len(e.st, hdr + pp, hsize - pp, &e.num, &e.raw,
+                              &e.rawlen);
+            if (w < 0)
+                goto anomaly;
+            pp += (size_t)w;
+            {
+                uint32_t km = e.tag & 0xFFFFFFu;
+                int isblob = (e.st == 'A' || e.st == 'B' || e.st == 'C') &&
+                             km != K_TYP;
+                if (cur.r_typ == (size_t)-1 && km == K_TYP)
+                    cur.r_typ = arena_len;
+                if (cur.r_pat == (size_t)-1 && km == K_PAT)
+                    cur.r_pat = arena_len;
+                if (cur.r_lnk == (size_t)-1 && km == K_LNK)
+                    cur.r_lnk = arena_len;
+                if (cur.r_hlc == (size_t)-1 && km == K_HLC)
+                    cur.r_hlc = arena_len;
+                if (isblob) {
+                    if (cur.r_dat == (size_t)-1 && km == K_DAT) {
+                        cur.r_dat = arena_len;
+                        cur.dat_off = blen;
+                    }
+                    if (cur.r_xat == (size_t)-1 && km == K_XAT) {
+                        cur.r_xat = arena_len;
+                        cur.xat_off = blen;
+                    }
+                    if (!wrap) {
+                        if (e.num > (uint64_t)((size_t)-1 - blen))
+                            wrap = 1;
+                        else
+                            blen += (size_t)e.num;
+                    }
+                }
+            }
+            if (arena_len == arena_cap) {
+                arena_cap = arena_cap ? arena_cap * 2 : 64;
+                Entry *na = realloc(arena, arena_cap * sizeof *na);
+                if (!na)
+                    goto anomaly;
+                arena = na;
+            }
+            arena[arena_len++] = e;
+            cur.nents++;
+        }
+        if (pp != hsize)
+            goto anomaly;
+        if (wrap || blen > (size_t)-1 - end)
+            goto anomaly;
+        if (end + blen > total)
+            goto anomaly;
+        cur.bloblen = blen;
+        if (cur.r_xat != (size_t)-1) {
+            uint64_t xl = arena[cur.r_xat].num;
+            if (xl > (uint64_t)total)
+                goto anomaly;
+            if (xl) {
+                cur.xat_copy = malloc((size_t)xl);
+                if (!cur.xat_copy)
+                    goto anomaly;
+                if (src_read_range(s, end + cur.xat_off, cur.xat_copy,
+                                   (size_t)xl) != 0)
+                    goto anomaly;
+                cur.xat_copy_len = (size_t)xl;
+            }
+        }
+        if (cnt == cap) {
+            cap = cap ? cap * 2 : 16;
+            Item *na = realloc(arr, cap * sizeof *na);
+            if (!na)
+                goto anomaly;
+            arr = na;
+        }
+        arr[cnt++] = cur;
+        have_cur = 0;
+        pos = end + blen;
+    }
+    if (arr) {
+        size_t i;
+        for (i = 0; i < cnt; i++) {
+            Item *it = &arr[i];
+            it->ents = arena ? arena + it->eoff : NULL;
+            it->e_typ = it->r_typ == (size_t)-1 ? NULL : arena + it->r_typ;
+            it->e_pat = it->r_pat == (size_t)-1 ? NULL : arena + it->r_pat;
+            it->e_dat = it->r_dat == (size_t)-1 ? NULL : arena + it->r_dat;
+            it->e_xat = it->r_xat == (size_t)-1 ? NULL : arena + it->r_xat;
+            it->e_lnk = it->r_lnk == (size_t)-1 ? NULL : arena + it->r_lnk;
+            it->e_hlc = it->r_hlc == (size_t)-1 ? NULL : arena + it->r_hlc;
+        }
+    }
+    *items_out = arr;
+    *nitems_out = cnt;
+    *arena_out = arena;
+    return 0;
+anomaly:
+    if (have_cur) {
+        free(cur.hdrcopy);
+        free(cur.xat_copy);
+    }
+    free_stream_items(arr, cnt, arena);
+    return -1;
 }
 
 /* ---- extract ---- */
@@ -999,7 +1377,8 @@ static int safe_join(const char *root, size_t rootlen,
 static int extract(const Item *items, size_t nitems, const char *root,
                      int fcls, int fsub, size_t shortidx, int midchain,
                      int shortpresent, unsigned long long whole,
-                     size_t shortend, unsigned long long obs, int mfkind) {
+                     size_t shortend, unsigned long long obs, int mfkind,
+                     Src *src) {
     (void)obs;
     (void)mfkind;
     size_t rootlen = strlen(root);
@@ -1336,7 +1715,14 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     FAIL("open %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
-                if (dl && fwrite(dd, 1, dl, f) != dl) {
+                int wfail = 0;
+                if (dl && it->streaming)
+                    wfail = src_write_range(src, it->blobs_off_inner +
+                                                     it->dat_off,
+                                             dl, f) != 0;
+                else if (dl && fwrite(dd, 1, dl, f) != dl)
+                    wfail = 1;
+                if (wfail) {
                     fclose(f); FAIL("write %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
@@ -1675,8 +2061,343 @@ static int extract(const Item *items, size_t nitems, const char *root,
     return fails ? 1 : 0;
 }
 
+
+/* ---- IO-01 streaming driver ----
+ * try_streaming returns >=0 for a final rc, or -1 to run the legacy
+ * whole-inner path untouched. The legacy path covers: small archives
+ * (<= STREAM_THRESH inner), every corrupt/anomalous shape detected
+ * before extract (bad prefix, truncated/badval block table, dirty
+ * inner parse, DAT-block decode failure found by post-validation),
+ * and anything surprising. Post-extract fallback (decode failure
+ * during extract's DAT writes, or in blocks extract never touched):
+ * stderr capture is discarded, paths created by the streaming
+ * extract that did not exist before it are removed, and the legacy
+ * path reruns from that tree. Known residual divergence, only when
+ * a streaming write truncated a PRE-EXISTING file at the short-item
+ * path of a midchain archive (legacy then leaves the truncated
+ * file): accepted and documented in the lane summary; all battery
+ * shapes are below the threshold and never enter this path. */
+typedef struct {
+    char **v;
+    size_t n, cap;
+} PathSet;
+
+static int ps_push(PathSet *ps, char *path) {
+    if (ps->n == ps->cap) {
+        size_t nc = ps->cap ? ps->cap * 2 : 32;
+        char **nv = realloc(ps->v, nc * sizeof *nv);
+        if (!nv)
+            return -1;
+        ps->v = nv;
+        ps->cap = nc;
+    }
+    ps->v[ps->n++] = path;
+    return 0;
+}
+
+static int cmp_strp(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static int ps_contains(const PathSet *ps, const char *path) {
+    const char *key = path;
+    if (!ps->n)
+        return 0;
+    return bsearch(&key, ps->v, ps->n, sizeof *ps->v, cmp_strp) != NULL;
+}
+
+static void ps_free(PathSet *ps) {
+    size_t i;
+    for (i = 0; i < ps->n; i++)
+        free(ps->v[i]);
+    free(ps->v);
+    ps->v = NULL;
+    ps->n = ps->cap = 0;
+}
+
+static char *path_join2(const char *a, const char *b) {
+    size_t na = strlen(a), nb = strlen(b);
+    char *out = malloc(na + 1 + nb + 1);
+    if (!out)
+        return NULL;
+    memcpy(out, a, na);
+    out[na] = '/';
+    memcpy(out + na + 1, b, nb + 1);
+    return out;
+}
+
+static int snap_walk(const char *dir, PathSet *ps) {
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    if (!d)
+        return 0; /* missing/unreadable root: snapshot stays empty */
+    while ((de = readdir(d)) != NULL) {
+        char *child;
+        struct stat st;
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+            continue;
+        child = path_join2(dir, de->d_name);
+        if (!child) {
+            closedir(d);
+            return -1;
+        }
+        if (ps_push(ps, child) != 0) {
+            free(child);
+            closedir(d);
+            return -1;
+        }
+        if (!lstat(child, &st) && S_ISDIR(st.st_mode))
+            if (snap_walk(child, ps) != 0) {
+                closedir(d);
+                return -1;
+            }
+    }
+    closedir(d);
+    return 0;
+}
+
+static void clean_walk(const char *dir, const PathSet *keep) {
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    char **kids = NULL;
+    size_t n = 0, cap = 0, i;
+    if (!d)
+        return;
+    while ((de = readdir(d)) != NULL) {
+        char *child;
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+            continue;
+        child = path_join2(dir, de->d_name);
+        if (!child)
+            continue;
+        if (n == cap) {
+            size_t nc = cap ? cap * 2 : 16;
+            char **nv = realloc(kids, nc * sizeof *nv);
+            if (!nv) {
+                free(child);
+                continue;
+            }
+            kids = nv;
+            cap = nc;
+        }
+        kids[n++] = child;
+    }
+    closedir(d);
+    for (i = 0; i < n; i++) {
+        struct stat st;
+        int isdir = !lstat(kids[i], &st) && S_ISDIR(st.st_mode);
+        if (isdir) {
+            clean_walk(kids[i], keep);
+            if (!ps_contains(keep, kids[i]))
+                rmdir(kids[i]);
+        } else if (!ps_contains(keep, kids[i])) {
+            unlink(kids[i]);
+        }
+        free(kids[i]);
+    }
+    free(kids);
+}
+
+/* stderr capture around streaming extract (tmpfile, same shape as
+ * the cli encode capture): discarded on fallback, replayed verbatim
+ * on success. Captured bytes are diagnostics only (no payload). */
+static int cap_begin(FILE **tmp_out, int *saved_out) {
+    FILE *tmp = tmpfile();
+    int saved;
+    if (!tmp)
+        return -1;
+    saved = dup(STDERR_FILENO);
+    if (saved < 0) {
+        fclose(tmp);
+        return -1;
+    }
+    fflush(stderr);
+    if (dup2(fileno(tmp), STDERR_FILENO) < 0) {
+        close(saved);
+        fclose(tmp);
+        return -1;
+    }
+    *tmp_out = tmp;
+    *saved_out = saved;
+    return 0;
+}
+
+static void cap_restore(FILE *tmp, int saved) {
+    fflush(stderr);
+    dup2(saved, STDERR_FILENO);
+    close(saved);
+    (void)tmp;
+}
+
+static void cap_replay(FILE *tmp, int saved) {
+    int fd;
+    char buf[8192];
+    ssize_t n;
+    (void)tmp;
+    fd = fileno(tmp);
+    cap_restore(tmp, saved);
+    if (fd < 0 || lseek(fd, 0, SEEK_SET) < 0)
+        return;
+    while ((n = read(fd, buf, sizeof buf)) > 0) {
+        size_t w = 0;
+        while (w < (size_t)n) {
+            ssize_t k = write(STDERR_FILENO, buf + w, (size_t)n - w);
+            if (k <= 0)
+                break;
+            w += (size_t)k;
+        }
+        if (w < (size_t)n)
+            break;
+    }
+}
+
+static void src_free(Src *s) {
+    free(s->blocks);
+    free(s->cache.data);
+    free(s->scr);
+    free(s->paybuf);
+    free(s->validated);
+}
+
+static int try_streaming(const char *path, const char *root) {
+    int fd = open(path, O_RDONLY);
+    struct stat st;
+    Src s;
+    Item *items = NULL;
+    Entry *arena = NULL;
+    size_t nitems = 0, filesz;
+    PathSet snap;
+    FILE *cap = NULL;
+    int saved = -1, erc, bad;
+    if (fd < 0)
+        return -1;
+    memset(&s, 0, sizeof s);
+    s.fd = fd;
+    s.cache_idx = -1;
+    memset(&snap, 0, sizeof snap);
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
+        goto fallback;
+    filesz = (size_t)st.st_size;
+    {
+        unsigned char pre[12];
+        uint32_t mg;
+        if (filesz < 6)
+            goto fallback;
+        if (pread_exact(fd, pre, 6, 0) != 0)
+            goto fallback;
+        mg = rd32le(pre);
+        if (mg == MG_AA01 || mg == MG_YAA1) {
+            s.kind = 0;
+            s.blocks = malloc(sizeof *s.blocks);
+            if (!s.blocks)
+                goto fallback;
+            s.blocks[0].file_off = 0;
+            s.blocks[0].comp = filesz;
+            s.blocks[0].unc = (uint32_t)filesz;
+            s.blocks[0].inner_off = 0;
+            s.nblocks = 1;
+            s.inner_total = filesz;
+            if (filesz > 0xFFFFFFFFu)
+                goto fallback; /* unc field width; legacy handles */
+        } else {
+            uint64_t bsize, inner = 0;
+            size_t off = 12, capb = 0;
+            int kind = pbz_kind(mg);
+            if (filesz < 12 || kind == PBZ_UNKNOWN)
+                goto fallback;
+            if (pread_exact(fd, pre + 6, 6, 6) != 0)
+                goto fallback;
+            bsize = rd64be(pre + 4);
+            if (bsize == 0 || bsize > 0x8000000ULL)
+                goto fallback;
+            s.kind = kind;
+            while (off < filesz) {
+                unsigned char hb[16];
+                uint64_t raw, pay;
+                if (off + 16 > filesz)
+                    goto fallback;
+                if (pread_exact(fd, hb, 16, off) != 0)
+                    goto fallback;
+                raw = rd64be(hb);
+                pay = rd64be(hb + 8);
+                if (raw > bsize || pay > bsize)
+                    goto fallback;
+                if (off + 16 + (size_t)pay > filesz)
+                    goto fallback;
+                if (s.nblocks == capb) {
+                    size_t nc = capb ? capb * 2 : 64;
+                    SBlock *nb = realloc(s.blocks, nc * sizeof *nb);
+                    if (!nb)
+                        goto fallback;
+                    s.blocks = nb;
+                    capb = nc;
+                }
+                s.blocks[s.nblocks].file_off = off + 16;
+                s.blocks[s.nblocks].comp = (size_t)pay;
+                s.blocks[s.nblocks].unc = (uint32_t)raw;
+                s.blocks[s.nblocks].inner_off = (size_t)inner;
+                s.nblocks++;
+                inner += raw;
+                off += 16 + (size_t)pay;
+            }
+            s.inner_total = (size_t)inner;
+        }
+    }
+    if (s.inner_total <= STREAM_THRESH)
+        goto fallback;
+    s.validated = calloc(s.nblocks ? s.nblocks : 1, 1);
+    if (!s.validated)
+        goto fallback;
+    if (parse_stream_pass(&s, &items, &nitems, &arena) != 0)
+        goto fallback;
+    if (snap_walk(root, &snap) != 0) {
+        ps_free(&snap);
+        goto fallback_items;
+    }
+    if (snap.n)
+        qsort(snap.v, snap.n, sizeof *snap.v, cmp_strp);
+    if (cap_begin(&cap, &saved) != 0) {
+        ps_free(&snap);
+        goto fallback_items;
+    }
+    erc = extract(items, nitems, root, 0, 0, (size_t)-1, 0, 0,
+                  (unsigned long long)s.inner_total, 0, 0, -1, &s);
+    bad = s.decfailed;
+    if (!bad && src_validate_rest(&s) != 0)
+        bad = 1;
+    if (bad) {
+        cap_restore(cap, saved);
+        fclose(cap);
+        fails = 0;
+        clean_walk(root, &snap);
+        ps_free(&snap);
+        free_stream_items(items, nitems, arena);
+        src_free(&s);
+        close(fd);
+        return -1;
+    }
+    cap_replay(cap, saved);
+    fclose(cap);
+    ps_free(&snap);
+    free_stream_items(items, nitems, arena);
+    src_free(&s);
+    close(fd);
+    return erc ? 1 : 0;
+fallback_items:
+    free_stream_items(items, nitems, arena);
+fallback:
+    src_free(&s);
+    close(fd);
+    return -1;
+}
+
 int aad_main(int argc, char **argv) {
     if (argc != 3) { fprintf(stderr, "usage: aad IN.aar OUTDIR\n"); return 2; }
+    {
+        int sr = try_streaming(argv[1], argv[2]);
+        if (sr >= 0)
+            return sr;
+    }
     Buf file = { NULL, 0, 0 }, inner = { NULL, 0, 0 };
     Item *items = NULL;
     Entry *earena = NULL;
@@ -1699,7 +2420,7 @@ int aad_main(int argc, char **argv) {
                       shortavail + 0ULL >= (mf.kcut > 0 ? mf.kcut - 1 : 0) *
                       65536ULL;
         extract(items, nitems, argv[2], fcls, fsub, shortidx, 1, present,
-                mf.whole, shortend, obs, mf.kind);
+                mf.whole, shortend, obs, mf.kind, NULL);
         emit_midblob(&mf);
         /* TIP2e M1: modal x2 tails, except short-whole (<512K:
          * mc2/mc3 x0) and kcut==1 any-kind (tp1a/b + m2th1
@@ -1716,7 +2437,7 @@ int aad_main(int argc, char **argv) {
                       shortavail + 0ULL >= (nblocks > 0 ? nblocks - 1 : 0) *
                       65536ULL;
         if (extract(items, nitems, argv[2], fcls, fsub, shortidx, 0, present,
-                    (unsigned long long)inner.len, shortend, obs, -1))
+                    (unsigned long long)inner.len, shortend, obs, -1, NULL))
             goto out;
     }
     rc = 0;
