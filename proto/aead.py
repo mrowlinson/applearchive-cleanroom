@@ -19,6 +19,7 @@ import importlib.util
 import io
 import lzma
 import os
+import stat
 import struct
 import sys
 import tempfile
@@ -402,7 +403,7 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
         raise FmtErr("bad checksum alg")
     if segsz > (256 << 20):
         raise FmtErr("segment size wrong")
-    if range_off is not None and not 0 <= range_off <= orig:
+    if range_off is not None and range_off < 0:
         raise FmtErr("bad range offset")
     if range_size is not None and range_size < 0:
         raise FmtErr("bad range size")
@@ -894,12 +895,9 @@ def parse_size(s):
     return n
 
 
-def _strip_one_eol(raw):
-    if raw.endswith(b"\r\n"):
-        return raw[:-2]
-    if raw.endswith(b"\n") or raw.endswith(b"\r"):
-        return raw[:-1]
-    return raw
+def _strip_trailing_eol(raw):
+    # Oracle pwfile: all trailing CR/LF bytes stripped (2nl/crlf cells).
+    return raw.rstrip(b"\r\n")
 
 
 def load_key_args(a, recip_name, sign_name):
@@ -920,7 +918,7 @@ def load_key_args(a, recip_name, sign_name):
         if not a.password_file:
             raise FmtErr("empty password-file path")
         with open(a.password_file, "rb") as fh:
-            praw = _strip_one_eol(fh.read())
+            praw = _strip_trailing_eol(fh.read())
         # Raw bytes, no text gate (C load_password_file mirror);
         # empty file -> pw stays None -> "password required" downstream.
         if praw:
@@ -1005,6 +1003,19 @@ def _write_output(path, out):
     # leaves a truncated file at the target path.
     if path is None:
         sys.stdout.buffer.write(out)
+        return
+    # Existing non-regular, non-link targets (/dev/null chrdev, fifo):
+    # cannot mkstemp beside them nor os.replace onto them. Write
+    # directly; `out` is already fully decrypted/validated, so
+    # corrupt-input cells to /dev/null still fail before this point.
+    try:
+        _st = os.lstat(path)
+    except OSError:
+        _st = None
+    if (_st is not None and not stat.S_ISREG(_st.st_mode)
+            and not stat.S_ISLNK(_st.st_mode)):
+        with open(path, "wb") as fh:
+            fh.write(out)
         return
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".aead-out-", dir=d)
