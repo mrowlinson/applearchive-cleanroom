@@ -44,6 +44,7 @@ typedef struct {
     const char *password;   /* NULL = absent; "" treated as absent (falsy) */
     int has_range_off; long range_off;
     int has_range_size; long range_size;
+    int threads; /* 0=absent (online cores, cap 8); 1..64 as given */
 } aead_dec_opt;
 
 typedef struct {
@@ -61,6 +62,7 @@ typedef struct {
     const uint8_t *salt; size_t salt_len;  /* 32B or NULL */
     const uint8_t *nmacs; size_t nmacs_len;   /* multiples of 32 or NULL */
     const uint8_t *smacs; size_t smacs_len;
+    int threads; /* 0=absent (online cores, cap 8); 1..64 as given */
 } aead_enc_opt;
 
 int aead_decrypt(const uint8_t *blob, size_t blob_len,

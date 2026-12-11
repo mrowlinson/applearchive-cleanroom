@@ -6,20 +6,101 @@
 #include <CommonCrypto/CommonHMAC.h>
 #include <compression.h>
 #include <lzma.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <zlib.h>
 
 char aead_err[256];
 
 #include <stdarg.h>
+/* Error text is captured per-thread (TLS) so parallel segment workers
+ * never race on aead_err; fail() also mirrors to the global under a
+ * mutex, keeping serial-path reads of aead_err byte-identical. The
+ * winning (lowest-index) segment error is re-set on the main thread
+ * at join via err_set_tls(). */
+static _Thread_local char tls_err[256];
+static pthread_mutex_t err_mu = PTHREAD_MUTEX_INITIALIZER;
 static int fail(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
-    vsnprintf(aead_err, sizeof aead_err, fmt, ap); va_end(ap);
+    vsnprintf(tls_err, sizeof tls_err, fmt, ap); va_end(ap);
+    pthread_mutex_lock(&err_mu);
+    memcpy(aead_err, tls_err, sizeof tls_err);
+    pthread_mutex_unlock(&err_mu);
     return -1;
+}
+static void err_set_tls(const char *s) {
+    snprintf(tls_err, sizeof tls_err, "%s", s);
+    pthread_mutex_lock(&err_mu);
+    memcpy(aead_err, tls_err, sizeof tls_err);
+    pthread_mutex_unlock(&err_mu);
+}
+
+/* --threads sanitize/resolve (same semantics as aae encode): garbage
+ * or <=0 (as parsed here) -> 1 serial; >64 -> 64; 0/absent in the
+ * opt structs -> online cores capped at 8. Bytes never depend on N. */
+static int thr_sanitize(const char *s) {
+    char *e = NULL;
+    long v = strtol(s, &e, 10);
+    if (e == s || !e || *e) return 1;
+    if (v <= 0) return 1;
+    if (v > 64) v = 64;
+    return (int)v;
+}
+static int thr_resolve(int given) {
+    if (given > 0) return given > 64 ? 64 : given;
+    if (given < 0) return 1;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 1;
+    if (n > 8) n = 8;
+    return (int)n;
+}
+
+/* Index-dispatched segment pool: tasks write only their own index
+ * slot, so results are thread-count invariant by construction. */
+typedef void (*seg_task_fn)(void *ctx, size_t i);
+typedef struct {
+    seg_task_fn fn;
+    void *ctx;
+    size_t n;
+    _Atomic size_t next;
+} seg_pool;
+static void *seg_pool_worker(void *arg) {
+    seg_pool *p = arg;
+    for (;;) {
+        size_t i =
+            atomic_fetch_add_explicit(&p->next, 1, memory_order_relaxed);
+        if (i >= p->n) break;
+        p->fn(p->ctx, i);
+    }
+    return NULL;
+}
+static void seg_run(seg_task_fn fn, void *ctx, size_t n, int nthreads) {
+    if (n == 0) return;
+    if (nthreads <= 1 || n <= 1) {
+        for (size_t i = 0; i < n; i++) fn(ctx, i);
+        return;
+    }
+    seg_pool p;
+    p.fn = fn;
+    p.ctx = ctx;
+    p.n = n;
+    atomic_init(&p.next, 0);
+    size_t want = (size_t)nthreads < n ? (size_t)nthreads : n;
+    pthread_t tids[64];
+    size_t created = 0;
+    for (size_t t = 1; t < want; t++) {
+        if (pthread_create(&tids[created], NULL, seg_pool_worker, &p) != 0)
+            break;
+        created++;
+    }
+    seg_pool_worker(&p);
+    for (size_t t = 0; t < created; t++) pthread_join(tids[t], NULL);
 }
 
 /* ---------- growable buffer ---------- */
@@ -1290,9 +1371,91 @@ static int check_password(const char *pw) {
     return 0;
 }
 
+/* Per-segment decrypt task (dec_ver + decomp + cksum): identical
+ * step order/messages to the serial loop; failures recorded per
+ * index (code + TLS-captured message) for lowest-index-wins at join.
+ * fcodes: 1 truncated span, 2 dec_ver, 3 decomp, 4 size, 5 cksum
+ * call, 6 checksum mismatch. prkck/sms/sh/blob are read-only here. */
+typedef struct {
+    const uint8_t *blob;
+    size_t data_start;
+    const size_t *offs;
+    const char *trunc;
+    const uint8_t *sh;
+    size_t shsz;
+    const uint8_t *sms;
+    uint8_t prkck[32];
+    size_t ks;
+    char comp;
+    int ckalg;
+    uint8_t **plains;
+    size_t *plainls;
+    int *fcodes;
+    char (*errs)[256];
+} dec_seg_job;
+static void dec_seg_task(void *ctx, size_t idx) {
+    dec_seg_job *j = ctx;
+    uint32_t i = (uint32_t)idx;
+    const uint8_t *e = j->sh + j->shsz * i;
+    uint32_t osz = get32le(e), csz = get32le(e + 4);
+    const uint8_t *want_ck = e + 8;
+    if (j->trunc[idx]) {
+        j->fcodes[idx] = 1;
+        return;
+    }
+    const uint8_t *data = j->blob + j->data_start + j->offs[idx];
+    uint8_t sk[80];
+    kd_segkey_prk(j->prkck, i, j->ks, sk);
+    uint8_t *seg = NULL;
+    size_t segl = 0;
+    int rc = dec_ver(sk, j->ks, data, csz, NULL, 0,
+                     j->sms + 32 * (size_t)i, &seg, &segl);
+    memset(sk, 0, 80);
+    if (rc) {
+        j->fcodes[idx] = 2;
+        snprintf(j->errs[idx], 256, "%s", tls_err);
+        return;
+    }
+    uint8_t *plain = NULL;
+    size_t plainl = 0;
+    if (j->comp == '-' || osz > csz) {
+        if (decomp_owned(j->comp, seg, segl, osz, &plain, &plainl)) {
+            j->fcodes[idx] = 3;
+            snprintf(j->errs[idx], 256, "%s", tls_err);
+            return;
+        }
+    } else {
+        plain = seg;
+        plainl = segl;
+    }
+    if (plainl != osz) {
+        free(plain);
+        j->fcodes[idx] = 4;
+        return;
+    }
+    uint8_t ckout[32];
+    size_t cklen = 0;
+    if (cksum(j->ckalg, plain, plainl, ckout, &cklen)) {
+        free(plain);
+        j->fcodes[idx] = 5;
+        snprintf(j->errs[idx], 256, "%s", tls_err);
+        return;
+    }
+    uint32_t dfr = 0;
+    for (size_t k = 0; k < cklen; k++) dfr |= ckout[k] ^ want_ck[k];
+    if (dfr) {
+        free(plain);
+        j->fcodes[idx] = 6;
+        return;
+    }
+    j->plains[idx] = plain;
+    j->plainls[idx] = plainl;
+}
+
 int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                  uint8_t **out, size_t *out_len) {
     p256_init();
+    int nnt = thr_resolve(o->threads);
     cur c = {blob, blen, 0};
     const uint8_t *hdr, *auth, *sig, *pub, *salt, *rmac, *rdata, *cmac;
     if (cread(&c, 12, &hdr) || memcmp(hdr, "AEA1", 4))
@@ -1451,62 +1614,119 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
         memset(chk, 0, 80);
         (void)shl;
         uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
-        for (uint32_t i = 0; i < segper; i++) {
-            const uint8_t *e = sh + shsz * i;
-            uint32_t osz = get32le(e), csz = get32le(e + 4);
-            const uint8_t *want_ck = e + 8;
-            const uint8_t *data;
-            if (cread(&c, csz, &data)) {
-                free(sh); bfree(&obuf); return fail("truncated segment");
+        if (segper) {
+            /* Segments run in parallel only after the cluster header
+             * tag verified above (no plaintext released before it,
+             * as serial). Only segments up to the first cumulative
+             * header osz reaching orig are processed (serial
+             * early-return point); failures join in index order --
+             * lowest index wins with the serial message, matching
+             * serial first-failure verdicts exactly. Header/KD/EC/
+             * scrypt work stays serial around this. */
+            size_t data_start = c.pos;
+            size_t have0 = obuf.n;
+            size_t *offs = malloc(segper * sizeof *offs);
+            char *trunc = calloc(segper, 1);
+            uint8_t **plains = calloc(segper, sizeof *plains);
+            size_t *plainls = calloc(segper, sizeof *plainls);
+            int *fcodes = calloc(segper, sizeof *fcodes);
+            char (*errs)[256] = calloc(segper, sizeof *errs);
+            if (!offs || !trunc || !plains || !plainls || !fcodes ||
+                !errs) {
+                free(offs); free(trunc); free(plains); free(plainls);
+                free(fcodes); free(errs);
+                free(sh); bfree(&obuf); return fail("out of memory");
             }
-            uint8_t sk[80]; kd_segkey_prk(prkck, i, kd.ks, sk);
-            uint8_t *seg = NULL; size_t segl = 0;
-            int rc = dec_ver(sk, kd.ks, data, csz, NULL, 0,
-                             sms + 32 * (size_t)i, &seg, &segl);
-            memset(sk, 0, 80);
-            if (rc) { free(sh); bfree(&obuf); return -1; }
-            uint8_t *plain = NULL; size_t plainl = 0;
-            if (comp == '-' || osz > csz) {
-                if (decomp_owned(comp, seg, segl, osz, &plain, &plainl)) {
+            size_t need = segper, cum = 0;
+            uint64_t csum = 0;
+            for (uint32_t i = 0; i < segper; i++) {
+                const uint8_t *e = sh + shsz * i;
+                uint32_t osz_i = get32le(e), csz_i = get32le(e + 4);
+                size_t avail = 0;
+                offs[i] = cum;
+                if (data_start + cum <= blen)
+                    avail = blen - data_start - cum;
+                else
+                    trunc[i] = 1;
+                if ((size_t)csz_i > avail) trunc[i] = 1;
+                cum += csz_i;
+                csum += osz_i;
+                if (need == segper && have0 + csum >= orig) need = i + 1;
+            }
+            dec_seg_job job;
+            job.blob = blob;
+            job.data_start = data_start;
+            job.offs = offs;
+            job.trunc = trunc;
+            job.sh = sh;
+            job.shsz = shsz;
+            job.sms = sms;
+            memcpy(job.prkck, prkck, 32);
+            job.ks = kd.ks;
+            job.comp = comp;
+            job.ckalg = ckalg;
+            job.plains = plains;
+            job.plainls = plainls;
+            job.fcodes = fcodes;
+            job.errs = errs;
+            seg_run(dec_seg_task, &job, need, nnt);
+            for (size_t i = 0; i < need; i++) {
+                if (!fcodes[i]) continue;
+                if (fcodes[i] == 1)
+                    err_set_tls("truncated segment");
+                else if (fcodes[i] == 4)
+                    err_set_tls("segment size wrong");
+                else if (fcodes[i] == 6)
+                    err_set_tls("checksum wrong");
+                else
+                    err_set_tls(errs[i]);
+                for (size_t k = 0; k < need; k++) free(plains[k]);
+                free(offs); free(trunc); free(plains); free(plainls);
+                free(fcodes); free(errs);
+                free(sh); bfree(&obuf); return -1;
+            }
+            for (size_t i = 0; i < need; i++) {
+                if (bput(&obuf, plains[i], plainls[i])) {
+                    free(plains[i]);
+                    for (size_t k = i + 1; k < need; k++) free(plains[k]);
+                    free(offs); free(trunc); free(plains);
+                    free(plainls); free(fcodes); free(errs);
                     free(sh); bfree(&obuf); return -1;
                 }
-            } else { plain = seg; plainl = segl; }
-            if (plainl != osz) {
-                free(plain); free(sh); bfree(&obuf);
-                return fail("segment size wrong");
+                free(plains[i]);
+                plains[i] = NULL;
             }
-            uint8_t ckout[32]; size_t cklen = 0;
-            if (cksum(ckalg, plain, plainl, ckout, &cklen)) {
-                free(plain); free(sh); bfree(&obuf); return -1;
-            }
-            /* constant-time compare for stored checksums */
-            uint32_t dfr = 0;
-            for (size_t k = 0; k < cklen; k++) dfr |= ckout[k] ^ want_ck[k];
-            if (dfr) {
-                free(plain); free(sh); bfree(&obuf);
-                return fail("checksum wrong");
-            }
-            if (bput(&obuf, plain, plainl)) {
-                free(plain); free(sh); bfree(&obuf); return -1;
-            }
-            free(plain);
             if (obuf.n >= orig) {
-                size_t padstart = c.pos;
+                size_t padstart = data_start + offs[need - 1] +
+                    get32le(sh + shsz * (need - 1) + 4);
+                int failed = 0;
                 if (arc > padstart) {
-                    uint8_t m[32]; hmac_sha256(padkey, 32, blob + padstart,
-                                              arc - padstart, m);
+                    uint8_t m[32];
+                    hmac_sha256(padkey, 32, blob + padstart,
+                                arc - padstart, m);
                     uint32_t dd = 0;
                     for (int k = 0; k < 32; k++) dd |= m[k] ^ nmac[k];
-                    if (dd) { free(sh); bfree(&obuf); return fail("padding auth failed"); }
+                    if (dd) failed = 1;
                 }
-                uint8_t *full = obuf.p; size_t fulll = obuf.n;
+                if (failed) {
+                    err_set_tls("padding auth failed");
+                    free(offs); free(trunc); free(plains);
+                    free(plainls); free(fcodes); free(errs);
+                    free(sh); bfree(&obuf); return -1;
+                }
+                uint8_t *full = obuf.p;
+                size_t fulll = obuf.n;
+                free(offs); free(trunc); free(plains); free(plainls);
+                free(fcodes); free(errs);
                 if (!o->has_range_off && !o->has_range_size) {
                     size_t want = orig < fulll ? (size_t)orig : fulll;
                     *out = full; *out_len = want; free(sh); return 0;
                 }
-                uint8_t *sl = NULL; size_t sll = 0;
+                uint8_t *sl = NULL;
+                size_t sll = 0;
                 /* truncate to orig first (Python: getvalue()[:orig]) */
-                int rc2 = slice_range(full, orig < fulll ? (size_t)orig : fulll,
+                int rc2 = slice_range(full,
+                                      orig < fulll ? (size_t)orig : fulll,
                                       o->has_range_off, o->range_off,
                                       o->has_range_size, o->range_size,
                                       &sl, &sll);
@@ -1514,6 +1734,9 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                 if (rc2) return -1;
                 *out = sl; *out_len = sll; return 0;
             }
+            c.pos = data_start + cum;
+            free(offs); free(trunc); free(plains); free(plainls);
+            free(fcodes); free(errs);
         }
         free(sh);
         cmac = nmac; ci++;
@@ -1521,9 +1744,99 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
     }
 }
 
+/* Encrypt pre-compress task (comp_enc per segment; all codecs are
+ * per-call/local-state: zlib+lzma local streams, lz4 _Thread_local
+ * epoch tab, libcompression buffer API with NULL scratch). rc==2
+ * (too big -> stored plain) preserved from the serial loop. */
+typedef struct {
+    const uint8_t *data;
+    size_t data_len, bs;
+    char comp;
+    uint8_t **stored;
+    size_t *storedl;
+    int *fcodes;
+    char (*errs)[256];
+} prec_job;
+static void prec_task(void *ctx, size_t gi) {
+    prec_job *j = ctx;
+    size_t off = gi * j->bs;
+    size_t pl = j->data_len - off < j->bs ? j->data_len - off : j->bs;
+    uint8_t *cd = NULL;
+    size_t cdl = 0;
+    int crc = comp_enc(j->comp, j->data + off, pl, &cd, &cdl);
+    if (crc == 2) {
+        j->stored[gi] = NULL;
+        j->storedl[gi] = pl;
+        return;
+    }
+    if (crc) {
+        j->fcodes[gi] = 1;
+        snprintf(j->errs[gi], 256, "%s", tls_err);
+        return;
+    }
+    if (cdl < pl) {
+        j->stored[gi] = cd;
+        j->storedl[gi] = cdl;
+    } else {
+        free(cd);
+        j->stored[gi] = NULL;
+        j->storedl[gi] = pl;
+    }
+}
+
+/* Encrypt forward segment task (cksum + enc_ver per segment within
+ * one cluster): writes only slot idx of tab/sms/segp/segn. prkck is
+ * read-only (KD prk0 pre-warmed serially by the padkey derivation).
+ * The reverse nmac/header pass stays serial as before. */
+typedef struct {
+    const uint8_t *data;
+    size_t data_len, bs, base, shsz, ks;
+    uint8_t **stored;
+    size_t *storedl;
+    uint8_t prkck[32];
+    int ckalg, has_smacs;
+    uint8_t *tab, *sms;
+    uint8_t **segp;
+    size_t *segn;
+    int *fcodes;
+    char (*errs)[256];
+} enc_seg_job;
+static void enc_seg_task(void *ctx, size_t idx) {
+    enc_seg_job *j = ctx;
+    size_t gi = j->base + idx;
+    size_t off = gi * j->bs;
+    size_t pl = j->data_len - off < j->bs ? j->data_len - off : j->bs;
+    const uint8_t *plain = j->data + off;
+    const uint8_t *stdp = j->stored[gi] ? j->stored[gi] : plain;
+    size_t stdl = j->stored[gi] ? j->storedl[gi] : pl;
+    uint8_t sk[80];
+    kd_segkey_prk(j->prkck, (uint32_t)idx, j->ks, sk);
+    uint8_t ckout[32];
+    size_t cklen = 0;
+    uint8_t *encd = NULL;
+    size_t el = 0;
+    uint8_t tag[32];
+    if (cksum(j->ckalg, plain, pl, ckout, &cklen) ||
+        enc_ver(sk, j->ks, stdp, stdl, NULL, 0, &encd, &el, tag)) {
+        memset(sk, 0, 80);
+        j->fcodes[idx] = 1;
+        snprintf(j->errs[idx], 256, "%s", tls_err);
+        return;
+    }
+    memset(sk, 0, 80);
+    uint8_t *e = j->tab + j->shsz * idx;
+    put32le(e, (uint32_t)pl);
+    put32le(e + 4, (uint32_t)stdl);
+    memcpy(e + 8, ckout, cklen);
+    if (!j->has_smacs) memcpy(j->sms + 32 * idx, tag, 32);
+    j->segp[idx] = encd;
+    j->segn[idx] = el;
+}
+
 int aead_encrypt(const uint8_t *data, size_t data_len,
                  const aead_enc_opt *o, uint8_t **out, size_t *out_len) {
     p256_init();
+    int nnt = thr_resolve(o->threads);
     int profile = o->profile;
     if (profile < 0 || profile > 5) return fail("bad profile");
     if (o->block_size == 0) return fail("bad block size");
@@ -1634,18 +1947,45 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         if (!stored || !storedl) {
             free(stored); free(storedl); return fail("out of memory");
         }
-        for (size_t gi = 0; gi < nseg; gi++) {
-            size_t off = gi * bs, pl = data_len - off < bs ? data_len - off : bs;
-            if (comp == '-') { stored[gi] = NULL; storedl[gi] = pl; continue; }
-            uint8_t *cd = NULL; size_t cdl = 0;
-            int crc = comp_enc(comp, data + off, pl, &cd, &cdl);
-            if (crc == 2) { stored[gi] = NULL; storedl[gi] = pl; continue; }
-            if (crc) {
-                for (size_t k = 0; k < gi; k++) free(stored[k]);
-                free(stored); free(storedl); return -1;
+        if (comp == '-') {
+            for (size_t gi = 0; gi < nseg; gi++) {
+                size_t off = gi * bs;
+                size_t pl = data_len - off < bs ? data_len - off : bs;
+                stored[gi] = NULL;
+                storedl[gi] = pl;
             }
-            if (cdl < pl) { stored[gi] = cd; storedl[gi] = cdl; }
-            else { free(cd); stored[gi] = NULL; storedl[gi] = pl; }
+        } else {
+            /* per-segment pre-compress in parallel; lowest-index
+             * hard failure wins at join (serial first-failure) */
+            int *pfcodes = calloc(nseg, sizeof *pfcodes);
+            char (*perrs)[256] = calloc(nseg, sizeof *perrs);
+            if (!pfcodes || !perrs) {
+                free(pfcodes); free(perrs);
+                free(stored); free(storedl); return fail("out of memory");
+            }
+            prec_job pj;
+            pj.data = data;
+            pj.data_len = data_len;
+            pj.bs = bs;
+            pj.comp = comp;
+            pj.stored = stored;
+            pj.storedl = storedl;
+            pj.fcodes = pfcodes;
+            pj.errs = perrs;
+            seg_run(prec_task, &pj, nseg, nnt);
+            size_t pfail = nseg;
+            for (size_t gi = 0; gi < nseg; gi++) {
+                if (pfcodes[gi]) { pfail = gi; break; }
+            }
+            if (pfail < nseg) {
+                err_set_tls(perrs[pfail]);
+                for (size_t k = 0; k < nseg; k++) free(stored[k]);
+                free(stored); free(storedl);
+                free(pfcodes); free(perrs);
+                return -1;
+            }
+            free(pfcodes);
+            free(perrs);
             /* NULL stored => plain (avoids a copy; handled at use) */
         }
     }
@@ -1698,49 +2038,65 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         size_t nblobs = nseg > base ? (nseg - base < segper ? nseg - base : segper) : 0;
         uint8_t **segp = calloc(nblobs ? nblobs : 1, sizeof *segp);
         size_t *segn = calloc(nblobs ? nblobs : 1, sizeof *segn);
-        if (!tab || !sms || (nblobs && (!segp || !segn))) {
+        int *fcodes = calloc(nblobs ? nblobs : 1, sizeof *fcodes);
+        char (*errs)[256] = calloc(nblobs ? nblobs : 1, sizeof *errs);
+        if (!tab || !sms || !fcodes || !errs ||
+            (nblobs && (!segp || !segn))) {
             free(tab); free(sms); free(segp); free(segn);
+            free(fcodes); free(errs);
             memset(chk, 0, 80); stage = 1; break;
         }
         if (o->smacs) {
             if (o->smacs_len < 32 * segper * (cix + 1)) {
                 free(tab); free(sms); free(segp); free(segn);
+                free(fcodes); free(errs);
                 memset(chk, 0, 80); stage = 3; break;
             }
             memcpy(sms, o->smacs + 32 * segper * cix, 32 * segper);
         }
         uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
-        size_t bj = 0; int bad = 0;
-        for (size_t i = 0; i < segper; i++) {
-            size_t gi = base + i;
-            if (gi >= nseg) {
-                uint8_t *e = tab + shsz * i;
-                put32le(e, 0); put32le(e + 4, 0);
-                memset(e + 8, 0, CSZ[ckalg]);
-                if (!o->smacs) randbytes(sms + 32 * i, 32);
-            } else {
-                size_t off = gi * bs;
-                size_t pl = data_len - off < bs ? data_len - off : bs;
-                const uint8_t *plain = data + off;
-                const uint8_t *stdp = stored[gi] ? stored[gi] : plain;
-                size_t stdl = stored[gi] ? storedl[gi] : pl;
-                uint8_t sk[80]; kd_segkey_prk(prkck, (uint32_t)i, kd.ks, sk);
-                uint8_t ckout[32]; size_t cklen = 0;
-                uint8_t *encd = NULL; size_t el = 0; uint8_t tag[32];
-                if (cksum(ckalg, plain, pl, ckout, &cklen) ||
-                    enc_ver(sk, kd.ks, stdp, stdl, NULL, 0, &encd, &el, tag)) {
-                    memset(sk, 0, 80); bad = 1; break;
-                }
-                memset(sk, 0, 80);
-                uint8_t *e = tab + shsz * i;
-                put32le(e, (uint32_t)pl); put32le(e + 4, (uint32_t)stdl);
-                memcpy(e + 8, ckout, cklen);
-                if (!o->smacs) memcpy(sms + 32 * i, tag, 32);
-                segp[bj] = encd; segn[bj] = el; bj++;
+        int bad = 0;
+        {
+            /* forward per-segment enc_ver in parallel (per-index
+             * slots); pad tail (i >= nblobs) stays serial below --
+             * its randbytes sequence is unchanged (real segments
+             * consume no randomness). Reverse pass stays serial. */
+            enc_seg_job ej;
+            ej.data = data;
+            ej.data_len = data_len;
+            ej.bs = bs;
+            ej.base = base;
+            ej.shsz = shsz;
+            ej.ks = kd.ks;
+            ej.stored = stored;
+            ej.storedl = storedl;
+            memcpy(ej.prkck, prkck, 32);
+            ej.ckalg = ckalg;
+            ej.has_smacs = o->smacs != NULL;
+            ej.tab = tab;
+            ej.sms = sms;
+            ej.segp = segp;
+            ej.segn = segn;
+            ej.fcodes = fcodes;
+            ej.errs = errs;
+            seg_run(enc_seg_task, &ej, nblobs, nnt);
+        }
+        for (size_t i = 0; i < nblobs; i++) {
+            if (fcodes[i]) {
+                bad = 1;
+                err_set_tls(errs[i]);
+                break;
             }
         }
+        for (size_t i = nblobs; i < segper; i++) {
+            uint8_t *e = tab + shsz * i;
+            put32le(e, 0); put32le(e + 4, 0);
+            memset(e + 8, 0, CSZ[ckalg]);
+            if (!o->smacs) randbytes(sms + 32 * i, 32);
+        }
+        free(fcodes); free(errs);
         if (bad) {
-            for (size_t k = 0; k < bj; k++) free(segp[k]);
+            for (size_t k = 0; k < nblobs; k++) free(segp[k]);
             free(segp); free(segn); free(tab); free(sms);
             memset(chk, 0, 80); stage = 2; break;
         }
@@ -1751,7 +2107,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         uint8_t nmac[32];
         if (o->nmacs) {
             if (o->nmacs_len < 32 * (cix + 1)) {
-                for (size_t k = 0; k < bj; k++) free(segp[k]);
+                for (size_t k = 0; k < nblobs; k++) free(segp[k]);
                 free(segp); free(segn); free(tab); free(sms);
                 memset(chk, 0, 80); stage = 4; break;
             }
@@ -2601,7 +2957,7 @@ static int do_decrypt(int argc, char **argv) {
     const char *in = NULL, *outp = NULL;
     const char *key = NULL, *keyval = NULL, *pw = NULL, *pwfile = NULL;
     const char *recpriv = NULL, *signpub = NULL;
-    const char *ro = NULL, *rs = NULL;
+    const char *ro = NULL, *rs = NULL, *thr = NULL;
     for (int i = 0; i < argc; i++) {
         const char *v;
         if (!strcmp(argv[i], "-i")) { if (need_arg(i, argc, "-i")) return 2; in = argv[++i]; }
@@ -2614,6 +2970,7 @@ static int do_decrypt(int argc, char **argv) {
         else if ((v = opt_val(&i, argc, argv, "--sign-pub"))) { if (v == (void *)-1) return usage_err("argument --sign-pub: expected one argument"); signpub = v; }
         else if ((v = opt_val(&i, argc, argv, "--range-offset"))) { if (v == (void *)-1) return usage_err("argument --range-offset: expected one argument"); ro = v; }
         else if ((v = opt_val(&i, argc, argv, "--range-size"))) { if (v == (void *)-1) return usage_err("argument --range-size: expected one argument"); rs = v; }
+        else if ((v = opt_val(&i, argc, argv, "--threads"))) { if (v == (void *)-1) return usage_err("argument --threads: expected one argument"); thr = v; }
         else { char m[160]; snprintf(m, sizeof m, "unrecognized arguments: %s", argv[i]); return usage_err(m); }
     }
     uint8_t *blob = NULL; size_t bl = 0;
@@ -2651,6 +3008,7 @@ static int do_decrypt(int argc, char **argv) {
     }
     if (ro) { long x; if (parse_int_arg(ro, "--range-offset", &x)) goto derr2; o.has_range_off = 1; o.range_off = x; }
     if (rs) { long x; if (parse_int_arg(rs, "--range-size", &x)) goto derr2; o.has_range_size = 1; o.range_size = x; }
+    if (thr) o.threads = thr_sanitize(thr);
     {
         uint8_t *p = NULL; size_t pl = 0;
         if (aead_decrypt(blob, bl, &o, &p, &pl)) {
@@ -2679,6 +3037,7 @@ static int do_encrypt(int argc, char **argv) {
     const char *prof = NULL, *alg = "none", *bs = "1m", *ck = "sha256",
                *pad = "none";
     const char *fsalt = NULL, *fnmac = NULL, *fsmacs = NULL;
+    const char *thr = NULL;
     /* --auth-data/--auth-data-value/--auth-data-key (repeatable) */
     char **adF = NULL, **adV = NULL, **adK = NULL;
     size_t nF = 0, nV = 0, nK = 0;
@@ -2703,6 +3062,7 @@ static int do_encrypt(int argc, char **argv) {
         else if ((v = opt_val(&i, argc, argv, "--fixed-salt"))) { if (v == (void *)-1) return usage_err("argument --fixed-salt: expected one argument"); fsalt = v; }
         else if ((v = opt_val(&i, argc, argv, "--fixed-nmac"))) { if (v == (void *)-1) return usage_err("argument --fixed-nmac: expected one argument"); fnmac = v; }
         else if ((v = opt_val(&i, argc, argv, "--fixed-smacs"))) { if (v == (void *)-1) return usage_err("argument --fixed-smacs: expected one argument"); fsmacs = v; }
+        else if ((v = opt_val(&i, argc, argv, "--threads"))) { if (v == (void *)-1) return usage_err("argument --threads: expected one argument"); thr = v; }
         else { char m[160]; snprintf(m, sizeof m, "unrecognized arguments: %s", argv[i]); free(adF); free(adV); free(adK); return usage_err(m); }
     }
     if (!prof) { free(adF); free(adV); free(adK); return usage_err("the following arguments are required: --profile"); }
@@ -2730,6 +3090,7 @@ static int do_encrypt(int argc, char **argv) {
         free(adF); free(adV); free(adK); free(data); return 1;
     }
     o.block_size = bsz; /* 0 -> "bad block size" in lib */
+    if (thr) o.threads = thr_sanitize(thr);
     if (!strcmp(pad, "none") || !strcmp(pad, "0")) o.padq = 0;
     else if (!strcmp(pad, "adaptive")) {
         fprintf(stderr, "aead: bad padding (adaptive unsupported in v1)\n");
