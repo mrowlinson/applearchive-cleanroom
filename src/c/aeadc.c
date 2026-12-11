@@ -344,24 +344,33 @@ static void salsa208(uint32_t B[16]) {
 
 /* ---------- scrypt (RFC 7914, own; r=8 p=1 N from SCRYPT_N) ---------- */
 static void blockmix(uint8_t *B, uint32_t *Y, uint32_t *X, int r) {
-    /* B: 2r 64B blocks. RFC 7914 section 4. */
+    /* B: 2r 64B blocks. RFC 7914 section 4. AE-15: even BlockMix
+     * outputs Y[2s] land in B slot s, whose input was already consumed
+     * at iteration s (write happens at iteration 2s), so they copy
+     * X straight into B. Odd outputs Y[2s+1] land in slot r+s, which
+     * still holds the unread input for iteration r+s (chain order is
+     * sequential, so no direct write is safe there); those keep Y
+     * staging (Y[s] = Y[2s+1]) and flush after the loop. X chain is
+     * untouched by B writes: reads at iteration i>2s only touch slots
+     * >=2s+1, writes so far touch slots <=s. Copies: 3r blocks of 64B
+     * vs 4r before; Y staging halved. Output identical (RFC vectors). */
     for (int i = 0; i < 16; i++) X[i] = ((uint32_t *)B)[(2*r-1)*16+i];
     for (int i = 0; i < 2*r; i++) {
         for (int j = 0; j < 16; j++) X[j] ^= ((uint32_t *)B)[i*16+j];
         salsa208(X);
-        memcpy(&Y[i*16], X, 64);
+        if ((i & 1) == 0) memcpy(&B[(i/2)*64], X, 64);
+        else memcpy(&Y[(i/2)*16], X, 64);
     }
-    for (int i = 0; i < r; i++) memcpy(&B[i*64], &Y[(i*2)*16], 64);
-    for (int i = 0; i < r; i++) memcpy(&B[(i+r)*64], &Y[(i*2+1)*16], 64);
+    for (int i = 0; i < r; i++) memcpy(&B[(i+r)*64], &Y[i*16], 64);
 }
 static int scrypt(const uint8_t *pw, size_t pwn, const uint8_t *salt, size_t sn,
                   uint32_t N, uint8_t *dk /*32*/) {
     const int r = 8, blen = 128 * r;
     uint8_t *B = malloc(blen);
     uint8_t *V = malloc((size_t)N * blen);
-    uint32_t *XY = malloc((2 * 16 * r + 16) * 4);
+    uint32_t *XY = malloc((16 * r + 16) * 4); /* Y: r odd blocks; X: 16 words */
     if (!B || !V || !XY) { free(B); free(V); free(XY); return fail("out of memory"); }
-    uint32_t *Y = XY, *X = XY + 32 * (size_t)r;
+    uint32_t *Y = XY, *X = XY + 16 * (size_t)r;
     if (pbkdf2_hmac_sha256(pw, pwn, salt, sn, 1, B, blen)) { memset(B, 0, blen); free(B); free(V); free(XY); return fail("out of memory"); }
     for (uint32_t i = 0; i < N; i++) {
         memcpy(V + (size_t)i * blen, B, blen);
