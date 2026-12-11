@@ -118,8 +118,19 @@ static int read_file(const char *path, Buf *out) {
  * temp malloc/memcpy/exact realloc). Stored blocks copy pay -> tail
  * once (zero-copy view source, no temp). Compression scratch is
  * allocated once per parse_chain (*scr_p lazy) and freed by caller.
+ * Upfront-reserve cap (ram-advice #1): a block claiming more than
+ * ACC_UPFRONT_CAP decoded bytes is decoded into a temporary buffer
+ * first and appended to acc only by its ACTUAL decoded length on
+ * exact success, so the acc reserve is never sized by an unproven
+ * claim and acc is left untouched on mismatch/failure, exactly as
+ * the direct path leaves acc.len untouched. Tri-state returns and
+ * *got values are unchanged; the temp is the one-shot decoder's
+ * destination (unc resp. unc+1 for over-decode detection), freed
+ * on every path. Stored blocks reserve by comp==unc actual file
+ * bytes already verified present, so they stay direct. */
  * Tri-state: 0 ok (acc.len += unc); 1 size-mismatch (*got = actual,
  * acc unchanged); -1 undecodable (*got = 0 unless over-decode). */
+#define ACC_UPFRONT_CAP (8u * 1024u * 1024u)
 static int acc_reserve(Buf *acc, size_t *cap, size_t extra) {
     if (extra > (size_t)-1 - acc->len) return -1;
     size_t need = acc->len + extra;
@@ -148,18 +159,35 @@ static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
         return 0;
     }
     if (kind == PBZ_ZLIB) {
-        if (acc_reserve(acc, cap, unc)) return -1;
-        unsigned char *d = acc->data ? acc->data + acc->len : NULL;
-        if (!d && unc) return -1;
-        /* reserve(0) with empty acc may leave data NULL; unc>0 ensures
-         * need>0 so data non-NULL above unless unc==0. */
-        uLongf dl = unc;
+        unsigned char *tmp = NULL;
+        unsigned char *d;
         unsigned char dummy = 0;
-        if (!d) d = &dummy;
+        if (unc > ACC_UPFRONT_CAP) {
+            tmp = malloc(unc);
+            if (!tmp) return -1;
+            d = tmp;
+        } else {
+            if (acc_reserve(acc, cap, unc)) return -1;
+            d = acc->data ? acc->data + acc->len : NULL;
+            if (!d && unc) return -1;
+            /* reserve(0) with empty acc may leave data NULL; unc>0
+             * ensures need>0 so data non-NULL above unless unc==0. */
+            if (!d) d = &dummy;
+        }
+        uLongf dl = unc;
         if (uncompress(d, &dl, pay, comp) == Z_OK) {
             *got = dl;
-            if (dl == unc) { acc->len += dl; return 0; }
-            return 1;
+            if (dl == unc) {
+                if (tmp) {
+                    if (acc_reserve(acc, cap, unc)) {
+                        free(tmp); *got = 0; return -1;
+                    }
+                    if (unc) memcpy(acc->data + acc->len, tmp, unc);
+                    free(tmp);
+                }
+                acc->len += dl; return 0;
+            }
+            free(tmp); return 1;
         }
         /* oracle decodes adler-broken streams (case188): raw fallback */
         if (comp > 2) {
@@ -175,12 +203,22 @@ static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
                 inflateEnd(&zs);
                 if (r == Z_STREAM_END) {
                     *got = tot;
-                    if (tot == unc) { acc->len += unc; return 0; }
-                    return 1;
+                    if (tot == unc) {
+                        if (tmp) {
+                            if (acc_reserve(acc, cap, unc)) {
+                                free(tmp); *got = 0; return -1;
+                            }
+                            if (unc)
+                                memcpy(acc->data + acc->len, tmp, unc);
+                            free(tmp);
+                        }
+                        acc->len += unc; return 0;
+                    }
+                    free(tmp); return 1;
                 }
             }
         }
-        return -1;
+        free(tmp); return -1;
     }
     /* Whole-frame decode via public <compression.h> buffer API (v0.2).
      * Verified black-box per codec: output == oracle inner, byte-exact. */
@@ -197,18 +235,33 @@ static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
      * at dst_size, so unc+1 returns unc+1 iff true output
      * exceeds unc. -t-1 oracle hard-fails unclo (94039800,
      * no extraction); silent truncation was default-t-only. */
-    if (acc_reserve(acc, cap, (size_t)unc + 1)) return -1;
+    unsigned char *tmp = NULL;
+    unsigned char *dst;
+    if (unc > ACC_UPFRONT_CAP) {
+        tmp = malloc((size_t)unc + 1);
+        if (!tmp) return -1;
+        dst = tmp;
+    } else {
+        if (acc_reserve(acc, cap, (size_t)unc + 1)) return -1;
+        dst = acc->data + acc->len;
+    }
     if (!*scr_p) {
         size_t ssz = compression_decode_scratch_buffer_size(alg);
         *scr_p = malloc(ssz ? ssz : 1);
-        if (!*scr_p) return -1;
+        if (!*scr_p) { free(tmp); return -1; }
     }
-    size_t g = compression_decode_buffer(acc->data + acc->len,
-                                         (size_t)unc + 1, pay, comp,
+    size_t g = compression_decode_buffer(dst, (size_t)unc + 1, pay, comp,
                                          *scr_p, alg);
     *got = g;
-    if (g == unc && unc) { acc->len += g; return 0; }
-    return g ? 1 : -1;
+    if (g == unc && unc) {
+        if (tmp) {
+            if (acc_reserve(acc, cap, g)) { free(tmp); *got = 0; return -1; }
+            memcpy(acc->data + acc->len, tmp, g);
+            free(tmp);
+        }
+        acc->len += g; return 0;
+    }
+    free(tmp); return g ? 1 : -1;
 }
 
 /* ---- outer chain: length ladder + 12B prefix + [16B hdr + comp]* ---- */
