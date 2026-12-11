@@ -2,16 +2,15 @@
 """aad.py — decode prototype v2 (REFERENCE ONLY, not the deliverable).
 
 Covers: multi-block chain (PRE-002) + all 7 codecs + inner TLV + extract.
-Codec backends (prototype-only): stored/raw direct; zlib+xz stdlib;
-lzfse/lz4/lzraven via /usr/bin/compression_tool; lzbitmap via libzbm
-dylib (MIT, A-006 row 3) at $ZBM_DYLIB. Validated vs oracle, never vs OSS.
+Codec backends (prototype-only): stored/raw direct; zlib+xz stdlib
+(bounded); lzfse/lz4/lzraven/lzbitmap in-process via libcompression
+buffer API (C decode_block mirror). Validated vs oracle, never vs OSS.
 """
 import ctypes
 import lzma
 import os
 import stat
 import struct
-import subprocess
 import sys
 import zlib
 
@@ -27,9 +26,9 @@ class FmtErr(Exception):
 
 
 # inner parse failure classes (oracle wrapper per class; prefix kept)
-(PF_OK, PF_TAIL, PF_BADMAGIC, PF_HDRCUT, PF_ENDMISMATCH,
+(PF_OK, PF_TAIL, PF_BADMAGIC, PF_HDRCUT,
  PF_VALUEOVERRUN, PF_BADSUBTYPE, PF_BLOBOVERRUN, PF_HSIZEMISMATCH,
- PF_HDRTAIL, PF_STREAMMAGIC) = range(11)
+ PF_HDRTAIL, PF_STREAMMAGIC) = range(10)
 
 
 class _PFail(Exception):
@@ -39,57 +38,49 @@ class _PFail(Exception):
         self.sub = sub
 
 
-CTOOL = "/usr/bin/compression_tool"
-CTOOL_ALG = {b"pbz4": "lz4", b"pbzm": "lzraven"}
-_zbm = None
+# In-process libcompression buffer-API algorithms (C decode_block
+# mirror, src/aad.c): no per-block subprocess, no env-gated dylibs.
+_COMP_ALG = {b"pbze": 0x801, b"pbz4": 0x100, b"pbzb": 0x702, b"pbzm": 0xD05}
 _lzd = None
+_scr = {}
 
 
-def _zbm_dec(payload, unc):
-    """-> (bytes|None, got). None+0 = undecodable; None+got = mismatch."""
-    global _zbm
-    if _zbm is None:
-        path = os.environ.get("ZBM_DYLIB")
-        if not path:
-            raise FmtErr("ZBM_DYLIB unset for lzbitmap block")
-        _zbm = ctypes.CDLL(path)
-        _zbm.zbm_decompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t,
-                                        ctypes.c_void_p, ctypes.c_size_t,
-                                        ctypes.POINTER(ctypes.c_size_t)]
-        _zbm.zbm_decompress.restype = ctypes.c_int
-    out = ctypes.create_string_buffer(unc if unc else 1)
-    n = ctypes.c_size_t(0)
-    r = _zbm.zbm_decompress(out, unc, payload, len(payload), ctypes.byref(n))
-    if r != 0 or not n.value:
-        return None, 0
-    if n.value != unc:
-        return None, n.value
-    return bytes(out.raw), unc
-
-
-def _lib_dec(payload, unc):
-    """lzfse via system buffer API (same primitive as C decode_block).
-    -> (bytes|None, got)."""
+def _comp_lib():
     global _lzd
     if _lzd is None:
-        _lzd = ctypes.CDLL("/usr/lib/libcompression.dylib")
-        _lzd.compression_decode_buffer.argtypes = [ctypes.c_void_p,
-                                                   ctypes.c_size_t,
-                                                   ctypes.c_void_p,
-                                                   ctypes.c_size_t,
-                                                   ctypes.c_void_p,
-                                                   ctypes.c_int]
-        _lzd.compression_decode_buffer.restype = ctypes.c_size_t
-        _lzd.compression_decode_scratch_buffer_size.argtypes = [ctypes.c_int]
-        _lzd.compression_decode_scratch_buffer_size.restype = ctypes.c_size_t
+        try:
+            lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
+            lib.compression_decode_buffer.argtypes = [ctypes.c_void_p,
+                                                      ctypes.c_size_t,
+                                                      ctypes.c_void_p,
+                                                      ctypes.c_size_t,
+                                                      ctypes.c_void_p,
+                                                      ctypes.c_int]
+            lib.compression_decode_buffer.restype = ctypes.c_size_t
+            lib.compression_decode_scratch_buffer_size.argtypes = [ctypes.c_int]
+            lib.compression_decode_scratch_buffer_size.restype = ctypes.c_size_t
+        except (OSError, AttributeError) as e:
+            raise FmtErr("compression backend unavailable: %s" % e) from None
+        _lzd = lib
+    return _lzd
+
+
+def _lib_dec(payload, unc, alg=0x801):
+    """One block via libcompression decode_buffer (C primitive).
+    -> (bytes|None, got). Scratch buffer is cached per algorithm
+    (size queried once, buffer reused across blocks like C *scr_p)."""
+    lib = _comp_lib()
+    scr = _scr.get(alg)
+    if scr is None:
+        sz = lib.compression_decode_scratch_buffer_size(alg)
+        scr = ctypes.create_string_buffer(sz if sz else 1)
+        _scr[alg] = scr
     # +1 dst detects over-decode (unclo), mirroring C: the API
     # caps at dst_size, so unc+1 returns unc+1 iff true output
     # exceeds unc (-t-1 oracle hard-fails unclo, 94039800).
     out = ctypes.create_string_buffer(unc + 1)
-    scr = ctypes.create_string_buffer(
-        _lzd.compression_decode_scratch_buffer_size(2049))
-    got = _lzd.compression_decode_buffer(out, unc + 1, bytes(payload),
-                                         len(payload), scr, 2049)
+    got = lib.compression_decode_buffer(out, unc + 1, bytes(payload),
+                                         len(payload), scr, alg)
     if got == unc and unc:
         return bytes(out.raw[:got]), got
     if got:
@@ -97,57 +88,77 @@ def _lib_dec(payload, unc):
     return None, 0
 
 
-def _ctool_dec(payload, alg, unc):
-    """-> (bytes|None, got)."""
+def _zbm_dec(payload, unc):
+    """lzbitmap via in-process COMPRESSION_LZBITMAP (C mirror);
+    -> (bytes|None, got). No ZBM_DYLIB env gate remains."""
+    return _lib_dec(payload, unc, _COMP_ALG[b"pbzb"])
+
+
+def _bounded_zlib(payload, unc):
+    """zlib/raw-deflate decode capped at unc+1 bytes output
+    (adler-broken fallback preserved). -> (bytes|None, got)."""
+    attempts = [(zlib.MAX_WBITS, bytes(payload)),
+                (-15, bytes(payload[2:]))]  # adler-broken fallback
+    for wbits, data in attempts:
+        try:
+            d = zlib.decompressobj(wbits)
+            out = d.decompress(data, unc + 1)
+        except zlib.error:
+            continue
+        if len(out) > unc or d.unconsumed_tail:
+            return None, unc + 1
+        if not d.eof:
+            continue
+        return out, unc
+    return None, 0
+
+
+def _bounded_lzma(payload, unc):
+    """XZ-only (FORMAT_XZ: FORMAT_ALONE payloads are rejected,
+    C COMPRESSION_LZMA mirror) decode capped at unc+1 bytes."""
     try:
-        p = subprocess.run([CTOOL, "-decode", "-a", alg], input=payload,
-                           capture_output=True, timeout=120)
-    except subprocess.TimeoutExpired:
+        d = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+        out = d.decompress(bytes(payload), unc + 1)
+    except lzma.LZMAError:
         return None, 0
-    if p.returncode != 0:
-        return None, 0
-    if len(p.stdout) != unc:
-        return None, len(p.stdout)
-    return p.stdout, unc
+    if len(out) > unc:
+        return None, unc + 1
+    if not d.eof:
+        # needs_input False = output pending past the cap (overflow);
+        # True = stream truncated awaiting more input.
+        return (None, unc + 1) if not d.needs_input else (None, 0)
+    return out, unc
 
 
 def decode_block(magic, payload, unc, comp):
     """Decode one block payload -> (bytes|None, got) tri-state (C mirror).
     None+0 = undecodable (outSize -1); None+got = size mismatch."""
+    if unc == 0 and comp > 0:
+        # No codec kind accepts raw=0/comp>0 (bed6b Jaad Q1/Q3:
+        # oracle+C reject valid-empty frames and garbage alike).
+        return None, 0
     if comp == unc:
         return bytes(payload), unc
     if magic == b"pbzz":
-        try:
-            raw = zlib.decompress(bytes(payload))
-        except zlib.error:
-            try:
-                # adler-broken streams decode (case188: oracle exit 0)
-                raw = zlib.decompress(bytes(payload[2:]), -15)
-            except zlib.error:
-                return None, 0
-        if len(raw) != unc:
-            return None, len(raw)
-        return raw, unc
+        return _bounded_zlib(payload, unc)
     if magic == b"pbzx":
-        try:
-            raw = lzma.decompress(bytes(payload))
-        except lzma.LZMAError:
-            return None, 0
-        if len(raw) != unc:
-            return None, len(raw)
-        return raw, unc
-    if magic == b"pbze":
-        return _lib_dec(bytes(payload), unc)
-    if magic in CTOOL_ALG:
-        return _ctool_dec(bytes(payload), CTOOL_ALG[magic], unc)
-    if magic == b"pbzb":
-        return _zbm_dec(bytes(payload), unc)
+        return _bounded_lzma(payload, unc)
+    if magic in _COMP_ALG:
+        return _lib_dec(bytes(payload), unc, _COMP_ALG[magic])
     raise FmtErr("unknown codec %r" % magic)
 
 
 STREAM_TAIL = ("Extraction failed\nextract failedError 0xbd011800\n"
                  "No more data\nread error\ntruncated stream\n"
                  "archive stream read error (header)\nstream cancelled")
+PF_HDRTAIL_TAIL = STREAM_TAIL.replace(
+    "archive stream read error (header)\n",
+    "parsing entry header\narchive stream read error (header)\n")
+PF_BLOB_TAIL = (STREAM_TAIL.replace("truncated stream\n", "")
+                .replace("(header)", "(blob)"))
+_BAD_PATH_STANZA = ("Extraction failed\nextract failedError 0xbd03c400\n"
+                    "Invalid entry path\n"
+                    "archive stream read error (header)\nstream cancelled")
 NONSUPP = ("Extraction failed\nextract failedError 0xbd035000\n"
            "Invalid/non-supported archive stream\n"
            "archive stream read error (header)\nstream cancelled")
@@ -260,8 +271,6 @@ def parse_chain(data):
                       "unc": unc, "comp": comp, "bsize": bsize})
         off += 16 + comp
         k += 1
-    if off != len(data):
-        raise FmtErr("chain overrun")
     return bytes(inner), metas, None
 
 
@@ -287,14 +296,8 @@ def parse_header(data, pos):
         p += 4
         if st == ord("*"):
             val = None
-        elif st in UINT_W:
-            w = UINT_W[st]
-            if p + w > end:
-                raise _PFail(PF_VALUEOVERRUN)
-            val = int.from_bytes(data[p:p + w], "little")
-            p += w
-        elif st in BLOB_W:
-            w = BLOB_W[st]
+        elif st in UINT_W or st in BLOB_W:
+            w = (UINT_W | BLOB_W)[st]
             if p + w > end:
                 raise _PFail(PF_VALUEOVERRUN)
             val = int.from_bytes(data[p:p + w], "little")
@@ -320,8 +323,6 @@ def parse_header(data, pos):
         else:
             raise _PFail(PF_BADSUBTYPE, st)
         entries.append((key, st, val))
-    if p != end:
-        raise _PFail(PF_ENDMISMATCH)
     return entries, end
 
 
@@ -345,7 +346,10 @@ def parse_inner(data):
                 if bp + val > len(data):
                     fcls, bad = PF_BLOBOVERRUN, True
                     break
-                blobs[key] = bytes(data[bp:bp + val])
+                # duplicate blob keys: first wins (C first-match);
+                # bp still advances per duplicate blob in the region.
+                if key not in blobs:
+                    blobs[key] = bytes(data[bp:bp + val])
                 bp += val
         if bad:
             shortidx = len(items)
@@ -366,6 +370,10 @@ def _get(entries, key):
 
 
 def safe_join(root, rel):
+    # C safe_join contract (aad.c): reject empty rel, leading '/',
+    # '..' segments, embedded NUL, and targets at/over the 4096 cap.
+    if not rel or rel[:1] == b"/" or b"\x00" in rel:
+        raise FmtErr("path traversal")
     parts = rel.split(b"/")
     out = os.path.abspath(root)
     for part in parts:
@@ -375,22 +383,40 @@ def safe_join(root, rel):
             raise FmtErr("path traversal")
         out = os.path.join(out, part.decode("utf-8", "surrogateescape"))
     base = os.path.abspath(root)
-    if out != base and not out.startswith(base + os.sep):
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    if out != base and not out.startswith(prefix):
         raise FmtErr("path escape")
+    if len(os.fsencode(out)) >= 4096:
+        raise FmtErr("path traversal")
     return out
 
 
 _libc = None
 
 
+class _AttrList(ctypes.Structure):
+    _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_ushort),
+                ("commonattr", ctypes.c_uint), ("volattr", ctypes.c_uint),
+                ("dirattr", ctypes.c_uint), ("fileattr", ctypes.c_uint),
+                ("forkattr", ctypes.c_uint)]
+
+
 def _lib():
     global _libc
     if _libc is None:
-        _libc = ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
-        _libc.setxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p,
-                                   ctypes.c_void_p, ctypes.c_size_t,
-                                   ctypes.c_int, ctypes.c_int]
-        _libc.setxattr.restype = ctypes.c_int
+        try:
+            lib = ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
+            lib.setxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p,
+                                     ctypes.c_void_p, ctypes.c_size_t,
+                                     ctypes.c_int, ctypes.c_int]
+            lib.setxattr.restype = ctypes.c_int
+            lib.setattrlist.argtypes = [ctypes.c_char_p, ctypes.c_void_p,
+                                        ctypes.c_void_p, ctypes.c_size_t,
+                                        ctypes.c_ulong]
+            lib.setattrlist.restype = ctypes.c_int
+        except (OSError, AttributeError) as e:
+            raise FmtErr("xattr backend unavailable: %s" % e) from None
+        _libc = lib
     return _libc
 
 
@@ -415,7 +441,8 @@ def apply_xattr_blob(target, blob, islink):
         r = libc.setxattr(target.encode("utf-8", "surrogateescape"), name,
                           val, len(val), 0, 1 if islink else 0)
         if r != 0:
-            raise FmtErr("setxattr %r failed" % name)
+            raise FmtErr("setxattr %r failed (errno %d)"
+                         % (name, ctypes.get_errno()))
         pos += size
     if pos != len(blob):
         raise FmtErr("xattr trailing bytes")
@@ -427,34 +454,85 @@ def apply_xattr_only(target, entries, blobs, islink):
         apply_xattr_blob(target, xat, islink)
 
 
+def _uintval(entries, key):
+    """UINT-subtype int value or None (archive-controlled subtypes
+    gated: HASH/TS/P bytes and '*' None never reach chown/chmod)."""
+    st, v = _get(entries, key)
+    return v if (st in UINT_W and isinstance(v, int)) else None
+
+
+def _tsval(entries, key):
+    """TS-subtype (S/T) bytes value or None."""
+    st, v = _get(entries, key)
+    return v if (st in TS_L and isinstance(v, bytes)
+                 and len(v) in (8, 12)) else None
+
+
+def _set_crtime(target, raw, islink):
+    """Best-effort CTM birthtime via setattrlist (C set_one_time
+    ATTR_CMN_CRTIME mirror); never fails the run."""
+    try:
+        libc = _lib()
+        sec = int.from_bytes(raw[:8], "little")
+        if sec >= (1 << 63):
+            sec -= (1 << 64)
+        nsec = int.from_bytes(raw[8:12], "little") if len(raw) == 12 else 0
+        al = _AttrList(5, 0, 0x200, 0, 0, 0, 0)  # ATTR_CMN_CRTIME
+        buf = ctypes.create_string_buffer(struct.pack("<qq", sec, nsec), 16)
+        libc.setattrlist(target.encode("utf-8", "surrogateescape"),
+                         ctypes.byref(al), buf, 16, 1 if islink else 0)
+    except Exception:
+        pass
+
+
 def apply_rest(target, entries, blobs, islink):
-    _, mod = _get(entries, b"MOD")
-    _, uid = _get(entries, b"UID")
-    _, gid = _get(entries, b"GID")
-    _, mtm = _get(entries, b"MTM")
-    if not islink:
-        # chown BEFORE chmod: successful chown strips SUID/SGID (191).
-        if uid is not None or gid is not None:
-            try:
-                os.chown(target, -1 if uid is None else uid,
-                         -1 if gid is None else gid)
-            except OSError:
-                pass
-        if mod is not None:
-            try:
-                os.chmod(target, mod & 0o7777)
-            except OSError:
-                pass
+    mod = _uintval(entries, b"MOD")
+    # uid/gid truncated to uid_t/gid_t (C cast); 0xFFFFFFFF is the
+    # no-change sentinel. Only the caller's own uid/gid are applied:
+    # archive-controlled arbitrary-owner chown is refused (sentinel).
+    uid_t = _uintval(entries, b"UID")
+    gid_t = _uintval(entries, b"GID")
+    uid_arg = -1
+    if uid_t is not None and (uid_t & 0xFFFFFFFF) == os.getuid():
+        uid_arg = uid_t & 0xFFFFFFFF
+    gid_arg = -1
+    if gid_t is not None and (gid_t & 0xFFFFFFFF) == os.getgid():
+        gid_arg = gid_t & 0xFFFFFFFF
+    if uid_arg >= 0 or gid_arg >= 0:
+        try:
+            chown = os.lchown if islink else os.chown
+            chown(target, uid_arg, gid_arg)
+        except (OSError, OverflowError, ValueError):
+            pass
+    if not islink and mod is not None:
+        # chmod strips SUID/SGID/sticky: & 0o777 (drop setuid-capable bits)
+        try:
+            os.chmod(target, mod & 0o777)
+        except (OSError, OverflowError, ValueError):
+            pass
+    mtm = _tsval(entries, b"MTM")
     if mtm is not None:
         try:
             ns = _ts_ns(mtm)
             os.utime(target, ns=(ns, ns), follow_symlinks=False)
-        except OSError:
+        except (OSError, OverflowError, ValueError):
             pass
+    ctm = _tsval(entries, b"CTM")
+    if ctm is not None:
+        _set_crtime(target, ctm, islink)
 
 
 def _show(bs):
     return bs.decode("utf-8", "surrogateescape")
+
+
+def _stderr_raw():
+    # Print non-UTF8 PAT/LNK bytes raw (C %.*s mirror): default stderr
+    # backslashreplace would emit literal \udcXX escapes instead.
+    try:
+        sys.stderr.reconfigure(errors="surrogateescape")
+    except Exception:
+        pass
 
 
 def print_hdr(done, code):
@@ -472,13 +550,19 @@ def eisdir_err(done, path):
           % (b, a, a), file=sys.stderr)
 
 
-def _mkparents(path, repl):
+def _mkparents(path, repl, boundary=None):
     """Gated parents (G9 modal, NOTE-048): missing -> mkdir 0755;
-    non-dir occupant -> unlink + mkdir 0755 + record in repl."""
+    non-dir occupant -> unlink + mkdir 0755 + record in repl.
+    With boundary (the extraction root): the climb stops at the
+    boundary and a non-dir occupant strictly above it is refused
+    (OSError) instead of replaced — never destroy outside root."""
+    bnd = os.path.abspath(boundary) if boundary is not None else None
     prefs = []
     cur = path
     while cur and cur != "/" and cur != ".":
         prefs.append(cur)
+        if bnd is not None and cur == bnd:
+            break
         nxt = os.path.dirname(cur)
         if nxt == cur:
             break
@@ -489,17 +573,92 @@ def _mkparents(path, repl):
         except FileNotFoundError:
             try:
                 os.mkdir(prefix, 0o755)
+                continue
             except FileExistsError:
                 st = os.lstat(prefix)
-                if not stat.S_ISDIR(st.st_mode):
-                    raise
-            continue
-        if stat.S_ISDIR(st.st_mode):
-            continue
+                if stat.S_ISDIR(st.st_mode):
+                    continue
+                # race loser with non-dir occupant: fall through to
+                # the same modal replace as the steady-state path.
+        else:
+            if stat.S_ISDIR(st.st_mode):
+                continue
+        if bnd is not None and prefix != bnd and \
+                not prefix.startswith(bnd + os.sep):
+            raise OSError("refusing to replace non-directory above "
+                          "extraction root: %s" % prefix)
         os.unlink(prefix)
         os.mkdir(prefix, 0o755)
         if prefix not in repl:
             repl.append(prefix)
+
+
+def _try_mkparents(path, repl, boundary=None):
+    """-> True if _mkparents raised OSError (caller aborts)."""
+    try:
+        _mkparents(path, repl, boundary)
+    except OSError:
+        return True
+    return False
+
+
+def _under_repl_cfail(pat, target, repl, islink, cfails, htargets=None):
+    """Modal under-replaced stanza: 0 = not under, 1 = H-target
+    silent, 2 = cfail recorded (caller counts the failure)."""
+    if not _under_repl(target, repl):
+        return 0
+    if htargets is not None and bytes(pat) in htargets:
+        return 1
+    cfails.append((_show(pat), islink))
+    return 2
+
+
+def _write_file(target, data):
+    """Create/truncate target with data. Symlink/fifo occupants are
+    unlinked first (never written through); the open itself uses
+    O_NOFOLLOW. -> 0 ok, 1 is-directory, 2 other OSError."""
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return 2
+    else:
+        if stat.S_ISLNK(st.st_mode) or stat.S_ISFIFO(st.st_mode):
+            try:
+                os.unlink(target)
+            except OSError:
+                return 2
+        elif stat.S_ISDIR(st.st_mode):
+            return 1
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(target, flags, 0o666)
+    except IsADirectoryError:
+        return 1
+    except OSError:
+        return 2
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except IsADirectoryError:
+        return 1
+    except OSError:
+        return 2
+    return 0
+
+
+def _dat_offset(entries):
+    """-> (offset, len) of the first DAT blob in the blob region,
+    or (None, 0) when no DAT blob entry exists (CR-053 TYP bare)."""
+    off = 0
+    for key, st, val in entries:
+        if st not in BLOB_W or key == b"TYP":
+            continue
+        if key == b"DAT":
+            return off, val
+        off += val
+    return None, 0
 
 
 def _under_repl(target, repl):
@@ -588,7 +747,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
     try:
         target = safe_join(root, pat)
     except FmtErr:
-        aborted = abort("aad: bad path")
+        aborted = abort(_BAD_PATH_STANZA)
         failed += 1
         hdr[0] = True
         return (True, failed, scount, aborted, shortstop)
@@ -597,50 +756,63 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
     _act, failed, scount, aborted, shortstop = _extract_short(
         k, shortidx, midchain, typ, entries, blobs, shortend, inner,
         shortpresent, whole, target, pat, repl, htargets, hdr, failed,
-        scount, aborted, shortstop, eis, files, cfails)
+        scount, aborted, shortstop, eis, files, cfails, fsts, root)
     if _act == 1:
         return (False, failed, scount, aborted, shortstop)
     if _act == 2:
         return (True, failed, scount, aborted, shortstop)
     if typ == ord("D"):
-        try:
-            _mkparents(target, repl)
-        except OSError:
-            aborted = abort("aad: mkdir %s" % target)
-            failed += 1
-            hdr[0] = True
-            return (True, failed, scount, aborted, shortstop)
-        if _under_repl(target, repl):
-            # D-under-replaced: same modal rule (hypothesis).
-            cfails.append((_show(pat), False))
+        # Modal check BEFORE creating anything (C parent-only ensure
+        # then check): a D under an already-replaced prefix must not
+        # leave real dirs behind (fails cfail without creation).
+        if _under_repl_cfail(pat, target, repl, False, cfails) == 2:
             failed += 1
             scount += 1
             return (False, failed, scount, aborted, shortstop)
+        parent = os.path.dirname(target)
+        if parent and _try_mkparents(parent, repl, root):
+            aborted = abort("mkdir failed: %s" % _show(pat))
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted, shortstop)
+        if _under_repl_cfail(pat, target, repl, False, cfails) == 2:
+            failed += 1
+            scount += 1
+            return (False, failed, scount, aborted, shortstop)
+        try:
+            os.mkdir(target, 0o755)
+        except FileExistsError:
+            if not os.path.isdir(target) or os.path.islink(target):
+                os.unlink(target)
+                os.mkdir(target, 0o755)
+                if target not in repl:
+                    repl.append(target)
+        except OSError:
+            aborted = abort("mkdir failed: %s" % _show(pat))
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted, shortstop)
         dirs.append((target, entries, blobs, k))
     elif typ == ord("F"):
         _stop, failed, scount, aborted = _extract_item_F(
             target, entries, blobs, k, pat, repl, htargets, hlc_first,
-            files, fsts, eis, cfails, hdr, failed, scount, aborted)
+            files, fsts, eis, cfails, hdr, failed, scount, aborted, root)
         return (_stop, failed, scount, aborted, shortstop)
     elif typ == ord("L"):
-        _, lnk = _get(entries, b"LNK")
-        if lnk is None:
+        lst, lnk = _get(entries, b"LNK")
+        if lnk is None or lst != ord("P"):
             aborted = abort("YAA link entry has no LNK field: %s"
                             % _show(pat))
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         parent = os.path.dirname(target)
-        if parent:
-            try:
-                _mkparents(parent, repl)
-            except OSError:
-                aborted = abort("aad: mkdir %s" % target)
-                failed += 1
-                hdr[0] = True
-                return (True, failed, scount, aborted, shortstop)
-        if _under_repl(target, repl):
-            cfails.append((_show(pat), True))
+        if parent and _try_mkparents(parent, repl, root):
+            aborted = abort("mkdir failed: %s" % _show(pat))
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted, shortstop)
+        if _under_repl_cfail(pat, target, repl, True, cfails) == 2:
             failed += 1
             scount += 1
             return (False, failed, scount, aborted, shortstop)
@@ -649,24 +821,20 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
                 os.remove(target)
             os.symlink(lnk.decode("utf-8", "surrogateescape"), target)
         except OSError:
-            aborted = abort("aad: symlink %s" % target)
+            aborted = abort("symlink failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         files.append((target, entries, blobs, True, k))
     elif typ == ord("P"):
         parent = os.path.dirname(target)
-        if parent:
-            try:
-                _mkparents(parent, repl)
-            except OSError:
-                aborted = abort("aad: mkdir %s" % target)
-                failed += 1
-                hdr[0] = True
-                return (True, failed, scount, aborted, shortstop)
-        if _under_repl(target, repl):
+        if parent and _try_mkparents(parent, repl, root):
+            aborted = abort("mkdir failed: %s" % _show(pat))
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted, shortstop)
+        if _under_repl_cfail(pat, target, repl, True, cfails) == 2:
             # P-under-replaced: triple (A-027#1, non-F rule).
-            cfails.append((_show(pat), True))
             failed += 1
             scount += 1
             return (False, failed, scount, aborted, shortstop)
@@ -675,7 +843,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
                 os.remove(target)
             os.mkfifo(target, 0o600)
         except OSError:
-            aborted = abort("aad: mkfifo %s" % target)
+            aborted = abort("mkfifo failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
@@ -685,8 +853,8 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
         failed += 1
         scount += 1
     elif typ == ord("H"):
-        _, lnk = _get(entries, b"LNK")
-        if lnk is None:
+        lst, lnk = _get(entries, b"LNK")
+        if lnk is None or lst != ord("P"):
             aborted = abort("YAA link entry has no LNK field: %s"
                             % _show(pat))
             failed += 1
@@ -694,8 +862,8 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             return (True, failed, scount, aborted, shortstop)
         hlinks.append((target, lnk, _show(pat)))
     elif typ == ord("B") or typ == ord("C"):
-        _, dev = _get(entries, b"DEV")
-        if dev is None:
+        dst_, dev = _get(entries, b"DEV")
+        if dst_ is None:
             aborted = abort("YAA device entry has no DEV field: %s"
                             % _show(pat))
             failed += 1
@@ -712,7 +880,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
 def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                    inner, shortpresent, whole, target, pat, repl, htargets,
                    hdr, failed, scount, aborted, shortstop, eis, files,
-                   cfails):
+                   cfails, fsts, rootb):
     def abort(msg):
         if msg:
             print(msg, file=sys.stderr)
@@ -720,45 +888,22 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
 
     shortfull = False
     if k == shortidx and not midchain and typ == ord("F"):
-        sdoff = None
-        sdln = 0
-        soff = 0
-        for skey, sst, sval in entries:
-            if sst not in BLOB_W:
-                continue
-            if skey == b"TYP":
-                continue  # CR-053: bare, no blob.
-            if skey == b"DAT":
-                sdoff = soff
-                sdln = sval
-                break
-            soff += sval
+        sdoff, sdln = _dat_offset(entries)
         if sdoff is None:
-            return (1, failed, scount, aborted, shortstop)  # DAT-missing: silent (DIVERGENCE RISK: C
-                      # fsts-flushes; preserved, unprobed).
+            # DAT-missing clean-short F: C fsts-flushes (counted).
+            fsts.append(entries)
+            failed += 1
+            return (1, failed, scount, aborted, shortstop)
         sdav = max(len(inner) - (shortend + sdoff), 0)
         if sdav >= sdln:
             shortfull = True  # DAT-complete: normal F path.
         # else DAT-short: unified presence+content below (PRE-007).
     if k == shortidx and not shortfull:
-        if not midchain and typ != ord("F"):
-            return (1, failed, scount, aborted, shortstop)  # non-F clean-short: skip (DIVERGENCE RISK: C
-                      # shortstop+creates; preserved, unprobed).
+        # Clean non-F short falls through to normal dispatch with
+        # shortstop set (C shortstop+creates), like midchain.
         if typ == ord("F"):
             # Unified presence+content (midchain + clean PRE-007).
-            doff = None
-            dln = 0
-            off = 0
-            for key, st, val in entries:
-                if st not in BLOB_W:
-                    continue
-                if key == b"TYP":
-                    continue  # CR-053: bare, no blob.
-                if key == b"DAT":
-                    doff = off
-                    dln = val
-                    break
-                off += val
+            doff, dln = _dat_offset(entries)
             dav = 0
             if doff is not None:
                 dav = max(len(inner) - (shortend + doff), 0)
@@ -793,31 +938,28 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                                   shortend + doff + wlen])
                       if doff is not None else b"")
             parent = os.path.dirname(target)
-            if parent:
-                try:
-                    _mkparents(parent, repl)
-                except OSError:
-                    aborted = abort("aad: mkdir %s" % target)
-                    failed += 1
-                    hdr[0] = True
-                    return (2, failed, scount, aborted, shortstop)
-            if _under_repl(target, repl):
-                if bytes(pat) in htargets:
-                    return (2, failed, scount, aborted, shortstop)  # H-target F: silent (A-027#2).
-                cfails.append((_show(pat), False))
+            if parent and _try_mkparents(parent, repl, rootb):
+                aborted = abort("mkdir failed: %s" % _show(pat))
+                failed += 1
+                hdr[0] = True
+                return (2, failed, scount, aborted, shortstop)
+            _uc = _under_repl_cfail(pat, target, repl, False, cfails,
+                                   htargets)
+            if _uc == 1:
+                # H-target F: silent (A-027#2); continue like normal-F.
+                return (1, failed, scount, aborted, shortstop)
+            if _uc == 2:
                 failed += 1
                 scount += 1
-                return (2, failed, scount, aborted, shortstop)
-            try:
-                with open(target, "wb") as f:
-                    f.write(wbytes)
-            except IsADirectoryError:
+                return (1, failed, scount, aborted, shortstop)
+            _ws = _write_file(target, wbytes)
+            if _ws == 1:
                 eis.append(target)
                 failed += 1
                 scount += 1
-                return (2, failed, scount, aborted, shortstop)
-            except OSError:
-                aborted = abort("aad: open %s" % target)
+                return (1, failed, scount, aborted, shortstop)
+            if _ws == 2:
+                aborted = abort("open failed: %s" % _show(pat))
                 failed += 1
                 hdr[0] = True
                 return (2, failed, scount, aborted, shortstop)
@@ -829,25 +971,22 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
 
 def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
                     hlc_first, files, fsts, eis, cfails, hdr, failed,
-                    scount, aborted):
+                    scount, aborted, rootb=None):
     def abort(msg):
         if msg:
             print(msg, file=sys.stderr)
         return True
 
     parent = os.path.dirname(target)
-    if parent:
-        try:
-            _mkparents(parent, repl)
-        except OSError:
-            aborted = abort("aad: mkdir %s" % target)
-            failed += 1
-            hdr[0] = True
-            return (True, failed, scount, aborted)
-    if _under_repl(target, repl):
-        if bytes(pat) in htargets:
-            return (False, failed, scount, aborted)  # H-target F: silent (A-027#2).
-        cfails.append((_show(pat), False))
+    if parent and _try_mkparents(parent, repl, rootb):
+        aborted = abort("mkdir failed: %s" % _show(pat))
+        failed += 1
+        hdr[0] = True
+        return (True, failed, scount, aborted)
+    _uc = _under_repl_cfail(pat, target, repl, False, cfails, htargets)
+    if _uc == 1:
+        return (False, failed, scount, aborted)  # H-target F: silent (A-027#2).
+    if _uc == 2:
         failed += 1
         scount += 1
         return (False, failed, scount, aborted)
@@ -858,7 +997,7 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
                 os.remove(target)
             os.link(hlc_first[hlc], target)
         except OSError:
-            aborted = abort("aad: link %s" % target)
+            aborted = abort("link failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted)
@@ -867,25 +1006,20 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         failed += 1
         return (False, failed, scount, aborted)
     elif b"DAT" not in blobs:
-        # DAT-short (normal-path shortidx dropped): silent skip.
+        # DAT entry present but non-blob subtype (or no blob bytes):
+        # C e_dat blob-only first-match -> fsts final-state failure.
+        fsts.append(entries)
+        failed += 1
         return (False, failed, scount, aborted)
     else:
-        if os.path.islink(target):
-            # G3: symlink occupant silent-replace.
-            try:
-                os.unlink(target)
-            except OSError:
-                pass
-        try:
-            with open(target, "wb") as f:
-                f.write(blobs[b"DAT"])
-        except IsADirectoryError:
+        _ws = _write_file(target, blobs[b"DAT"])
+        if _ws == 1:
             eis.append(target)
             failed += 1
             scount += 1
             return (False, failed, scount, aborted)
-        except OSError:
-            aborted = abort("aad: open %s" % target)
+        if _ws == 2:
+            aborted = abort("open failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted)
@@ -912,17 +1046,14 @@ def _extract_parsefail(fcls, aborted, midchain, fsub, hdr, failed,
         failed += 1
         hdr[0] = True
         if fcls == PF_TAIL:
-            print("Extraction failed\nextract failedError 0xbd011800\n"
-                  "No more data\nread error\ntruncated stream\n"
-                  "archive stream read error (header)\nstream cancelled",
-                  file=sys.stderr)
+            print(STREAM_TAIL, file=sys.stderr)
         elif fcls == PF_BADMAGIC:
             print("Extraction failed\nextract failedError 0xe501d800\n"
                   "invalid header magic\ncorrupted archive header\n"
                   "parsing entry header\n"
                   "archive stream read error (header)\nstream cancelled",
                   file=sys.stderr)
-        elif fcls in (PF_HDRCUT, PF_ENDMISMATCH):
+        elif fcls == PF_HDRCUT:
             print("Extraction failed\nextract failedError 0xe5021800\n"
                   "truncated header\ncorrupted archive header\n"
                   "parsing entry header\n"
@@ -948,18 +1079,11 @@ def _extract_parsefail(fcls, aborted, midchain, fsub, hdr, failed,
                   "archive stream read error (header)\nstream cancelled"
                   % fsub, file=sys.stderr)
         elif fcls == PF_HDRTAIL:
-            print("Extraction failed\nextract failedError 0xbd011800\n"
-                  "No more data\nread error\ntruncated stream\n"
-                  "parsing entry header\n"
-                  "archive stream read error (header)\nstream cancelled",
-                  file=sys.stderr)
+            print(PF_HDRTAIL_TAIL, file=sys.stderr)
         elif fcls == PF_STREAMMAGIC:
             print(NONSUPP, file=sys.stderr)
         elif fcls == PF_BLOBOVERRUN:
-            print("Extraction failed\nextract failedError 0xbd011800\n"
-                  "No more data\nread error\n"
-                  "archive stream read error (blob)\nstream cancelled",
-                  file=sys.stderr)
+            print(PF_BLOB_TAIL, file=sys.stderr)
             scount += 1
     return failed, scount
 
@@ -1024,7 +1148,7 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount):
             continue
         try:
             st = os.lstat(src)
-        except FileNotFoundError:
+        except OSError:
             st = None
         if st is None or not stat.S_ISREG(st.st_mode):
             if _under_repl(src, repl):
@@ -1047,8 +1171,12 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount):
             hfailed = True
             continue
         parent = os.path.dirname(target)
-        if parent:
-            _mkparents(parent, repl)
+        if parent and _try_mkparents(parent, repl, root):
+            print_hdr(hdr, 0xc8104800)
+            print("link failed: %s" % rel, file=sys.stderr)
+            failed += 1
+            hfailed = True
+            continue
         if _under_repl(target, repl):
             # H PATH-side: inline pair (hypothesis; A-027#2
             # covers target-side only).
@@ -1059,13 +1187,13 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount):
             scount += 1
             hfailed = True
             continue
-        if os.path.lexists(target):
-            os.remove(target)
         try:
+            if os.path.lexists(target):
+                os.remove(target)
             os.link(src, target)
         except OSError:
             print_hdr(hdr, 0xc8104800)
-            print("aad: link %s" % target, file=sys.stderr)
+            print("link failed: %s" % rel, file=sys.stderr)
             failed += 1
             hfailed = True
             continue
@@ -1098,7 +1226,12 @@ def _extract_dirs_meta(dirs, shortidx, hdr, failed):
 
 def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
             shortpresent=False, whole=0, shortend=0, inner=b""):
-    _mkparents(os.path.abspath(root), [])  # scratch repl: root never taints
+    _stderr_raw()
+    _root_abs = os.path.abspath(root)
+    try:
+        _mkparents(_root_abs, [], _root_abs)  # scratch repl: root never taints
+    except FileNotFoundError:
+        os.makedirs(_root_abs, exist_ok=True)
     files = []
     dirs = []
     scols = []
@@ -1139,21 +1272,31 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
     return 1 if failed else 0
 
 
+def _short_present(shortidx, whole, nblocks, shortavail):
+    return (shortidx != -1 and whole >= 524288 and
+            shortavail >= max(nblocks - 1, 0) * 65536)
+
+
 def main(argv):
+    _stderr_raw()
+    # C aad_main forms: IN OUT --threads N | IN OUT --threads=N
+    # (value tolerant/garbage-accepted there; serial here).
+    if len(argv) == 4 and argv[2] == "--threads":
+        argv = argv[:2]
+    elif len(argv) == 3 and argv[2].startswith("--threads="):
+        argv = argv[:2]
     if len(argv) != 2:
         print("usage: aad.py IN.aar OUTDIR", file=sys.stderr)
         return 2
-    with open(argv[0], "rb") as f:
-        data = f.read()
     try:
+        with open(argv[0], "rb") as f:
+            data = f.read()
         inner, metas, mid = parse_chain(data)
-        print("blocks:", len(metas), metas[0] if metas else {},
-              file=sys.stderr)
         items, fcls, fsub, shortidx, shortavail, shortend = \
             parse_inner(inner)
         if mid is not None:
-            present = (shortidx != -1 and mid["whole"] >= 524288 and
-                       shortavail >= max(mid["kcut"] - 1, 0) * 65536)
+            present = _short_present(shortidx, mid["whole"],
+                                     mid["kcut"], shortavail)
             extract(items, argv[1], fcls, fsub, shortidx, True, present,
                     mid["whole"], shortend, inner)
             print(_midblob(mid), file=sys.stderr)
@@ -1166,11 +1309,14 @@ def main(argv):
             print("1 entries failed to extract", file=sys.stderr)
             return 1
         # clean path: presence gate on (innerlen, nblocks) (PRE-007).
-        present = (shortidx != -1 and len(inner) >= 524288 and
-                   shortavail >= max(len(metas) - 1, 0) * 65536)
+        present = _short_present(shortidx, len(inner), len(metas),
+                                 shortavail)
         return extract(items, argv[1], fcls, fsub, shortidx, False, present,
                        len(inner), shortend, inner)
     except FmtErr as e:
+        print("%s" % e, file=sys.stderr)
+        return 1
+    except OSError as e:
         print("%s" % e, file=sys.stderr)
         return 1
 

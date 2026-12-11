@@ -95,6 +95,7 @@ class LzBitmapMatchFound(Exception):
 
 def _lcp(W, a, b, cap):
     """Longest common prefix of W[a:], W[b:] capped at cap (binary lift)."""
+    mv = memoryview(W)
     ml = len(W) - a if a > b else len(W) - b
     if cap > ml:
         cap = ml
@@ -104,7 +105,7 @@ def _lcp(W, a, b, cap):
         k <<= 1
     k >>= 1
     while k:
-        if l + k <= cap and W[a + l:a + l + k] == W[b + l:b + l + k]:
+        if l + k <= cap and mv[a + l:a + l + k] == mv[b + l:b + l + k]:
             l += k
         k >>= 1
     return l
@@ -119,8 +120,8 @@ def _dp_savings(W):
         return 0
     four = {}
     rep4 = False
-    for i in range(m - 3):
-        g = W[i:i + 4]
+    for i in range(m - DP_M + 1):
+        g = bytes(W[i:i + DP_M])
         l = four.get(g)
         if l is None:
             four[g] = [i]
@@ -150,11 +151,17 @@ def _dp_savings(W):
             f[j + 1] = f[j] + 1
         if j + DP_M > m:
             continue
-        occ = four.get(W[j:j + DP_M])
+        occ = four.get(bytes(W[j:j + DP_M]))
         if not occ:
             continue
+        # Prune occ scan to the 16 nearest positions (exact whenever
+        # occ is short, the _refuse_reason G1-gated norm); when the
+        # scan is truncated, overestimate lm to the cap so savings
+        # stay refuse-safe (never underestimates true savings).
+        trunc = len(occ) > 16
+        scan = sorted(occ, key=lambda o: abs(o - j))[:16] if trunc else occ
         lm = 0
-        for o in occ:
+        for o in scan:
             if o == j:
                 continue
             l = _lcp(W, j, o, m - j)
@@ -164,6 +171,8 @@ def _dp_savings(W):
                 lm = l
                 if lm >= m - j:
                     break
+        if trunc and lm < 34:
+            lm = m - j
         if lm >= DP_M:
             starts.append((j + DP_M, f[j] + DP_C, j + lm))
     return m - f[m]
@@ -175,8 +184,9 @@ def _refuse_reason(data):
     Analysis window per 32KB chunk = chunk + <=WIN prior block bytes
     (bedded 64KB cross-section dictionary)."""
     n = len(data)
+    mv = memoryview(data)
     for s in range(0, n, CHUNK):
-        c = data[s:s + CHUNK]
+        c = mv[s:s + CHUNK]
         # G4: sparse order-0 single-hot mass (chunk-local; skew sections
         # never reference history, so history cannot create skew fires).
         if c:
@@ -187,7 +197,7 @@ def _refuse_reason(data):
             if hm >= HM1_T:
                 return ("order0-hot1 chunk@%d mass=%.1f" % (s, hm))
         h0 = s - WIN if s > WIN else 0
-        W = data[h0:s + len(c)]
+        W = mv[h0:s + len(c)]
         m = len(W)
         if m < 2:
             continue
@@ -210,7 +220,7 @@ def _refuse_reason(data):
             for (k, K, counts, pos, tight, tag) in grams:
                 if i + k > m:
                     continue
-                g = W[i:i + k]
+                g = bytes(W[i:i + k])
                 cnt = counts.get(g, 0) + 1
                 if cnt >= K:
                     return ("%s-x%d window@%d" % (tag, cnt, s))
@@ -265,15 +275,19 @@ def wrap_pbzb(inner, blocksize=DEFAULT_BLOCK):
     LzBitmapMatchFound (via zbm_encode_literal) when any block leaves
     the proven-parity class. Blocks are independent streams (bedded:
     no cross-block dictionary), so each block is analyzed alone."""
+    if blocksize < 1:
+        raise ValueError("bad blocksize %r (want >=1)" % (blocksize,))
     inner = bytes(inner)
     blocks = [inner[i:i + blocksize] for i in range(0, len(inner), blocksize)] or [b""]
     framed = []
     for blk in blocks:
-        comp = zbm_encode_literal(blk)
-        if len(comp) * 16 <= len(blk) * 15:
-            framed.append((len(blk), comp))
-        else:
-            framed.append((len(blk), blk))
+        # Literal comp is always len(blk)+overhead, so the framed
+        # branch never fires; run the refusal predicate directly
+        # (byte-identical store output, no dead encode).
+        r = _refuse_reason(blk)
+        if r is not None:
+            raise LzBitmapMatchFound(r)
+        framed.append((len(blk), blk))
     return frame_pbz(b"pbzb", blocksize, framed)
 
 

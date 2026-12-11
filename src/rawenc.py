@@ -7,11 +7,27 @@ import ctypes
 import os
 import stat
 import sys
+from itertools import chain
 
 PROV_NAME = b"com.apple.provenance"
-PROV_VAL = bytes.fromhex("0102006697d07abb102c73")  # const 8/8 probes, this host
+# NOTE: provenance values are per-file/per-host kernel bytes. They are
+# read back via getxattr at encode time (xat_records); never fabricated.
 
 _libc_obj = None
+
+
+class _AttrList(ctypes.Structure):
+    _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_ushort),
+                ("commonattr", ctypes.c_uint), ("volattr", ctypes.c_uint),
+                ("dirattr", ctypes.c_uint), ("fileattr", ctypes.c_uint),
+                ("forkattr", ctypes.c_uint)]
+
+
+class _Ts(ctypes.Structure):
+    _fields_ = [("sec", ctypes.c_long), ("nsec", ctypes.c_long)]
+
+
+_ATTRLIST_BUFSZ = 20
 
 
 def _libc():
@@ -32,64 +48,99 @@ def _libc():
 
 
 def put_time(buf, key, sec, nsec):
+    # Oracle/C wrap sec to u64 (pre-1970 times encode as huge u64,
+    # bed6b Jcli Q1/Q2 byte-identical); nsec wraps to u32 likewise.
+    sec_u = sec & 0xFFFFFFFFFFFFFFFF
     if nsec == 0:
-        buf += key + b"S" + sec.to_bytes(8, "little")
+        buf += key + b"S" + sec_u.to_bytes(8, "little")
     else:
-        buf += key + b"T" + sec.to_bytes(8, "little") + nsec.to_bytes(4, "little")
+        buf += key + b"T" + sec_u.to_bytes(8, "little") \
+            + (nsec & 0xFFFFFFFF).to_bytes(4, "little")
     return buf
 
 
+_ENODATA = 93   # Darwin errno: no such attribute data
+_ERANGE = 34    # value grew between probe and fill: re-probe
+
+
+def _xat_err(what, path):
+    e = ctypes.get_errno()
+    return OSError(e, "%s %s" % (what, os.fsdecode(path)))
+
+
+def _getxattr_val(libc, path, nm):
+    """-> bytes value, or None on genuine ENODATA. Other failures
+    (incl. libc load errors via _libc) raise OSError: silently
+    degrading to provenance-only would lose xattrs without signal."""
+    for _attempt in range(3):
+        sz = libc.getxattr(path, nm, None, 0, 0, 0x1)
+        if sz < 0:
+            if ctypes.get_errno() == _ENODATA:
+                return None
+            raise _xat_err("getxattr", path)
+        vbuf = ctypes.create_string_buffer(sz if sz > 0 else 1)
+        r = libc.getxattr(path, nm, vbuf, sz, 0, 0x1)
+        if r >= 0:
+            return vbuf.raw[:r]
+        e = ctypes.get_errno()
+        if e == _ENODATA:
+            return None
+        if e == _ERANGE:
+            continue  # grew between probe and fill: re-probe size
+        raise OSError(e, "getxattr %s" % os.fsdecode(path))
+    raise _xat_err("getxattr (grew repeatedly)", path)
+
+
 def xat_records(path, is_link):
-    recs = [(PROV_NAME, PROV_VAL)]
+    libc = _libc()
+    recs = []
     if is_link:
-        return recs  # oracle emits provenance-only on links (p4-l, p6-sl, p8-sl)
-    try:
-        libc = _libc()
-        XATTR_NOFOLLOW = 0x1
-        n = libc.listxattr(path, None, 0, XATTR_NOFOLLOW)
-        if n <= 0:
-            return recs
-        buf = ctypes.create_string_buffer(n)
-        if libc.listxattr(path, buf, n, XATTR_NOFOLLOW) < 0:
-            return recs
-        names = sorted(buf.raw[:n].split(b"\x00"))
-        for nm in names:
-            if not nm or nm == PROV_NAME:
-                continue
-            sz = libc.getxattr(path, nm, None, 0, 0, XATTR_NOFOLLOW)
-            if sz < 0:
-                continue
-            vbuf = ctypes.create_string_buffer(sz if sz > 0 else 1)
-            r = libc.getxattr(path, nm, vbuf, sz, 0, XATTR_NOFOLLOW)
-            if r < 0:
-                continue
-            recs.append((nm, vbuf.raw[:r]))
-    except OSError:
-        pass
+        # oracle emits provenance-only on links (p4-l, p6-sl, p8-sl),
+        # with the file's real provenance value read via getxattr.
+        v = _getxattr_val(libc, path, PROV_NAME)
+        if v is not None:
+            recs.append((PROV_NAME, v))
+        return recs
+    n = libc.listxattr(path, None, 0, 0x1)
+    if n < 0:
+        raise _xat_err("listxattr", path)
+    if n == 0:
+        return recs
+    buf = ctypes.create_string_buffer(n)
+    m = libc.listxattr(path, buf, n, 0x1)
+    if m < 0:
+        raise _xat_err("listxattr", path)
+    names = sorted(buf.raw[:m].split(b"\x00"))
+    if PROV_NAME in names:
+        v = _getxattr_val(libc, path, PROV_NAME)
+        if v is not None:
+            recs.append((PROV_NAME, v))
+    for nm in names:
+        if not nm or nm == PROV_NAME:
+            continue
+        v = _getxattr_val(libc, path, nm)
+        if v is None:
+            continue  # listed but ENODATA (vanished): skip this one attr
+        recs.append((nm, v))
     return recs
 
 
 def crtime_ns(pathb, nofollow):
-    try:
-        libc = _libc()
-
-        class AttrList(ctypes.Structure):
-            _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_ushort),
-                        ("commonattr", ctypes.c_uint), ("volattr", ctypes.c_uint),
-                        ("dirattr", ctypes.c_uint), ("fileattr", ctypes.c_uint),
-                        ("forkattr", ctypes.c_uint)]
-
-        class Ts(ctypes.Structure):
-            _fields_ = [("sec", ctypes.c_long), ("nsec", ctypes.c_long)]
-
-        al = AttrList(5, 0, 0x200, 0, 0, 0, 0)  # ATTR_CMN_CRTIME
-        buf = ctypes.create_string_buffer(20)
-        if libc.getattrlist(pathb, ctypes.byref(al), buf, 20, 0x1 if nofollow else 0) != 0:
+    libc = _libc()
+    al = _AttrList(5, 0, 0x200, 0, 0, 0, 0)  # ATTR_CMN_CRTIME
+    buf = ctypes.create_string_buffer(_ATTRLIST_BUFSZ)
+    if libc.getattrlist(pathb, ctypes.byref(al), buf, _ATTRLIST_BUFSZ,
+                        0x1 if nofollow else 0) != 0:
+        e = ctypes.get_errno()
+        # ENOATTR(93)/ENOTSUP(102): this FS has no crtime at all; the
+        # caller falls back to mtime (legitimate no-crtime case).
+        # Any other failure (EACCES etc) raises instead of silently
+        # writing mtime into the CTM field.
+        if e in (93, 102):
             return None
-        ts = Ts.from_buffer_copy(buf, 4)
-        return ts.sec * 1_000_000_000 + ts.nsec
-    except OSError:
-        return None
+        raise OSError(e, "getattrlist %s" % os.fsdecode(pathb))
+    ts = _Ts.from_buffer_copy(buf, 4)
+    return ts.sec * 1_000_000_000 + ts.nsec
 
 
 def dat_kind(n):
@@ -101,6 +152,9 @@ def dat_kind(n):
 
 
 def put_int(buf, key, val):
+    if val < 0 or val > 0xFFFFFFFF:
+        raise ValueError("put_int %s value out of range: %r"
+                         % (key.decode("ascii", "replace"), val))
     if val <= 0xFF:
         return buf + key + b"1" + bytes([val])
     if val <= 0xFFFF:
@@ -110,24 +164,41 @@ def put_int(buf, key, val):
 
 def entry(hdr, payloads):
     hdrsize = 6 + len(hdr)
+    if hdrsize > 0xFFFF:
+        raise ValueError("entry header too large: %d bytes" % hdrsize)
     return b"AA01" + hdrsize.to_bytes(2, "little") + hdr + b"".join(payloads)
 
 
-def encode_entry(rel, st, typ):
+def _u16len(field, bs):
+    if len(bs) > 0xFFFF:
+        raise ValueError("%s too long: %d bytes (want <=65535)"
+                         % (field, len(bs)))
+    return len(bs).to_bytes(2, "little")
+
+
+def _full(rootb, relb):
+    return rootb if relb == b"" else os.path.join(rootb, relb)
+
+
+def encode_entry(rel, st, typ, rootb=None):
+    root = ROOTB if rootb is None else rootb
+    if root is None:
+        raise ValueError("encode_entry: rootb unset "
+                         "(pass rootb or call through build_inner)")
     h = b""
     payloads = []
     h += b"TYP1" + typ
-    h += b"PATP" + len(rel).to_bytes(2, "little") + rel
+    h += b"PATP" + _u16len("PATP path", rel) + rel
     if typ == b"L":
-        tgt = os.readlink(os.path.join(ROOTB, rel))
-        h += b"LNKP" + len(tgt).to_bytes(2, "little") + tgt
+        tgt = os.readlink(_full(root, rel))
+        h += b"LNKP" + _u16len("LNKP target", tgt) + tgt
     if typ in (b"B", b"C"):
-        h = put_int(h, b"DEV", st.st_rdev & 0xFFFFFFFF)
+        h = put_int(h, b"DEV", st.st_rdev)
     h = put_int(h, b"UID", st.st_uid)
     h = put_int(h, b"GID", st.st_gid)
     h = put_int(h, b"MOD", st.st_mode & 0x0FFF)
     h = put_int(h, b"FLG", getattr(st, "st_flags", 0))  # st_flags macOS-only; 0 elsewhere
-    full = os.path.join(ROOTB, rel)
+    full = _full(root, rel)
     cns = crtime_ns(full, typ == b"L")
     if cns is None:  # no crtime (non-Apple FS): fall back to mtime
         cns = st.st_mtime_ns
@@ -146,38 +217,66 @@ def encode_entry(rel, st, typ):
         for nm, val in recs:
             rec = len(nm) + 1 + len(val) + 4
             xat += rec.to_bytes(4, "little") + nm + b"\x00" + val
-        h += b"XATA" + len(xat).to_bytes(2, "little")
+        h += b"XATA" + _u16len("XATA blob", xat)
         payloads.append(xat)
     if typ == b"F" and st.st_nlink > 1:
         h += b"HLC1\x00"
     return entry(h, payloads)
 
 
-def walk(dirb, relb):
-    out = []
-    try:
-        names = sorted(os.listdir(dirb))
-    except OSError:
-        return out
-    for nm in names:
-        fb = os.path.join(dirb, nm)
-        rb = nm if not relb else relb + b"/" + nm
-        st = os.lstat(fb)
-        if stat.S_ISLNK(st.st_mode):
-            out.append(encode_entry(rb, st, b"L"))
-        elif stat.S_ISDIR(st.st_mode):
-            out.append(encode_entry(rb, st, b"D"))
-            out.extend(walk(fb, rb))
-        elif stat.S_ISREG(st.st_mode):
-            out.append(encode_entry(rb, st, b"F"))
-        elif stat.S_ISBLK(st.st_mode):
-            out.append(encode_entry(rb, st, b"B"))
-        elif stat.S_ISCHR(st.st_mode):
-            out.append(encode_entry(rb, st, b"C"))
-        elif stat.S_ISSOCK(st.st_mode):
-            out.append(encode_entry(rb, st, b"S"))
-        # fifo: oracle HANGS reading it (ruling-grade negative); skipped.
-    return out
+def _typ_of(mode):
+    if stat.S_ISLNK(mode):
+        return b"L"
+    if stat.S_ISDIR(mode):
+        return b"D"
+    if stat.S_ISREG(mode):
+        return b"F"
+    if stat.S_ISBLK(mode):
+        return b"B"
+    if stat.S_ISCHR(mode):
+        return b"C"
+    if stat.S_ISSOCK(mode):
+        return b"S"
+    return None  # fifo / unknown: oracle HANGS reading a fifo
+    # (ruling-grade negative); never silently omit such an entry.
+
+
+def walk(dirb, relb, rootb=None):
+    """Yield encoded entries pre-order (dir before children, names
+    sorted). Iterative (explicit stack): depth is bounded by memory,
+    not the Python recursion limit. Unreadable dirs raise OSError
+    (never a silently truncated archive); an entry vanishing
+    between listdir and lstat/readlink/open is skipped with a
+    stderr warning naming it."""
+    stack = [(dirb, relb, iter(sorted(os.listdir(dirb))))]
+    while stack:
+        curdirb, currelb, it = stack[-1]
+        try:
+            nm = next(it)
+        except StopIteration:
+            stack.pop()
+            continue
+        fb = os.path.join(curdirb, nm)
+        rb = nm if not currelb else currelb + b"/" + nm
+        try:
+            st = os.lstat(fb)
+        except FileNotFoundError as e:
+            sys.stderr.write("rawenc: skipping vanished entry %s: %s\n"
+                             % (os.fsdecode(fb), e))
+            continue
+        typ = _typ_of(st.st_mode)
+        if typ is None:
+            raise ValueError("unsupported file type (fifo/unknown): %s"
+                             % os.fsdecode(fb))
+        try:
+            ent = encode_entry(rb, st, typ, rootb)
+        except FileNotFoundError as e:
+            sys.stderr.write("rawenc: skipping vanished entry %s: %s\n"
+                             % (os.fsdecode(fb), e))
+            continue
+        yield ent
+        if typ == b"D":
+            stack.append((fb, rb, iter(sorted(os.listdir(fb)))))
 
 
 ROOTB = None
@@ -185,20 +284,35 @@ ROOTB = None
 
 def build_inner(rootb):
     global ROOTB
+    prev = ROOTB
     ROOTB = rootb
-    st0 = os.lstat(rootb)
-    return b"".join([encode_entry(b"", st0, b"D")] + walk(rootb, b""))
+    try:
+        st0 = os.lstat(rootb)
+        typ = _typ_of(st0.st_mode)
+        if typ is None:
+            raise ValueError("unsupported root file type (fifo/unknown): %s"
+                             % os.fsdecode(rootb))
+        if typ == b"D":
+            root_ent = encode_entry(b"", st0, b"D", rootb)
+            return b"".join(chain([root_ent], walk(rootb, b"", rootb)))
+        return encode_entry(b"", st0, typ, rootb)
+    finally:
+        ROOTB = prev
 
 
 def script_main(wrap):
     """Shared __main__ for the single-alg wrapper scripts (pbze/pbzx/
     pbzb/pbz4): build_inner(SRCDIR) -> wrap(inner) -> OUTFILE."""
+    if len(sys.argv) != 3:
+        sys.stderr.write("usage: %s SRCDIR OUT.aar\n"
+                         % os.path.basename(sys.argv[0] or "rawenc.py"))
+        raise SystemExit(2)
     data = build_inner(os.fsencode(sys.argv[1]))
+    out = wrap(data)  # evaluated BEFORE open: a wrap failure must
+    # never truncate a pre-existing OUTFILE.
     with open(sys.argv[2], "wb") as f:
-        f.write(wrap(data))
+        f.write(out)
 
 
 if __name__ == "__main__":
-    data = build_inner(os.fsencode(sys.argv[1]))
-    with open(sys.argv[2], "wb") as f:
-        f.write(data)
+    script_main(lambda d: d)
