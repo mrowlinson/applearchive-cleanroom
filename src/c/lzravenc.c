@@ -29,25 +29,42 @@ static const uint8_t T3d[] = {0x38,0x00,0x00,0x06,0xb7,0x01,0x00,0x00,0x0b,0x00,
 static const uint8_t T3e[] = {0x3c,0x00,0x00,0x06,0xd7,0x01,0x00,0x00,0x0b,0x00,0x00,0x00,0x0e,0x00,0x00,0x00,0x80,0x00,0x42,0x08,0x25,0x00,0xf0,0x00,0x06,0x00,0xe0,0x01,0x04,0x80,0x60,0x84,0x00,0x00,0x00,0x00,0x01,0x00,0x0f,0x00,0x06,0x50,0xb8,0xfd};
 static const uint8_t T3f[] = {0x3c,0x00,0x00,0x60,0xeb,0x01,0x00,0x00,0x0b,0x00,0x00,0x00,0x0e,0x00,0x00,0x00,0xd0,0x46,0xbe,0xff,0x05,0x00,0xf0,0x00,0x0a,0x00,0x00,0x1e,0x04,0x80,0x60,0x84,0x00,0x00,0x00,0x00,0x01,0x00,0x0f,0x00,0x06,0x50,0xb8,0xfd};
 
-/* clear then set listed bit positions (LSB-first) to value */
-static void bits_set(uint8_t *p, const int *pos, int npos, unsigned v) {
-    for (int j = 0; j < npos; j++) {
-        if ((v >> j) & 1)
-            p[pos[j] >> 3] |= (uint8_t)(1u << (pos[j] & 7));
-        else
-            p[pos[j] >> 3] &= (uint8_t)~(1u << (pos[j] & 7));
-    }
+/* EN-24: per-field byte masks replacing the per-bit RMW loop. Each
+ * helper clears exactly the field mask bits, then ORs the value bits
+ * at the same positions the old position lists used (LSB-first).
+ * P234 byte29 bits2-5; P275 byte34 bits3-6; P307 byte38 bits3-6
+ * (P307B bits3-4); P270 byte33 bits6-7 + byte34 bits0-1; P5154 byte6
+ * bits3-6; P249 byte31 bits1-5; PW332 byte41 bits4,6 <- v0,v1,
+ * byte42 <- v2..v9, byte43 bits0,2-6 <- v10..v15. */
+static void pw234(uint8_t *p, unsigned v) {
+    p[29] = (uint8_t)((p[29] & 0xC3) | ((v & 15) << 2));
 }
-
-static const int P234[] = {234, 235, 236, 237};
-static const int P275[] = {275, 276, 277, 278};
-static const int P307B[] = {307, 308};
-static const int P307[] = {307, 308, 309, 310};
-static const int P270[] = {270, 271, 272, 273};
-static const int P5154[] = {51, 52, 53, 54};
-static const int P249[] = {249, 250, 251, 252, 253};
-static const int PW332[] = {332, 334, 336, 337, 338, 339, 340, 341, 342, 343,
-                             344, 346, 347, 348, 349, 350};
+static void pw275(uint8_t *p, unsigned v) {
+    p[34] = (uint8_t)((p[34] & 0x87) | ((v & 15) << 3));
+}
+static void pw307b(uint8_t *p, unsigned v) {
+    p[38] = (uint8_t)((p[38] & 0xE7) | ((v & 3) << 3));
+}
+static void pw307(uint8_t *p, unsigned v) {
+    p[38] = (uint8_t)((p[38] & 0x87) | ((v & 15) << 3));
+}
+static void pw270(uint8_t *p, unsigned v) {
+    p[33] = (uint8_t)((p[33] & 0x3F) | ((v & 3) << 6));
+    p[34] = (uint8_t)((p[34] & 0xFC) | ((v >> 2) & 3));
+}
+static void pw5154(uint8_t *p, unsigned v) {
+    p[6] = (uint8_t)((p[6] & 0x87) | ((v & 15) << 3));
+}
+static void pw249(uint8_t *p, unsigned v) {
+    p[31] = (uint8_t)((p[31] & 0xC1) | ((v & 31) << 1));
+}
+static void pw332(uint8_t *p, unsigned v) {
+    p[41] = (uint8_t)((p[41] & 0xAF) | ((v & 1) << 4) |
+                      (((v >> 1) & 1) << 6));
+    p[42] = (uint8_t)((v >> 2) & 0xFF);
+    p[43] = (uint8_t)((p[43] & 0x82) | ((v >> 10) & 1) |
+                      (((v >> 11) & 31) << 2));
+}
 
 static uint8_t *dup44(const uint8_t *t) {
     uint8_t *p = malloc(44);
@@ -64,16 +81,16 @@ static uint8_t *t0(long off) {
         uint8_t *p = dup44(T0a);
         long op3 = off + 3;
         p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
-        bits_set(p, P234, 4, (unsigned)(((op3 >> 4) & 1) |
+        pw234(p, (unsigned)(((op3 >> 4) & 1) |
                                        ((1 - ((op3 >> 5) & 1)) << 1) |
                                        (((op3 >> 5) & 1) << 2) | (1 << 3)));
-        bits_set(p, P275, 4, (unsigned)(op3 & 15));
+        pw275(p, (unsigned)(op3 & 15));
         return p;
     }
     uint8_t *p = dup44(T0b);
     long n = off + 64;
     p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
-    bits_set(p, P307B, 2, (unsigned)(n - 125));
+    pw307b(p, (unsigned)(n - 125));
     return p;
 }
 
@@ -81,8 +98,8 @@ static uint8_t *t1(long off) {
     uint8_t *p = dup44(T1);
     long op3 = off + 3;
     p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
-    bits_set(p, P307, 4, (unsigned)(op3 & 15));
-    bits_set(p, P270, 4, (unsigned)((op3 >> 4) & 15));
+    pw307(p, (unsigned)(op3 & 15));
+    pw270(p, (unsigned)((op3 >> 4) & 15));
     return p;
 }
 
@@ -104,7 +121,7 @@ static void t2_set_window(uint8_t *p, long off) {
         e1 = LZRAV_T2W240[kw][1];
     }
     p[30] = e0;
-    bits_set(p, P249, 5, e1);
+    pw249(p, e1);
 }
 
 static uint8_t *t2(long off) {
@@ -112,8 +129,8 @@ static uint8_t *t2(long off) {
         uint8_t *p = dup44(T2a);
         long op3 = off + 3;
         p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
-        bits_set(p, P307, 4, (unsigned)(op3 & 15));
-        bits_set(p, P270, 4, (unsigned)(((op3 >> 4) | 8) & 15));
+        pw307(p, (unsigned)(op3 & 15));
+        pw270(p, (unsigned)(((op3 >> 4) | 8) & 15));
         return p;
     }
     if (off == 125) return dup44(T2b);
@@ -125,7 +142,7 @@ static uint8_t *t2(long off) {
             p[5] |= 0x01;
         else
             p[5] &= 0xFE;
-        bits_set(p, PW332, 16, (unsigned)((((off - 127) & 15) << 11) | 2));
+        pw332(p, (unsigned)((((off - 127) & 15) << 11) | 2));
         return p;
     }
     if (off == 143) return dup44(T2e);
@@ -134,7 +151,7 @@ static uint8_t *t2(long off) {
         p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
         p[5] |= 0x01;
         t2_set_window(p, off);
-        bits_set(p, PW332, 16, LZRAV_T2SCRAM[off - 144]);
+        pw332(p, LZRAV_T2SCRAM[off - 144]);
         return p;
     }
     if (off <= 216) {
@@ -143,9 +160,9 @@ static uint8_t *t2(long off) {
         if (kw > 4) kw = 4;
         p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
         p[5] |= 0x01;
-        bits_set(p, P5154, 4, (unsigned)((off - 153) & 15));
+        pw5154(p, (unsigned)((off - 153) & 15));
         t2_set_window(p, off);
-        bits_set(p, PW332, 16, LZRAV_T2W32[kw]);
+        pw332(p, LZRAV_T2W32[kw]);
         return p;
     }
     if (off == 217) {
@@ -156,9 +173,9 @@ static uint8_t *t2(long off) {
         p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
         p[5] |= 0x01;
         p[12] = 0x0c;
-        bits_set(p, P5154, 4, 0);
+        pw5154(p, 0);
         t2_set_window(p, off);
-        bits_set(p, PW332, 16, LZRAV_T2W32[(off - 153) >> 4 > 4 ? 4 : (off - 153) >> 4]);
+        pw332(p, LZRAV_T2W32[(off - 153) >> 4 > 4 ? 4 : (off - 153) >> 4]);
         return p;
     }
     uint8_t *p = dup44(T2h);
@@ -169,7 +186,7 @@ static uint8_t *t2(long off) {
     {
         long kw = (off - 153) >> 4;
         if (kw > 4) kw = 4;
-        bits_set(p, PW332, 16, LZRAV_T2W32[kw]);
+        pw332(p, LZRAV_T2W32[kw]);
     }
     return p;
 }
@@ -213,83 +230,92 @@ static uint8_t *t3(long off) {
     }
 }
 
-/* f2_expected (NOTE-w2s4-9): U*2^26, thresholds (4+U%4)*2^(14+U//4) */
+/* f2_expected (NOTE-w2s4-9): U*2^26, thresholds (4+U%4)*2^(14+U//4).
+ * EN-25 closed form: thresholds strictly increase, so the scan result
+ * is u = #{uu: (4+uu%4)*2^(14+uu/4) < rawlen}. For rawlen > 65536 let
+ * e = floor_log2(rawlen-1) and q = e-16: every block uu/4 < q counts
+ * in full (4q), and the partial block q contributes s-3 where
+ * s = (rawlen-1) >> (e-2) is in 4..7. Same u for every rawlen. */
 static uint32_t f2_expected(uint64_t rawlen) {
-    uint64_t limit = rawlen + 1;
-    uint64_t u = 0;
-    for (uint64_t uu = 0;; uu++) {
-        uint64_t t = (uint64_t)(4 + (uu % 4)) * (1ULL << (14 + (uu / 4)));
-        if (t >= limit) break;
-        if (t < rawlen) u = uu + 1;
-    }
+    if (rawlen <= 65536) return 0;
+    uint64_t x = rawlen - 1;
+    unsigned e = 0;
+    if (x >= (1ULL << 32)) { e += 32; x >>= 32; }
+    if (x >= (1ULL << 16)) { e += 16; x >>= 16; }
+    if (x >= (1ULL << 8))  { e += 8;  x >>= 8; }
+    if (x >= (1ULL << 4))  { e += 4;  x >>= 4; }
+    if (x >= (1ULL << 2))  { e += 2;  x >>= 2; }
+    if (x >= (1ULL << 1))  { e += 1; }
+    uint64_t q = (uint64_t)e - 16;
+    uint64_t s = (rawlen - 1) >> (e - 2);
+    uint64_t u = 4 * q + (s - 3);
     return (uint32_t)((u << 26) & 0xFFFFFFFFu);
 }
 
-uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
-                               char *err, size_t errcap) {
-    const uint8_t *pay = NULL;
-    size_t payn = 0;
-    int store = 0;
-    uint8_t *tmp = NULL;
-    if (n == 0) {
-        uint8_t *o = malloc(12);
-        if (!o) {
-            fprintf(stderr, "lzraven: out of memory\n");
-            exit(1);
-        }
-        memcpy(o, kMagic, 4);
-        memset(o + 4, 0, 8);
-        *on = 12;
-        return o;
-    }
-    int allzero = 1;
+/* EN-06: disposition (payn/store) is known before any alloc, so the
+ * pbzm wrapper can decide the 15/16 store rule up front and emit the
+ * raw slice (or the framed stream) straight into the final output.
+ * Returns 0 ok, -1 on refusal (err set, same bytes as before). */
+static int slice_disposition(const uint8_t *d, size_t n, size_t *payn,
+                             int *store, int *allzero, char *err,
+                             size_t errcap) {
+    int az = 1;
     for (size_t i = 0; i < n; i++) {
         if (d[i]) {
-            allzero = 0;
+            az = 0;
             break;
         }
     }
-    if (allzero) {
+    *allzero = az;
+    if (az) {
         if (n <= 63) {
-            pay = d;
-            payn = n;
-            store = 1;
+            *payn = n;
+            *store = 1;
         } else if (n <= (size_t)LZRAVEN_SCOPE_MAX) {
-            long nn = (long)n;
-            if (nn <= 127)
-                tmp = t0(nn - 64);
-            else if (nn <= 255)
-                tmp = t1(nn - 128);
-            else if (nn <= 511)
-                tmp = t2(nn - 256);
-            else
-                tmp = t3(nn - 512);
-            pay = tmp;
-            payn = 44;
-            store = 0;
+            *payn = 44;
+            *store = 0;
         } else {
             snprintf(err, errcap, "zeros N=%zu beyond proto scope %d",
                      n, LZRAVEN_SCOPE_MAX);
-            return NULL;
+            return -1;
         }
     } else if (n < 64) {
-        pay = d;
-        payn = n;
-        store = 1;
+        *payn = n;
+        *store = 1;
     } else {
         /* STORED-GUESS (proto gap, kept loud): byte-identical iff the
          * oracle stores this input; divergent inputs stay RED. */
-        pay = d;
-        payn = n;
-        store = 1;
+        *payn = n;
+        *store = 1;
+    }
+    return 0;
+}
+
+/* Write one framed stream into o (caller sized it via disposition).
+ * n==0 writes the 12-byte empty stream. */
+static void emit_stream_into(uint8_t *o, const uint8_t *d, size_t n,
+                             size_t payn, int store, int allzero) {
+    if (n == 0) {
+        memcpy(o, kMagic, 4);
+        memset(o + 4, 0, 8);
+        return;
+    }
+    uint8_t *tmp = NULL;
+    const uint8_t *pay = d;
+    if (allzero && n > 63) {
+        long nn = (long)n;
+        if (nn <= 127)
+            tmp = t0(nn - 64);
+        else if (nn <= 255)
+            tmp = t1(nn - 128);
+        else if (nn <= 511)
+            tmp = t2(nn - 256);
+        else
+            tmp = t3(nn - 512);
+        pay = tmp;
     }
     uint32_t f3 = (uint32_t)(payn * 4096 + (size_t)store);
     uint32_t f2 = f2_expected((uint64_t)n);
-    uint8_t *o = malloc(12 + payn + 4);
-    if (!o) {
-        fprintf(stderr, "lzraven: out of memory\n");
-        exit(1);
-    }
     memcpy(o, kMagic, 4);
     o[4] = (uint8_t)f2;
     o[5] = (uint8_t)(f2 >> 8);
@@ -302,7 +328,23 @@ uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
     if (payn) memcpy(o + 12, pay, payn);
     memcpy(o + 12 + payn, kTrailer, 4);
     free(tmp);
-    *on = 12 + payn + 4;
+}
+
+uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
+                               char *err, size_t errcap) {
+    size_t payn = 0;
+    int store = 0;
+    int allzero = 0;
+    if (slice_disposition(d, n, &payn, &store, &allzero, err, errcap) != 0)
+        return NULL;
+    size_t total = (n == 0) ? 12 : 12 + payn + 4;
+    uint8_t *o = malloc(total);
+    if (!o) {
+        fprintf(stderr, "lzraven: out of memory\n");
+        exit(1);
+    }
+    emit_stream_into(o, d, n, payn, store, allzero);
+    *on = total;
     return o;
 }
 
@@ -321,42 +363,41 @@ uint8_t *lzraven_wrap_pbzm(const uint8_t *inner, size_t ilen,
     size_t nch = (ilen + blocksize - 1) / blocksize;
     if (nch == 0) nch = 1; /* unreachable via encode path (inner never
                             * empty: always holds the root entry) */
-    uint8_t **pay = calloc(nch, sizeof *pay);
     size_t *ul = calloc(nch, sizeof *ul);
     size_t *cl = calloc(nch, sizeof *cl);
-    if (!pay || !ul || !cl) {
+    uint8_t *framed = calloc(nch, sizeof *framed);
+    if (!ul || !cl || !framed) {
         fprintf(stderr, "lzraven: out of memory\n");
         exit(1);
     }
+    /* EN-06: decide 15/16 store rule from disposition before alloc;
+     * no per-block stream alloc, no free+recopy, no final pay->o copy. */
     size_t total = 12 + 16 * nch; /* prefix + one 16B header per block */
     for (size_t i = 0; i < nch; i++) {
         size_t off = i * blocksize;
         size_t m = (ilen > off) ? ilen - off : 0;
         if (m > blocksize) m = blocksize;
         ul[i] = m;
-        size_t cn = 0;
-        uint8_t *cf = lzraven_encode_stream(inner + off, m, &cn, err, errcap);
-        if (!cf) {
-            for (size_t k = 0; k < i; k++) free(pay[k]);
-            free(pay);
+        size_t payn = 0;
+        int store = 0;
+        int allzero = 0;
+        if (slice_disposition(inner + off, m, &payn, &store, &allzero,
+                              err, errcap) != 0) {
             free(ul);
             free(cl);
+            free(framed);
             return NULL;
         }
+        size_t cn = (m == 0) ? 12 : 12 + payn + 4;
         if ((uint64_t)cn * 16 > (uint64_t)m * 15) {
             /* 15/16 store rule (NOTE-008): keep raw slice */
-            free(cf);
-            cf = malloc(m ? m : 1);
-            if (!cf) {
-                fprintf(stderr, "lzraven: out of memory\n");
-                exit(1);
-            }
-            if (m) memcpy(cf, inner + off, m);
-            cn = m;
+            framed[i] = 0;
+            cl[i] = m;
+        } else {
+            framed[i] = 1;
+            cl[i] = cn;
         }
-        pay[i] = cf;
-        cl[i] = cn;
-        total += cn;
+        total += cl[i];
     }
     uint8_t *o = malloc(total ? total : 1);
     if (!o) {
@@ -373,19 +414,31 @@ uint8_t *lzraven_wrap_pbzm(const uint8_t *inner, size_t ilen,
     be32(&p, 0);
     be32(&p, (uint32_t)cl[0]);
     for (size_t i = 0; i < nch; i++) {
-        memcpy(p, pay[i], cl[i]);
-        p += cl[i];
+        size_t off = i * blocksize;
+        size_t m = ul[i];
+        if (framed[i]) {
+            size_t payn = 0;
+            int store = 0;
+            int allzero = 0;
+            /* already dispositioned above; cannot refuse here */
+            (void)slice_disposition(inner + off, m, &payn, &store,
+                                    &allzero, err, errcap);
+            emit_stream_into(p, inner + off, m, payn, store, allzero);
+            p += cl[i];
+        } else if (m) {
+            memcpy(p, inner + off, m);
+            p += m;
+        }
         if (i + 1 < nch) {
             be32(&p, 0);
             be32(&p, (uint32_t)ul[i + 1]);
             be32(&p, 0);
             be32(&p, (uint32_t)cl[i + 1]);
         }
-        free(pay[i]);
     }
-    free(pay);
     free(ul);
     free(cl);
+    free(framed);
     *on = total;
     return o;
 }
