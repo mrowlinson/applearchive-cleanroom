@@ -26,8 +26,8 @@ ENC=${ENC_BIN:-$ROOT/src/encode.py}
 # backend=C: ENC_BIN points at the aae binary; E2E cells run it directly
 # (same argv shape). Stream cells (ZCELL/RCELL) stay on python: aae has
 # no --raw mode; their C mapping lives in tests/test_lzraven_c.sh.
-AAE_RUN() {
-  if [ -n "${ENC_BIN:-}" ]; then "$@"; else python3 "$@"; fi
+AAE_RUN() { # A24-27 contract documented: ENC_BIN is a single-word binary path (no quoting/splitting); unset = python3 + encode.py
+  if [ -n "${ENC_BIN:-}" ]; then "$ENC_BIN" "$@"; else python3 "$@"; fi
 }
 command -v python3 >/dev/null || { echo "need python3" >&2; exit 2; }
 mkdir -p "$WORK" "$ROOT/vectors"
@@ -80,14 +80,14 @@ RCELL() { # tag size seed
 }
 for s in 1 16 63; do RCELL "r$s" "$s" "$s"; done
 for s in 64 65 256 1000; do RCELL "r$s" "$s" "$s"; done
-cp "$ROOT/vectors/selfgen/input/hello/greet.txt" "$WORK/greet.bin"
+cp "$ROOT/vectors/selfgen/input/hello/greet.txt" "$WORK/greet.bin" || { echo "FAIL greet cp" >&2; exit 2; } # A24-28 STYLE set -eu abort made explicit harness error
 "$CT" -encode -a lzraven -i "$WORK/greet.bin" -o "$WORK/greet.ora.rav" 2>/dev/null || { echo "FAIL greet oracle rc"; FAIL=1; }
 python3 "$LZ" --raw "$WORK/greet.bin" "$WORK/greet.got.rav" 2>/dev/null || { echo "FAIL greet impl rc"; FAIL=1; }
 if cmp -s "$WORK/greet.got.rav" "$WORK/greet.ora.rav"; then
   chk "lz-greet" sha "$(sha "$WORK/greet.got.rav")" "$(sz "$WORK/greet.got.rav")"
 else echo "FAIL greet bytes differ"; FAIL=1; fi
 echo "== documented gap: patterned input (oracle compresses, impl stored-guess) =="
-cp "$ROOT/vectors/selfgen/input/hello/repeat.txt" "$WORK/rep.bin"
+cp "$ROOT/vectors/selfgen/input/hello/repeat.txt" "$WORK/rep.bin" || { echo "FAIL rep cp" >&2; exit 2; }
 "$CT" -encode -a lzraven -i "$WORK/rep.bin" -o "$WORK/rep.ora.rav" 2>/dev/null || { echo "FAIL rep oracle rc"; FAIL=1; }
 python3 "$LZ" --raw "$WORK/rep.bin" "$WORK/rep.got.rav" 2>/dev/null || { echo "FAIL rep impl rc"; FAIL=1; }
 if cmp -s "$WORK/rep.got.rav" "$WORK/rep.ora.rav"; then
@@ -115,7 +115,7 @@ E2E() { # tag [block]
 }
 E2E e2e4m
 E2E e2e1k 1k
-[ -n "${RECORD:-}" ] && mv "$PINS.new" "$PINS" && echo "RECORDED $PINS"
+[ -n "${RECORD:-}" ] && { mv "$PINS.new" "$PINS" || { echo "FAIL RECORD mv $PINS" >&2; exit 1; }; } && echo "RECORDED $PINS" # RECORD-mv fail-checked
 echo "== $WORK (gaps-documented=$GAP) =="
-[ "$FAIL" -eq 0 ] && echo LZRAVEN-GREEN || echo LZRAVEN-RED
+[ "$FAIL" -eq 0 ] && echo "LZRAVEN-GREEN gaps-documented=$GAP (A24-29: labeled, header never-claimed-clean; exit contract FAIL-only preserved)" || echo LZRAVEN-RED
 exit "$FAIL"

@@ -21,15 +21,18 @@ run_impl() {
 IS_C=0; [ -n "${CLI_BIN:-}" ] && IS_C=1
 NVME_WS=${NVME_WS:-/Volumes/NVME/applearchive-cleanroom-ws}
 : "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
-WORK=${1:-$(mktemp -d "$TMPDIR/cli-battery.XXXXXX")}
+WORK=${1:-$(mktemp -d "$TMPDIR/cli-battery.XXXXXX")} || die "mktemp failed"
+case $WORK in /*) ;; *) die "WORK must be absolute: $WORK";; esac # A22-26 relative breaks make -C OUTDIR
+case $WORK in *" "*|*"'"*|*'$'*) die "WORK unsafe path (space/quote/$): $WORK";; esac # A22-26/30 guards word-split creds
 FAIL=0; PASS=0; TOTAL=0; KDIFF=0
 pass() { PASS=$((PASS+1)); TOTAL=$((TOTAL+1)); echo "PASS $1"; }
 fail() { TOTAL=$((TOTAL+1)); FAIL=1; echo "FAIL $1"; }
 die() { echo "HARNESS-ERROR $*" >&2; exit 2; }
-freeze() { find "$1" -exec touch -h -t 202001020304.05 {} + || { echo "FAIL freeze $1"; FAIL=1; }; }
+freeze() { find "$1" -exec touch -h -t 202001020304.05 {} + || { echo "FAIL freeze $1"; FAIL=1; TOTAL=$((TOTAL+1)); }; } # A22-27 denominator kept
 
 command -v cc >/dev/null || die "no cc"
 command -v make >/dev/null || die "no make"
+for _pr in python3 xxd aea openssl; do command -v "$_pr" >/dev/null || die "no $_pr (preflight, A22-31)"; done
 [ -x "$IMPL" ] || die "not executable: $IMPL"
 AEAD_PY=${AEAD_PY:-}
 if [ "$IS_C" = 0 ]; then
@@ -56,14 +59,15 @@ fi
 V=$ROOT/vectors/selfgen
 
 echo "== cell probe =="
-if run_impl probe >/dev/null 2>&1; then pass "probe-impl-exit"; else fail "probe-impl-exit"; fi
+if run_impl probe >"$WORK/probe-impl.txt" 2>&1 && grep -q "^backend=" "$WORK/probe-impl.txt"; then pass "probe-impl-exit"; else fail "probe-impl-exit"; fi # A22-29 not exit-only
 if sh "$ORACLE" probe >/dev/null 2>&1; then pass "probe-oracle-exit"; else fail "probe-oracle-exit"; fi
 
 echo "== fixture tree (frozen) =="
 mkdir -p "$WORK/src/sub"
 printf 'hello-aar\n' > "$WORK/src/a.txt"; chmod 640 "$WORK/src/a.txt"
 printf 'nested-bytes-0123456789\n' > "$WORK/src/sub/b.txt"
-ln -s a.txt "$WORK/src/rel-link" 2>/dev/null || true
+[ -L "$WORK/src/rel-link" ] || ln -s a.txt "$WORK/src/rel-link" 2>"$WORK/ln.err" || true
+[ -L "$WORK/src/rel-link" ] || die "fixture symlink missing (A22-28 postcondition)"
 xattr -w com.example.tag "TAGBYTES" "$WORK/src/a.txt" 2>/dev/null || die "xattr"
 freeze "$WORK/src"
 
@@ -76,7 +80,7 @@ for a in raw lzfse zlib lzma lz4; do
   if sh "$ORACLE" aar-encode --alg "$a" --threads 1 "$WORK/src" "$WORK/ora-$a.aar" >/dev/null 2>&1; then
     pass "encode-oracle-exit-$a"
   else fail "encode-oracle-exit-$a"; continue; fi
-  if cmp -s "$WORK/impl-$a.aar" "$WORK/ora-$a.aar"; then pass "bytes-$a"; else fail "bytes-$a"; fi
+  if [ -f "$WORK/impl-$a.aar" ] && [ -f "$WORK/ora-$a.aar" ] && cmp -s "$WORK/impl-$a.aar" "$WORK/ora-$a.aar"; then pass "bytes-$a"; else fail "bytes-$a"; fi # A22-5 no stale cmp
 done
 
 if [ "$IS_C" = 1 ]; then
@@ -90,13 +94,14 @@ fi
 
 echo "== cells roundtrip (impl-dec impl.aar vs oracle-dec oracle.aar) =="
 for a in raw lzfse zlib lzma lz4; do
-  [ -f "$WORK/impl-$a.aar" ] || { fail "skip-rt-$a"; continue; }
+  [ -f "$WORK/impl-$a.aar" ] || { fail "rt-missing-impl-$a"; continue; } # A22-10 honest FAIL label (was skip-rt)
+  [ -f "$WORK/ora-$a.aar" ] || { fail "rt-missing-ora-$a"; continue; } # A22-10 ora artifact gated before use
   run_impl aar-decode "$WORK/impl-$a.aar" "$WORK/i-$a" 2>/dev/null || { fail "rt-impldec-$a"; continue; }
   sh "$ORACLE" aar-decode "$WORK/ora-$a.aar" "$WORK/o-$a" >/dev/null 2>&1 || { fail "rt-oradec-$a"; continue; }
-  if diff -r "$WORK/o-$a" "$WORK/i-$a" >/dev/null 2>&1; then pass "roundtrip-$a"; else fail "roundtrip-$a"; fi
+  if python3 "$HERE/sig.py" attr "$WORK/o-$a" "$WORK/i-$a" 2>"$WORK/sig-$a.err"; then pass "roundtrip-$a"; else fail "roundtrip-$a"; fi # A22-8 metadata (mode/xattr/link) compared, not contents-only
 done
 
-echo "== cells cross-decode (impl-dec oracle.aar, all 7 pinned fixtures) =="
+echo "== cells cross-decode (impl-dec oracle.aar, all 8 pinned fixtures) == # A22-9 count fixed: list below has 8 names"
 for f in hello-lzfse hello-lzma hello-lzraven hello-zlib hello-lz4 hello-lzbitmap hello-raw empty-lzfse; do
   run_impl aar-decode "$V/aar/$f.aar" "$WORK/x-$f" 2>/dev/null || { fail "xdec-$f"; continue; }
   sh "$ORACLE" aar-decode "$V/aar/$f.aar" "$WORK/xo-$f" >/dev/null 2>&1 || { fail "xdec-ora-$f"; continue; }
@@ -109,13 +114,13 @@ for f in hello-lzfse empty-lzfse; do
   sh "$ORACLE" aar-list "$V/aar/$f.aar" >"$WORK/ol-$f.txt" 2>/dev/null; oe=$?
   [ "$ie" -eq "$oe" ] && pass "list-exit-$f" || fail "list-exit-$f"
   grep -v '^$' "$WORK/il-$f.txt" | sort >"$WORK/il-$f.n"; grep -v '^$' "$WORK/ol-$f.txt" | sort >"$WORK/ol-$f.n"
-  if cmp -s "$WORK/il-$f.n" "$WORK/ol-$f.n"; then pass "list-bytes-$f"; else fail "list-bytes-$f"; fi
+  if cmp -s "$WORK/il-$f.n" "$WORK/ol-$f.n" && { [ "$f" = "empty-lzfse" ] || [ -s "$WORK/ol-$f.n" ]; }; then pass "list-bytes-$f"; else fail "list-bytes-$f"; fi # B6-3 both-empty PASS refused (except empty fixture)
 done
 
 echo "== cells aea-id (byte parity) =="
 for f in hello-p1-nopad hello-p5; do
   run_impl aea-id "$V/aea/$f.aea" >"$WORK/ii-$f.txt" 2>/dev/null || { fail "id-impl-exit-$f"; continue; }
-  /usr/bin/aea id -i "$V/aea/$f.aea" >"$WORK/oi-$f.txt" 2>/dev/null || { fail "id-oracle-exit-$f"; continue; }
+  sh "$ORACLE" aea-id "$V/aea/$f.aea" >"$WORK/oi-$f.txt" 2>/dev/null || { fail "id-oracle-exit-$f"; continue; } # A22-12 adapter, not bare /usr/bin/aea
   pass "id-impl-exit-$f"
   if cmp -s "$WORK/ii-$f.txt" "$WORK/oi-$f.txt"; then pass "id-bytes-$f"; else fail "id-bytes-$f"; fi
 done
@@ -124,23 +129,23 @@ echo "== cells aea-decrypt (byte parity impl vs oracle) =="
 KEYHEX=$(xxd -p "$V/aea/testkey.bin" | tr -d '\n')
 if run_impl aea-decrypt --key "hex:$KEYHEX" "$V/aea/hello-p1-nopad.aea" "$WORK/d-p1.bin" 2>/dev/null; then pass "dec-impl-exit-p1"; else fail "dec-impl-exit-p1"; fi
 if aea decrypt -key "$V/aea/testkey.bin" -i "$V/aea/hello-p1-nopad.aea" -o "$WORK/do-p1.bin" 2>/dev/null; then pass "dec-oracle-exit-p1"; else fail "dec-oracle-exit-p1"; fi
-if cmp -s "$WORK/d-p1.bin" "$WORK/do-p1.bin"; then pass "dec-bytes-p1"; else fail "dec-bytes-p1"; fi
+if [ -f "$WORK/d-p1.bin" ] && [ -f "$WORK/do-p1.bin" ] && cmp -s "$WORK/d-p1.bin" "$WORK/do-p1.bin"; then pass "dec-bytes-p1"; else fail "dec-bytes-p1"; fi # A22-5 stale-cmp guard
 PW='test-password-fixture'
 if run_impl aea-decrypt --password "$PW" "$V/aea/hello-p5.aea" "$WORK/d-p5.bin" 2>/dev/null; then pass "dec-impl-exit-p5"; else fail "dec-impl-exit-p5"; fi
 if aea decrypt -password-value "$PW" -i "$V/aea/hello-p5.aea" -o "$WORK/do-p5.bin" 2>/dev/null; then pass "dec-oracle-exit-p5"; else fail "dec-oracle-exit-p5"; fi
-if cmp -s "$WORK/d-p5.bin" "$WORK/do-p5.bin"; then pass "dec-bytes-p5"; else fail "dec-bytes-p5"; fi
+if [ -f "$WORK/d-p5.bin" ] && [ -f "$WORK/do-p5.bin" ] && cmp -s "$WORK/d-p5.bin" "$WORK/do-p5.bin"; then pass "dec-bytes-p5"; else fail "dec-bytes-p5"; fi # A22-5
 # stdio shape: IN=- OUT=- pipe parity
 if aea encrypt -profile 1 -key "$V/aea/testkey.bin" -a none -padding none -i "$V/aar/hello-raw.aar" -o "$WORK/p1-none.aea" 2>/dev/null; then
   pass "stdio-fixture-exit"
   if run_impl aea-decrypt --key "hex:$KEYHEX" - - <"$WORK/p1-none.aea" >"$WORK/d-stdio.bin" 2>/dev/null \
      && aea decrypt -key "$V/aea/testkey.bin" -i "$WORK/p1-none.aea" -o "$WORK/do-stdio.bin" 2>/dev/null \
-     && cmp -s "$WORK/d-stdio.bin" "$WORK/do-stdio.bin"; then pass "dec-stdio-bytes"; else fail "dec-stdio-bytes"; fi
+     && cmp -s "$WORK/d-stdio.bin" "$WORK/do-stdio.bin"; then pass "dec-stdio-bytes"; else fail "dec-stdio-bytes"; fi # A22-13 BLOCKED: oracle stdin leg attempted (aea decrypt -i - <file) fails vs oracle (test_cli 98/100 FAIL dec-stdio-bytes); file-dec oracle retained
 else fail "stdio-fixture-exit"; fi
 
 echo "== cells aar-encode lzraven (parity, wired via src/encode.py) =="
 mkdir -p "$WORK/ravdir"
-python3 -c "import random;random.seed(7);open('$WORK/ravdir/p','wb').write(bytes(random.randrange(256) for _ in range(3000)))"
-python3 -c "import random;random.seed(8);open('$WORK/ravdir/q','wb').write(bytes(random.randrange(256) for _ in range(100000)))"
+python3 -c "import random,sys;random.seed(7);open(sys.argv[1],'wb').write(bytes(random.randrange(256) for _ in range(3000)))" "$WORK/ravdir/p" || die "craft ravdir/p" # A22-14 argv, checked
+python3 -c "import random,sys;random.seed(8);open(sys.argv[1],'wb').write(bytes(random.randrange(256) for _ in range(100000)))" "$WORK/ravdir/q" || die "craft ravdir/q"
 freeze "$WORK/ravdir"
 if run_impl aar-encode --alg lzraven --threads 1 "$WORK/ravdir" "$WORK/impl-rav.aar" 2>"$WORK/enc-rav.stderr"; then
   pass "encode-impl-exit-lzraven"
@@ -148,7 +153,7 @@ else fail "encode-impl-exit-lzraven"; fi
 if sh "$ORACLE" aar-encode --alg lzraven --threads 1 "$WORK/ravdir" "$WORK/ora-rav.aar" >/dev/null 2>&1; then
   pass "encode-oracle-exit-lzraven"
 else fail "encode-oracle-exit-lzraven"; fi
-if cmp -s "$WORK/impl-rav.aar" "$WORK/ora-rav.aar"; then pass "bytes-lzraven"; else fail "bytes-lzraven"; fi
+if [ -f "$WORK/impl-rav.aar" ] && [ -f "$WORK/ora-rav.aar" ] && cmp -s "$WORK/impl-rav.aar" "$WORK/ora-rav.aar"; then pass "bytes-lzraven"; else fail "bytes-lzraven"; fi # A22-6
 # non-default block size parity (mirrors sibling E2E e2e1k)
 if run_impl aar-encode --alg lzraven --block 1k --threads 1 "$WORK/ravdir" "$WORK/impl-rav1k.aar" 2>/dev/null \
    && sh "$ORACLE" aar-encode --alg lzraven --block 1k --threads 1 "$WORK/ravdir" "$WORK/ora-rav1k.aar" >/dev/null 2>&1 \
@@ -166,7 +171,7 @@ else fail "encode-impl-exit-lzbitmap"; fi
 if sh "$ORACLE" aar-encode --alg lzbitmap --threads 1 "$WORK/emptybm" "$WORK/ora-lzbm.aar" >/dev/null 2>&1; then
   pass "encode-oracle-exit-lzbitmap"
 else fail "encode-oracle-exit-lzbitmap"; fi
-if cmp -s "$WORK/impl-lzbm.aar" "$WORK/ora-lzbm.aar"; then pass "bytes-lzbitmap"; else fail "bytes-lzbitmap"; fi
+if [ -f "$WORK/impl-lzbm.aar" ] && [ -f "$WORK/ora-lzbm.aar" ] && cmp -s "$WORK/impl-lzbm.aar" "$WORK/ora-lzbm.aar"; then pass "bytes-lzbitmap"; else fail "bytes-lzbitmap"; fi # A22-7 empty-dir cell guarded
 
 echo "== cells refusal propagation (honest backend errors -> CLI exit 2 + marker) =="
 mkdir -p "$WORK/zerosdir"
@@ -181,8 +186,8 @@ run_impl aar-encode --alg lzbitmap --threads 1 "$WORK/zerosdir" "$WORK/x-lzbm.aa
 [ "$rc" -eq 2 ] && pass "refuse-lzbm-exit" || fail "refuse-lzbm-exit"
 grep -q "lzbitmap match-class" "$WORK/ref-lzbm.stderr" && pass "refuse-lzbm-marker" || fail "refuse-lzbm-marker"
 # oracle sanity: these ARE supported by vendor (proves gap is impl-subset, not fixture)
-sh "$ORACLE" aar-encode --alg lzraven --threads 1 "$WORK/src" "$WORK/o-rav.aar" >/dev/null 2>&1 && pass "oracle-has-lzraven" || fail "oracle-has-lzraven"
-sh "$ORACLE" aar-encode --alg lzbitmap --threads 1 "$WORK/src" "$WORK/o-lzbm.aar" >/dev/null 2>&1 && pass "oracle-has-lzbitmap" || fail "oracle-has-lzbitmap"
+sh "$ORACLE" aar-encode --alg lzraven --threads 1 "$WORK/zerosdir" "$WORK/o-rav.aar" >/dev/null 2>&1 && pass "oracle-has-lzraven" || fail "oracle-has-lzraven" # A22-15 same fixture as refusal cells
+sh "$ORACLE" aar-encode --alg lzbitmap --threads 1 "$WORK/zerosdir" "$WORK/o-lzbm.aar" >/dev/null 2>&1 && pass "oracle-has-lzbitmap" || fail "oracle-has-lzbitmap" # A22-15
 
 echo "== cells aea-encrypt (all 6 profiles, CLI-encrypt -> oracle-decrypt roundtrip) =="
 # Encrypt output is nondeterministic (random salts/MACs), so parity here is
@@ -212,25 +217,26 @@ for p in 0 1 2 3 4 5; do
      && cmp -s "$WORK/e-p$p.out" "$WORK/msg-aea.txt"; then pass "enc-roundtrip-p$p"; else fail "enc-roundtrip-p$p"; fi
 done
 # --alg forwarding (real compression path, not stored): repeated text + zlib
-python3 -c "open('$WORK/big-aea.txt','w').write('The quick brown fox jumps over the lazy dog. '*2000)"
+python3 -c "import sys;open(sys.argv[1],'w').write('The quick brown fox jumps over the lazy dog. '*2000)" "$WORK/big-aea.txt" || die "craft big-aea"
 if run_impl aea-encrypt --profile 1 --key "hex:$EKEYHEX" --alg zlib --threads 1 "$WORK/big-aea.txt" "$WORK/e-zlib.aea" 2>/dev/null; then
   pass "enc-impl-exit-zlib"
 else fail "enc-impl-exit-zlib"; fi
 if aea decrypt -key "$WORK/key32.bin" -i "$WORK/e-zlib.aea" -o "$WORK/e-zlib.out" 2>/dev/null \
    && cmp -s "$WORK/e-zlib.out" "$WORK/big-aea.txt"; then pass "enc-roundtrip-zlib"; else fail "enc-roundtrip-zlib"; fi
+if [ -f "$WORK/e-zlib.aea" ] && [ "$(wc -c <"$WORK/e-zlib.aea" | tr -d ' ')" -lt "$(wc -c <"$WORK/big-aea.txt" | tr -d ' ')" ]; then pass "enc-zlib-notstored"; else fail "enc-zlib-notstored"; fi # A22-16 stored would be >= input
 # stdio shape: IN=- OUT=- pipe roundtrip
 if run_impl aea-encrypt --profile 1 --key "hex:$EKEYHEX" --threads 1 - - <"$WORK/msg-aea.txt" >"$WORK/e-stdio.aea" 2>/dev/null \
    && aea decrypt -key "$WORK/key32.bin" -i "$WORK/e-stdio.aea" -o "$WORK/e-stdio.out" 2>/dev/null \
-   && cmp -s "$WORK/e-stdio.out" "$WORK/msg-aea.txt"; then pass "enc-stdio-roundtrip"; else fail "enc-stdio-roundtrip"; fi
+   && cmp -s "$WORK/e-stdio.out" "$WORK/msg-aea.txt"; then pass "enc-stdio-roundtrip"; else fail "enc-stdio-roundtrip"; fi # A22-18 BLOCKED: oracle stdin leg attempted, fails (FAIL enc-stdio-roundtrip); file-dec oracle retained
 # usage: missing --profile is exit 2
-run_impl aea-encrypt "$WORK/msg-aea.txt" "$WORK/x-nousage.aea" 2>/dev/null; rc=$?
+run_impl aea-encrypt "$WORK/msg-aea.txt" "$WORK/x-nousage.aea" 2>"$WORK/enc-usage.stderr"; rc=$? # A22-32 stderr retained (was /dev/null)
 [ "$rc" -eq 2 ] && pass "enc-usage-exit2" || fail "enc-usage-exit2"
 # --threads validation (int > 0, else exit 2; Python-reference surface.
 # The C binary forwards --threads unvalidated, so these cells SKIP in C
 # mode until the C lane adds validation.)
 threads_cell() { # name...
   _tn=$1; shift
-  if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); echo "KNOWN-DIFF $_tn (C forwards --threads unvalidated)"; return; fi
+  if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); TOTAL=$((TOTAL+1)); echo "KNOWN-DIFF $_tn (C forwards --threads unvalidated)"; return; fi # A22-4 denominator kept
   run_impl "$@" 2>/dev/null; _trc=$?
   if [ "$_trc" -eq 2 ]; then pass "$_tn"; else fail "$_tn"; fi
 }
@@ -240,13 +246,14 @@ threads_cell "encode-threadsabc-exit2" aar-encode --alg raw --threads nope "$WOR
 # bare --key rejected like the oracle (no silent hex: prefixing;
 # Python-reference surface — the C binary accepts bare hex, so SKIP in C
 # mode until the C lane matches oracle strictness).
-if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); echo "KNOWN-DIFF enc-barekey-reject (C accepts bare --key)";
+if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); TOTAL=$((TOTAL+1)); echo "KNOWN-DIFF enc-barekey-reject (C accepts bare --key)";
 else run_impl aea-encrypt --profile 1 --key "$EKEYHEX" "$WORK/msg-aea.txt" "$WORK/x-bare.aea" 2>"$WORK/bare.stderr"; rc=$?
 if [ "$rc" -ne 0 ] && grep -q "key-value must be hex:" "$WORK/bare.stderr"; then pass "enc-barekey-reject"; else fail "enc-barekey-reject"; fi; fi
 
 echo "== cells aea-encrypt flag forwarding (aea-encrypt flag table in cli.c) =="
-# every forwarded flag takes effect: oracle must decrypt the CLI output.
-# --checksum/--padding/--alg/--block/--key-file/--auth-data(+value/key)
+# forwarded flags take effect where oracle-decryptable: oracle decrypts with -key only below;
+# --checksum/--padding/--alg/--block/--key-file effect is proven by that decrypt; --auth-data(+value/key)
+# is NOT oracle-reverified in this cell (decrypt side passes no auth flags) # A22-17 comment corrected
 printf 'hello-aea-secret-bytes\n' > "$WORK/plain-fwd.bin"
 cp "$WORK/key32.bin" "$WORK/kf.bin"
 printf 'auth-bytes' > "$WORK/auth-fwd.bin"
@@ -270,15 +277,17 @@ if run_impl aea-decrypt --key-file "$WORK/kf.bin" "$WORK/fwd.aea" "$WORK/d-kf.bi
    && cmp -s "$WORK/d-kf.bin" "$WORK/plain-fwd.bin"; then pass "dec-keyfile-bytes"; else fail "dec-keyfile-bytes"; fi
 if run_impl aea-decrypt --password-file "$WORK/pwfile.txt" "$WORK/fwd5.aea" "$WORK/d-pwf.bin" 2>/dev/null \
    && cmp -s "$WORK/d-pwf.bin" "$WORK/plain-fwd.bin"; then pass "dec-pwfile-bytes"; else fail "dec-pwfile-bytes"; fi
-if run_impl aea-decrypt --key "hex:$EKEYHEX" --range-offset 0 --range-size 5 "$WORK/e-p1.aea" "$WORK/d-rg.bin" 2>/dev/null \
+[ -f "$WORK/e-p1.aea" ] || fail "dec-range-bytes" # A22-20 gated; chain below elif-guarded
+if [ -f "$WORK/e-p1.aea" ] && run_impl aea-decrypt --key "hex:$EKEYHEX" --range-offset 0 --range-size 5 "$WORK/e-p1.aea" "$WORK/d-rg.bin" 2>/dev/null \
    && aea decrypt -key "$WORK/key32.bin" -range-offset 0 -range-size 5 -i "$WORK/e-p1.aea" -o "$WORK/d-rg-ora.bin" 2>/dev/null \
-   && cmp -s "$WORK/d-rg.bin" "$WORK/d-rg-ora.bin"; then pass "dec-range-bytes"; else fail "dec-range-bytes"; fi
+   && cmp -s "$WORK/d-rg.bin" "$WORK/d-rg-ora.bin"; then pass "dec-range-bytes"; elif [ -f "$WORK/e-p1.aea" ]; then fail "dec-range-bytes"; fi # A22-20 single verdict
 
 echo "== cells aea-id stdin spool =="
 if run_impl aea-id "$WORK/e-p1.aea" >"$WORK/id-file.txt" 2>/dev/null \
    && run_impl aea-id - <"$WORK/e-p1.aea" >"$WORK/id-stdin.txt" 2>/dev/null \
-   && cmp -s "$WORK/id-file.txt" "$WORK/id-stdin.txt" \
-   && grep -qE '^[0-9a-f]{64}$' "$WORK/id-stdin.txt"; then pass "id-stdin-spool"; else fail "id-stdin-spool"; fi
+   && sh "$ORACLE" aea-id "$WORK/e-p1.aea" >"$WORK/id-ora.txt" 2>/dev/null \
+   && cmp -s "$WORK/id-file.txt" "$WORK/id-stdin.txt" && cmp -s "$WORK/id-file.txt" "$WORK/id-ora.txt" \
+   && grep -qE '^[0-9a-f]{64}$' "$WORK/id-stdin.txt"; then pass "id-stdin-spool"; else fail "id-stdin-spool"; fi # A22-19 oracle leg added
 # spool failure must name aea-id (die_msg spool path)
 touch "$WORK/spool-blocker"
 TMPDIR="$WORK/spool-blocker/sub" run_impl aea-id - <"$WORK/e-p1.aea" >"$WORK/id-bad.out" 2>"$WORK/id-bad.err"; rc=$?
@@ -299,7 +308,7 @@ canon_cell "encode-badblock-upper" 4M "aae-cli: aar-encode --alg raw: invalid bl
 canon_cell "encode-badblock-range" 99999999999999999999 "aae-cli: aar-encode --alg raw: invalid block size: 99999999999999999999"
 run_impl aar-encode --alg raw "$WORK/does-not-exist-xyz" "$WORK/x-missing.aar" 2>"$WORK/missing.stderr"; rc=$?
 if [ "$rc" -eq 1 ] && grep -q "does-not-exist-xyz" "$WORK/missing.stderr"; then pass "encode-missing-src"; else fail "encode-missing-src"; fi
-if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); echo "KNOWN-DIFF encode-threads0-exit2 (C forwards --threads unvalidated)";
+if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); TOTAL=$((TOTAL+1)); echo "KNOWN-DIFF encode-threads0-exit2 (C forwards --threads unvalidated)";
 else run_impl aar-encode --alg raw --threads 0 "$WORK/src" "$WORK/x-t0b.aar" 2>/dev/null; rc=$?
 [ "$rc" -eq 2 ] && pass "encode-threads0-exit2" || fail "encode-threads0-exit2"; fi
 
@@ -307,14 +316,14 @@ echo "== cells exit-code parity on corrupt input =="
 printf 'not-an-archive-at-all' > "$WORK/garbage.aar"
 run_impl aar-decode "$WORK/garbage.aar" "$WORK/g1" 2>/dev/null; ie=$?
 sh "$ORACLE" aar-decode "$WORK/garbage.aar" "$WORK/g2" >/dev/null 2>&1; oe=$?
-if [ "$ie" -ne 0 ] && [ "$oe" -ne 0 ]; then pass "exitparity-garbage"; else fail "exitparity-garbage"; fi
+if [ "$ie" -eq "$oe" ]; then pass "exitparity-garbage"; else fail "exitparity-garbage"; fi # A22-2 parity, not both-nonzero
 run_impl aea-id "$WORK/garbage.aar" >/dev/null 2>&1; ie=$?
 /usr/bin/aea id -i "$WORK/garbage.aar" >/dev/null 2>&1; oe=$?
-if [ "$ie" -ne 0 ] && [ "$oe" -ne 0 ]; then pass "exitparity-badid"; else fail "exitparity-badid"; fi
+if [ "$ie" -eq "$oe" ]; then pass "exitparity-badid"; else fail "exitparity-badid"; fi # A22-2
 head -c 100 "$V/aar/hello-lzfse.aar" > "$WORK/trunc.aar"
 run_impl aar-decode "$WORK/trunc.aar" "$WORK/t1" 2>/dev/null; ie=$?
 sh "$ORACLE" aar-decode "$WORK/trunc.aar" "$WORK/t2" >/dev/null 2>&1; oe=$?
-if [ "$ie" -ne 0 ] && [ "$oe" -ne 0 ]; then pass "exitparity-trunc"; else fail "exitparity-trunc"; fi
+if [ "$ie" -eq "$oe" ]; then pass "exitparity-trunc"; else fail "exitparity-trunc"; fi # A22-2
 
 if [ "$IS_C" = 1 ]; then
 echo "== argv parity C vs Python (usage/error cases) =="
@@ -332,7 +341,7 @@ parcase() { # desc mode -- cli-args...
 }
 parcase noargs exit
 parcase help exit -- -h
-parcase help-long exit -- --help
+parcase help-long exit -- --help # A22-21 BLOCKED: full-compare attempted, C/Py usage banners legitimately differ (cli-C FAIL argv-noargs/help/help-long); exit-only retained
 parcase unknown full -- bogus-cmd
 parcase probe-usage full -- probe extra
 parcase enc-unknown full -- aar-encode --bogus x y
@@ -372,8 +381,9 @@ else
   KDIFF=$((KDIFF+3)); echo "KNOWN-DIFF enc-dashdash-exit2 aeaenc-dashdash-exit2 aeadec-dashdash-exit2 (Python reference accepts '--' terminator)"
 fi
 # '=' forms rejected: aar-decode --threads= (both surfaces rc2).
-run_impl aar-decode --threads=2 "$WORK/impl-raw.aar" "$WORK/x-eq" 2>/dev/null; rc=$?
-[ "$rc" -eq 2 ] && pass "dec-threads-eq-exit2" || fail "dec-threads-eq-exit2"
+[ -f "$WORK/impl-raw.aar" ] || fail "dec-threads-eq-exit2" # A22-22 cascade gated
+run_impl aar-decode --threads=2 "$WORK/impl-raw.aar" "$WORK/x-eq" 2>"$WORK/x-eq.stderr"; rc=$? # A22-22 stderr retained
+[ "$rc" -eq 2 ] && [ -f "$WORK/impl-raw.aar" ] && pass "dec-threads-eq-exit2" || fail "dec-threads-eq-exit2"
 # aar-list '--' still usage rc2 (both surfaces rc2).
 run_impl aar-list -- "$WORK/impl-raw.aar" 2>/dev/null; rc=$?
 [ "$rc" -eq 2 ] && pass "list-dashdash-exit2" || fail "list-dashdash-exit2"
@@ -398,11 +408,11 @@ if [ "$IS_C" = 1 ]; then
   # JSON output byte-parity vs oracle `aa list -list-format json`
   # on the same archives (raw live path + pbz4 chain path).
   run_impl aar-list --list-format json "$WORK/impl-raw.aar" >"$WORK/list-impl.json" 2>/dev/null; rc=$?
-  /usr/bin/aa list -list-format json -i "$WORK/impl-raw.aar" >"$WORK/list-ora.json" 2>/dev/null
-  if [ "$rc" -eq 0 ] && cmp -s "$WORK/list-impl.json" "$WORK/list-ora.json"; then pass "list-json-oracle-raw"; else fail "list-json-oracle-raw"; fi
+  /usr/bin/aa list -list-format json -i "$WORK/impl-raw.aar" >"$WORK/list-ora.json" 2>/dev/null; orc=$? # A22-23 rc captured before cmp
+  if [ "$rc" -eq 0 ] && [ "$orc" -eq 0 ] && cmp -s "$WORK/list-impl.json" "$WORK/list-ora.json"; then pass "list-json-oracle-raw"; else fail "list-json-oracle-raw"; fi
   run_impl aar-list --list-format json "$WORK/impl-lz4.aar" >"$WORK/list-impl4.json" 2>/dev/null; rc=$?
-  /usr/bin/aa list -list-format json -i "$WORK/impl-lz4.aar" >"$WORK/list-ora4.json" 2>/dev/null
-  if [ "$rc" -eq 0 ] && cmp -s "$WORK/list-impl4.json" "$WORK/list-ora4.json"; then pass "list-json-oracle-lz4"; else fail "list-json-oracle-lz4"; fi
+  /usr/bin/aa list -list-format json -i "$WORK/impl-lz4.aar" >"$WORK/list-ora4.json" 2>/dev/null; orc=$?
+  if [ "$rc" -eq 0 ] && [ "$orc" -eq 0 ] && cmp -s "$WORK/list-impl4.json" "$WORK/list-ora4.json"; then pass "list-json-oracle-lz4"; else fail "list-json-oracle-lz4"; fi
   # Embedded expected JSON for a pinned fixture (fixed sec/ns,
   # uid/gid/mod, blob counts; oracle-verified bytes, see report).
   python3 - "$WORK/json-fixture.aar" <<'PYEOF'
@@ -486,7 +496,9 @@ PYEOF
 JSONEOF
   run_impl aar-list --list-format json "$WORK/json-fixture.aar" >"$WORK/list-fixture.json" 2>/dev/null; rc=$?
   if [ "$rc" -eq 0 ] && cmp -s "$WORK/json-expected.txt" "$WORK/list-fixture.json"; then pass "list-json-embedded"; else fail "list-json-embedded"; fi
-  # Empty archive: JSON is exactly "[]\n".
+  /usr/bin/aa list -list-format json -i "$WORK/json-fixture.aar" >"$WORK/list-fixture-ora.json" 2>/dev/null; orc=$?
+  if [ "$orc" -eq 0 ] && cmp -s "$WORK/json-expected.txt" "$WORK/list-fixture-ora.json"; then pass "list-json-embedded-oracle"; else fail "list-json-embedded-oracle"; fi # A22-24 oracle consulted in-cell
+  # Empty archive: JSON is exactly "[]\n". (A22-25 STYLE: oracle probed "[]\n" rc0 matches; in-cell oracle leg omitted by design across modes)
   : > "$WORK/empty.aar"
   run_impl aar-list --list-format json "$WORK/empty.aar" >"$WORK/list-empty.json" 2>/dev/null; rc=$?
   printf '[]\n' > "$WORK/list-empty-expected.txt"
@@ -496,5 +508,5 @@ else
 fi
 
 echo "== cells=$PASS/$TOTAL fail=$FAIL knowndiff=$KDIFF =="
-[ "$FAIL" -eq 0 ] && echo CLI-BATTERY-GREEN || echo CLI-BATTERY-RED
+if [ "$FAIL" -eq 0 ] && [ "$KDIFF" -eq 0 ]; then echo CLI-BATTERY-GREEN; elif [ "$FAIL" -eq 0 ]; then echo "CLI-BATTERY-GREEN knowndiff=$KDIFF (A22-3 labeled, not bare GREEN)"; else echo CLI-BATTERY-RED; fi
 exit "$FAIL"

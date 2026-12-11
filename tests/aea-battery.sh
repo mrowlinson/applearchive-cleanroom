@@ -11,17 +11,18 @@ if [ -z "$AEAD_PY" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/.ve
 [ -x "$AEAD_PY" ] || { echo "set AEAD_PY to venv python (cryptography+lz4)" >&2; exit 2; }
 LZFSE_BIN=${LZFSE_BIN:-}
 if [ -z "$LZFSE_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzfse/build/bin/lzfse ]; then LZFSE_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzfse/build/bin/lzfse; fi
-[ -n "$LZFSE_BIN" ] || { echo "set LZFSE_BIN to own-built lzfse CLI" >&2; exit 2; }
+[ -x "$LZFSE_BIN" ] || { echo "set LZFSE_BIN to own-built lzfse CLI" >&2; exit 2; }
 ZBM_BIN=${ZBM_BIN:-}
 if [ -z "$ZBM_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/zbm/zbmcat ]; then ZBM_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/zbm/zbmcat; fi
-[ -n "$ZBM_BIN" ] || { echo "set ZBM_BIN to own-built zbmcat" >&2; exit 2; }
+[ -x "$ZBM_BIN" ] || { echo "set ZBM_BIN to own-built zbmcat" >&2; exit 2; }
 LZR_BIN=${LZR_BIN:-}
 if [ -z "$LZR_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzraven/build/lzraven_dec ]; then LZR_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzraven/build/lzraven_dec; fi
-[ -n "$LZR_BIN" ] || { echo "set LZR_BIN to own-built lzraven_dec" >&2; exit 2; }
+[ -x "$LZR_BIN" ] || { echo "set LZR_BIN to own-built lzraven_dec" >&2; exit 2; }
 export AEAD_PY LZFSE_BIN ZBM_BIN LZR_BIN
 WORK=$(mktemp -d "$TMPDIR/aea-bat.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
-command -v aea >/dev/null 2>&1 || { echo "HARD FAIL no oracle aea (vacuous pass refused)"; exit 2; }
+AEA_BIN=$(command -v aea 2>/dev/null) || { echo "HARD FAIL no oracle aea (vacuous pass refused)"; exit 2; }
+[ "$AEA_BIN" = "/usr/bin/aea" ] || { echo "HARD FAIL aea identity: $AEA_BIN != /usr/bin/aea (A24-2 identity pin)"; exit 2; }
 PASS=0; FAIL=0
 ok() { PASS=$((PASS+1)); echo "PASS $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL $1"; }
@@ -48,13 +49,13 @@ errpair() { # tag ora-args... -- pro-args...
     if [ "$_a" = "--" ]; then _s=pro; continue; fi
     printf '%s\n' "$_a" >> "$WORK/.ep-$_s"
   done
-  if errpair_run "$WORK/.ep-ora" 2>/dev/null; then _ora=0; else _ora=1; fi
-  if errpair_run "$WORK/.ep-pro" 2>/dev/null; then _pro=0; else _pro=1; fi
-  if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ]; then ok "$_t"; else bad "$_t"; fi
+  errpair_run "$WORK/.ep-ora" 2>/dev/null; _ora=$?
+  errpair_run "$WORK/.ep-pro" 2>/dev/null; _pro=$?
+  if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ]; then ok "$_t"; else bad "$_t(ora=$_ora pro=$_pro)"; fi # A24-3 exact reject-code parity (was boolean nonzero)
 }
 setup() { # tag cmd... : setup-leg assert; harness-error (exit 2) naming the leg (CL-28)
   _t=$1; shift
-  "$@" 2>/dev/null || { _rc=$?; echo "HARNESS-ERROR setup $_t failed rc=$_rc" >&2; exit 2; }
+  "$@" 2>"$WORK/setup-err.txt" || { _rc=$?; echo "HARNESS-ERROR setup $_t failed rc=$_rc: $(cat "$WORK/setup-err.txt")" >&2; exit 2; } # A24-4 stderr kept
 }
 creds_for() { # profile style(ora|pro) -> decrypt creds string (CL-6)
   case "$1:$2" in
@@ -100,7 +101,7 @@ cell sg-p4 --recipient-priv "$WORK/ec-priv.pem" --sign-pub "$WORK/ec-pub.pem" -i
 cell sg-p5 --password "$PW" -i "$WORK/p5.aea"
 
 # 4. codecs (900KB text, p5)
-python3 -c "open('$WORK/bigtext.bin','wb').write(b'The quick brown fox jumps over the lazy dog. '*20000)"
+python3 -c "import sys;open(sys.argv[1],'wb').write(b'The quick brown fox jumps over the lazy dog. '*20000)" "$WORK/bigtext.bin" || { echo "HARNESS-ERROR craft bigtext" >&2; exit 2; } # A24-5 argv
 for a in none zlib lzma lz4 lzfse lzbitmap; do
   setup "c-$a" aea encrypt -profile 5 -password-value "$PW" -a $a -padding none -i "$WORK/bigtext.bin" -o "$WORK/c-$a.aea"
   EXP=$WORK/bigtext.bin
@@ -114,11 +115,11 @@ setup "c-lzraven-macho" aea encrypt -profile 5 -password-value "$PW" -a lzraven 
 EXP=$WORK/macho.bin
 cell codec-lzraven-macho --password "$PW" -i "$WORK/c-lzraven-macho.aea"
 # 4b. mixed-content lzraven (fires in-stream raw bit0 blocks, APROBE-01)
-python3 -c "import random;open('$WORK/mixrt.bin','wb').write(random.Random(7).randbytes(524288)+b'Mixed tail text. '*40000)"
+python3 -c "import random,sys;open(sys.argv[1],'wb').write(random.Random(7).randbytes(524288)+b'Mixed tail text. '*40000)" "$WORK/mixrt.bin" || { echo "HARNESS-ERROR craft mixrt" >&2; exit 2; }
 setup "c-lzraven-mixrt" aea encrypt -profile 5 -password-value "$PW" -a lzraven -padding none -i "$WORK/mixrt.bin" -o "$WORK/c-lzraven-mixrt.aea"
 EXP=$WORK/mixrt.bin
 cell codec-lzraven-mixrt --password "$PW" -i "$WORK/c-lzraven-mixrt.aea"
-python3 -c "import random;open('$WORK/mixtr.bin','wb').write(b'Mixed head text. '*40000+random.Random(9).randbytes(524288))"
+python3 -c "import random,sys;open(sys.argv[1],'wb').write(b'Mixed head text. '*40000+random.Random(9).randbytes(524288))" "$WORK/mixtr.bin" || { echo "HARNESS-ERROR craft mixtr" >&2; exit 2; }
 setup "c-lzraven-mixtr" aea encrypt -profile 5 -password-value "$PW" -a lzraven -padding none -i "$WORK/mixtr.bin" -o "$WORK/c-lzraven-mixtr.aea"
 EXP=$WORK/mixtr.bin
 cell codec-lzraven-mixtr --password "$PW" -i "$WORK/c-lzraven-mixtr.aea"
@@ -186,7 +187,7 @@ cell cksum-none --password "$PW" -i "$WORK/k-none.aea"
 setup "k-mur" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum murmur64 -i "$WORK/msg.txt" -o "$WORK/k-mur.aea"
 EXP=$WORK/msg.txt
 cell cksum-murmur --password "$PW" -i "$WORK/k-mur.aea"
-python3 -c "open('$WORK/bigtext2.bin','wb').write(b'Murmur over many segments: the quick brown fox. '*30000)"
+python3 -c "import sys;open(sys.argv[1],'wb').write(b'Murmur over many segments: the quick brown fox. '*30000)" "$WORK/bigtext2.bin" || { echo "HARNESS-ERROR craft bigtext2" >&2; exit 2; }
 setup "k-mur-big" aea encrypt -profile 1 -key "$WORK/key32.bin" -a zlib -padding none -checksum murmur64 -i "$WORK/bigtext2.bin" -o "$WORK/k-mur-big.aea"
 EXP=$WORK/bigtext2.bin
 cell cksum-murmur-big --key "$WORK/key32.bin" -i "$WORK/k-mur-big.aea"
@@ -376,7 +377,7 @@ setup "e-pad" aea encrypt -profile 5 -password-value "$PW" -a none -i "$WORK/emp
 head -c $(($(wc -c < "$WORK/e-pad.aea")-2)) "$WORK/e-pad.aea" > "$WORK/e-short2.aea"
 errpair "err-pad-short-empty" aea decrypt -password-value "$PW" -i "$WORK/e-short2.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/e-short2.aea" -o "$WORK/out.bin"
 # 9d. pad-CONTENT flips (A-016B verify-or-reject; both must reject, fail-closed)
-PSTART=$(($(wc -c < "$WORK/msg.txt")+18620))
+PSTART=$(($(wc -c < "$WORK/msg.txt")+18620)) # A24-6 adjudicated REJECTED-by-bed6b: pad-flip cells non-vacuous (offsets inside pad range); cells kept as-is
 cp "$WORK/pad-def.aea" "$WORK/pad-flip.aea"
 python3 -c "import sys;p=sys.argv[1];o=int(sys.argv[2]);b=bytearray(open(p,'rb').read());b[o]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/pad-flip.aea" "$PSTART"
 errpair "err-pad-flip" aea decrypt -password-value "$PW" -i "$WORK/pad-flip.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pad-flip.aea" -o "$WORK/out.bin"
@@ -442,7 +443,7 @@ done
 # 10. append
 printf 'APPENDED-DATA-BLOCK' > "$WORK/app-in.bin"
 cp "$WORK/p5.aea" "$WORK/app.aea"
-aea append -password-value "$PW" -i "$WORK/app-in.bin" -o "$WORK/app.aea" 2>/dev/null
+aea append -password-value "$PW" -i "$WORK/app-in.bin" -o "$WORK/app.aea" 2>"$WORK/app.err" || { echo "HARNESS-ERROR append failed rc=$?: $(cat "$WORK/app.err")" >&2; exit 2; } # A24-7 was bare no-rc (setup() class)
 cat "$WORK/msg.txt" "$WORK/app-in.bin" > "$WORK/app-exp.bin"
 EXP=$WORK/app-exp.bin
 cell append --password "$PW" -i "$WORK/app.aea"
@@ -564,10 +565,12 @@ pwdec() { # tag password
   if [ $ora -eq 1 ] && [ $pro -eq 1 ] && grep -q "Password is too short" "$WORK/err.txt"; then ok "err-pwdec-$tag"; else bad "err-pwdec-$tag"; fi
 }
 # empty CLI arg is falsy -> "password required"; oracle also rejects (rc 1)
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>/dev/null; then bad "err-pwdec-empty"; else ok "err-pwdec-empty"; fi
+if aea decrypt -password-value "" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>/dev/null; then _ora=0; else _ora=1; fi
+if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>"$WORK/err.txt"; then _pro=0; else _pro=1; fi # A24-9 oracle leg added (was proto-only)
+if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ]; then ok "err-pwdec-empty"; else bad "err-pwdec-empty(ora=$_ora pro=$_pro)"; fi
 pwdec "short" "short"
 pwdec "19" "xxxxxxxxxxxxxxxxxxx"
 pwdec "19B" "$(python3 -c "print('é'*9+'x',end='')")"
 
 echo "PASS=$PASS FAIL=$FAIL"
-[ "$FAIL" -eq 0 ]
+[ "$FAIL" -eq 0 ] && [ "$PASS" -gt 0 ] # A24-10 zero-cell green refused

@@ -18,14 +18,14 @@ REV=${1:?usage: gate-tip.sh <rev> <ws-outdir>}
 OUT=${2:?usage: gate-tip.sh <rev> <ws-outdir>}
 OUT_R=$(python3 -c "import os,sys;print(os.path.realpath(sys.argv[1]))" "$OUT" 2>/dev/null) || { echo "GATE-FAIL $REV outdir-unresolvable"; exit 1; }
 SELFDIR=$(cd "$(dirname "$0")" && pwd)
-REPO=$(git -C "$SELFDIR" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null || true)
+REPO=$(git -C "$SELFDIR" rev-parse --show-toplevel 2>/dev/null || true) # A23-24 never gate caller-cwd repo
 [ -n "$REPO" ] || { echo "GATE-FAIL $REV no-repo-resolved"; exit 1; }
 git -C "$REPO" cat-file -e "$REV^{commit}" 2>/dev/null || { echo "GATE-FAIL $REV no-such-rev"; exit 1; }
 case "$OUT_R" in /Volumes/NVME/*/*) ;; *) echo "GATE-FAIL $REV outdir-not-nvme-deep"; exit 1;; esac
 if [ -e "$OUT_R" ] && [ ! -d "$OUT_R" ]; then echo "GATE-FAIL $REV outdir-not-dir"; exit 1; fi
-if [ -d "$OUT_R" ] && [ -n "$(ls -A "$OUT_R" 2>/dev/null)" ] && [ ! -e "$OUT_R/.gate-tip-marker" ]; then echo "GATE-FAIL $REV outdir-nonempty-unmarked"; exit 1; fi
+if [ -d "$OUT_R" ] && [ -n "$(ls -A "$OUT_R" 2>/dev/null)" ] && [ "$(cat "$OUT_R/.gate-tip-marker" 2>/dev/null)" != "gate-tip-v1" ]; then echo "GATE-FAIL $REV outdir-nonempty-unmarked"; exit 1; fi # A23-25 content-checked marker
 OUT=$OUT_R
-rm -rf "$OUT"; mkdir -p "$OUT/tree" "$OUT/work"; : > "$OUT/.gate-tip-marker"
+rm -rf "$OUT"; mkdir -p "$OUT/tree" "$OUT/work"; printf "%s\n" "gate-tip-v1" > "$OUT/.gate-tip-marker"
 # child batteries require TMPDIR (never /tmp, never repo tmp/); point it
 # at this gate's own NVME workdir so `: "${TMPDIR:?...}"` legs pass.
 # (AFTER the rm -rf: the wipe above would delete an earlier mkdir.)
@@ -34,16 +34,17 @@ mkdir -p "$TMPDIR"
 # the gate-built C binary dlopens lzfse at encode time; point it at the
 # pinned OSS dylib (same default as src/pbze.py; override via env).
 if [ -z "${LZFSE_DYLIB:-}" ] && [ -f "/Volumes/NVME/applearchive-cleanroom-ws/tools/lzfse/build/bin/liblzfse.dylib" ]; then LZFSE_DYLIB=/Volumes/NVME/applearchive-cleanroom-ws/tools/lzfse/build/bin/liblzfse.dylib; export LZFSE_DYLIB; fi
+[ -n "${LZFSE_DYLIB:-}" ] || echo "GATELEG LZFSE-DYLIB WARN unset-silent-default-missing (lzfse legs may fail)" # A23-30
 git -C "$REPO" archive "$REV" >"$OUT/tree.tar" || { echo "GATE-FAIL $REV archive"; exit 1; }
 tar -x -C "$OUT/tree" -f "$OUT/tree.tar" || { echo "GATE-FAIL $REV extract"; exit 1; }
 [ -n "$(ls -A "$OUT/tree")" ] || { echo "GATE-FAIL $REV empty-tree"; exit 1; }
 find "$OUT/tree" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null
-fail=0
+fail=0; LEGRUN=0
 say() { echo "GATELEG $1 $2"; }
 # PARENT-003/A-20: nominated-dep files (lzfse always; liblzma iff pin-marked;
 # system-libc-only FFI iff every load line is a system path — rawenc precedent).
 nominated() {
-  if grep -qi 'lzfse' "$1"; then return 0; fi
+  if grep -qiE 'liblzfse|lzfse\.dylib|LZFSE_DYLIB' "$1"; then return 0; fi # A23-16 load-context lzfse only (bare word no longer exempts)
   if grep -qi 'lzma' "$1" && grep -q '5\.8\.4' "$1" && { grep -q '1b2e12cc' "$1" || grep -q 'A-20' "$1"; }; then return 0; fi
   loaded=$(grep -niE -i 'CDLL|LoadLibrary|\.dylib|(^|[^.a-zA-Z0-9])dylib' "$1" | grep -viE '/usr/lib/|/System/' || true)
   [ -z "$loaded" ] && return 0
@@ -55,16 +56,16 @@ ARTS=$(git -C "$REPO" ls-tree -r --name-only "$REV" | grep -E '(__pycache__|\.py
 # .aar fixtures are INTENTIONAL pins under vectors/ (see vectors/README);
 # only .aar files OUTSIDE vectors/ are hygiene failures.
 AARS=$(git -C "$REPO" ls-tree -r --name-only "$REV" | grep -E '\.aar$' | grep -v '^vectors/' || true)
-if [ -n "$ARTS$AARS" ]; then fail=1; say HYGIENE "FAIL artifacts:"; echo "$ARTS$AARS" | sed 's/^/  /';
+if [ -n "$ARTS$AARS" ]; then fail=1; say HYGIENE "FAIL artifacts:"; [ -n "$ARTS" ] && echo "$ARTS" | sed 's/^/  /'; [ -n "$AARS" ] && echo "$AARS" | sed 's/^/  aar /'; # A23-22 no concat garble
 else say HYGIENE "PASS no-artifacts"; fi
 GI=$(git -C "$REPO" show "$REV:.gitignore" 2>/dev/null || true)
-case "$GI" in *__pycache__*|*.pyc*) say GITIGNORE "PASS pyc-rules";; *) say GITIGNORE "WARN no-pyc-rules";; esac
-AEAS=$(git -C "$REPO" ls-tree -r --name-only "$REV" | grep -E '\.aea$' || true)
-if [ -n "$AEAS" ]; then say AEA-BIN "WARN committed-aea:"; echo "$AEAS" | sed 's/^/  /'; fi
+case "$GI" in *__pycache__*|*.pyc*) say GITIGNORE "PASS pyc-rules";; *) fail=1; say GITIGNORE "FAIL no-pyc-rules";; esac # B6-4 FAIL-closed
+AEAS=$(git -C "$REPO" ls-tree -r --name-only "$REV" | grep -E '\.aea$' | grep -v '^vectors/' || true) # B6-4 vectors/*.aea are intentional pins
+if [ -n "$AEAS" ]; then fail=1; say AEA-BIN "FAIL committed-aea:"; echo "$AEAS" | sed 's/^/  /'; fi # B6-4 FAIL-closed (was WARN-only)
 
 # 2. CONTAM: vendor/disasm markers in tip text + Mach-O scan of extract
 CPAT='ghidra|binary ninja|hopper|ida pro|\.framework/|PrivateFrameworks|LC_SEGMENT|__TEXT,|decompile|disassembl'
-CHIT=$(grep -rniE -I "$CPAT" "$OUT/tree" 2>/dev/null | grep -v '^Binary' | grep -v 'CPAT=' || true)
+CHIT=$(grep -rniE -I "$CPAT" "$OUT/tree" --exclude-dir=decompile 2>/dev/null | grep -v '^Binary' | grep -v 'CPAT=' || true) # A23-27 decompile/ workdir out of contam scope
 MHIT=$(find "$OUT/tree" -type f -exec file {} + 2>/dev/null | grep 'Mach-O' | sed 's/: Mach-O.*//' || true)
 # PARENT-009: bare dep-loader refs (catches wrapped `libzbm<nl>dylib` class).
 # excluded: tests/ (beds-OK exec per PARENT-007(1)), docs/ + *FINDINGS*
@@ -72,10 +73,11 @@ MHIT=$(find "$OUT/tree" -type f -exec file {} + 2>/dev/null | grep 'Mach-O' | se
 DPAT='dylib|CDLL|dlopen|ctypes'
 DHITRAW=$(grep -rniE -I "$DPAT" "$OUT/tree" --exclude-dir=tests --exclude-dir=docs --exclude='*FINDINGS*' --exclude='.gitignore' 2>/dev/null | grep -v '^Binary' | grep -viE '/usr/lib/|/System/|DPAT=|OHIT=' || true)
 DHITF=""
-for _f in $(echo "$DHITRAW" | cut -d: -f1 | sort -u); do
-  [ -z "$_f" ] && continue
+echo "$DHITRAW" | cut -d: -f1 | sort -u > "$OUT/.dhfiles" # A23-23 line-wise (no word-split/glob)
+while IFS= read -r _f; do
+  [ -z "$_f" ] && continue; [ -f "$_f" ] || continue # A23-23 guard
   nominated "$_f" || DHITF="$DHITF $_f"
-done
+done < "$OUT/.dhfiles"
 if [ -n "$CHIT$MHIT$DHITF" ]; then fail=1; say CONTAM "FAIL:"; [ -n "$CHIT" ] && echo "$CHIT" | sed 's/^/  /'; [ -n "$MHIT" ] && echo "$MHIT" | sed 's/^/  mach-o /';
   for _f in $DHITF; do echo "$DHITRAW" | grep -F "$_f:" | sed 's/^/  depload /'; done
 else say CONTAM "PASS 0-hits"; fi
@@ -85,15 +87,16 @@ runb() { # $1=leg $2=script-path-in-tree $3=invoke...
   leg=$1; sp=$2; shift 2
   [ -e "$OUT/tree/$sp" ] || { if [ -d "$OUT/tree/tests" ]; then fail=1; say "$leg" "FAIL absent (tree has tests/)"; else say "$leg" "SKIP absent"; fi; return; }
   log="$OUT/work-$leg.log"
+  LEGRUN=$((LEGRUN+1)) # B6-5
   if "$@" >"$log" 2>&1; then
-    npass=$(grep -c '^PASS' "$log"); say "$leg" "PASS n=$npass"
+    npass=$(grep -c '^PASS' "$log"); if [ "$npass" -eq 0 ]; then fail=1; say "$leg" "FAIL n=0 (zero-PASS battery refused)"; else say "$leg" "PASS n=$npass"; fi # A23-19/B6-5
   else fail=1; say "$leg" "FAIL (see work-$leg.log)"; grep -E '^(FAIL|.*RED)' "$log" | head -20 | sed 's/^/  /'; fi
 }
 # 3a. C-BUILD (unified binary; build outputs to per-gate NVME dir only)
 if [ -e "$OUT/tree/Makefile" ]; then
   if make -C "$OUT/tree" OUTDIR="$OUT/build" >"$OUT/work-C-BUILD.log" 2>&1 && [ -x "$OUT/build/aae-cli" ]; then
     nw=$(grep -ci 'warning' "$OUT/work-C-BUILD.log" || true)
-    say C-BUILD "PASS warnings=$nw"
+    if [ "$nw" -gt 0 ]; then fail=1; say C-BUILD "FAIL warnings=$nw"; else say C-BUILD "PASS warnings=0"; fi # A23-20 warnings fail-closed
     # backend-argv compat for ENC_BIN legs: SRCDIR OUT --flags ->
     # aae-cli aar-encode --flags SRCDIR OUT (same ae_main path)
     { echo '#!/bin/sh'; echo "src=\$1; dst=\$2; shift 2"; echo "exec \"$OUT/build/aae-cli\" aar-encode \"\$@\" \"\$src\" \"\$dst\""; } > "$OUT/build/aae" && chmod +x "$OUT/build/aae"
@@ -121,12 +124,12 @@ else say RAWENC-C "SKIP no-c-port"; say PBZE-C "SKIP no-c-port"; say LZMA-C "SKI
 # 4. PINS: each csv row vs fresh got.aar (full sha256 + bytes)
 # $4 (optional): battery log for attestation — rows whose artifacts the
 # battery cleans in-band (RUN_BIG c13) PASS iff the log shows an exact
-# bytes + sha-prefix match. trust basis: batteries read first-hand (honest
+# bytes + FULL sha match (A23-18: comment aligned to the equality below). trust basis: batteries read first-hand (honest
 # cmp+shasum in code); attestation values must match the pin EXACTLY.
 pinleg() { # $1=csv-in-tree $2=workdir $3=leg [$4=battery-log]
   [ -f "$OUT/tree/$1" ] || { if [ -d "$OUT/tree/tests" ]; then fail=1; say "$3" "FAIL no-csv (tree has tests/)"; else say "$3" "SKIP no-csv"; fi; return; }
   n=0; bad=0
-  while IFS=, read -r name sha bytes rest; do
+  while IFS=, read -r name sha bytes rest || [ -n "${name:-}" ]; do # A23-26 unterminated final line kept
     case "$name" in ''|'#'*) continue;; esac
     name=$(printf '%s' "$name" | tr -d '\r'); sha=$(printf '%s' "$sha" | tr -d '\r'); bytes=$(printf '%s' "$bytes" | tr -d '\r')
     n=$((n+1)); f="$2/$name.got.aar"; [ -f "$f" ] || f="$2/$name.got.aea"
@@ -134,7 +137,7 @@ pinleg() { # $1=csv-in-tree $2=workdir $3=leg [$4=battery-log]
       got=$(shasum -a 256 "$f" | cut -d' ' -f1); sz=$(stat -f %z "$f")
       [ "$got" = "$sha" ] && [ "$sz" = "$bytes" ] || { bad=$((bad+1)); echo "  PIN-MISMATCH $name got=$got/$sz want=$sha/$bytes"; }
     else
-      att=$(grep -E "^PASS $name bytes=" "${4:-/dev/null}" 2>/dev/null | head -1)
+      att=$(grep -F "PASS $name bytes=" "${4:-/dev/null}" 2>/dev/null | head -1) # A23-26 fixed-string (name may hold regex dots)
       attb=$(printf '%s' "$att" | sed -n 's/.*bytes=\([0-9]*\).*/\1/p')
       atts=$(printf '%s' "$att" | sed -n 's/.*sha=\([0-9a-f]*\).*/\1/p')
       if [ -n "$att" ] && [ -n "$atts" ] && [ "$attb" = "$bytes" ] && [ "$atts" = "$sha" ]; then
@@ -150,7 +153,7 @@ pinleg() { # $1=csv-in-tree $2=workdir $3=leg [$4=battery-log]
   if [ "$n" -eq 0 ]; then fail=1; say "$3" "FAIL empty-csv"; return; fi
   for af in "$2"/*.got.aar "$2"/*.got.aea; do
     [ -e "$af" ] || continue
-    base=$(basename "$af" .got.aar); hit=0
+    base=$(basename "$af"); base=${base%.got.aar}; base=${base%.got.aea}; hit=0 # A23-29 strip either suffix
     while IFS=, read -r pname prest; do
       case "$pname" in ''|'#'*) continue;; esac
       pname=$(printf '%s' "$pname" | tr -d '\r')
@@ -179,7 +182,7 @@ pinsetleg() { # $1=csv-in-tree $2=battery-log $3=leg
   [ -f "$OUT/tree/$1" ] || { if [ -d "$OUT/tree/tests" ]; then fail=1; say "$3" "FAIL no-csv (tree has tests/)"; else say "$3" "SKIP no-csv"; fi; return; }
   [ -f "$2" ] || { fail=1; say "$3" "FAIL no-battery-log"; return; }
   grep -vE '^(#|$)' "$OUT/tree/$1" | cut -d, -f1 | tr -d '\r' | sort -u > "$OUT/work-$3.rows"
-  grep -oE '^PASS [^ ]+' "$2" | cut -d' ' -f2 | sort -u > "$OUT/work-$3.pass"
+  grep -oE '^PASS [^ ]+' "$2" | cut -d' ' -f2 | sort -u > "$OUT/work-$3.pass" # A23-28 STYLE keying may misattribute, both-missing still FAIL-closed
   miss=$(comm -23 "$OUT/work-$3.rows" "$OUT/work-$3.pass" | tr '\n' ' ')
   extra=$(comm -13 "$OUT/work-$3.rows" "$OUT/work-$3.pass" | tr '\n' ' ')
   n=$(wc -l < "$OUT/work-$3.rows" | tr -d ' ')
@@ -199,10 +202,11 @@ pinsetleg vectors/ravframe-PINS.csv "$OUT/work-RAVFRAME.log" PINS-RAVFRAME
 # liblzma iff A-20 pin markers present: 5.8.4 + (1b2e12cc sha | A-20 cite)).
 OHIT=$(grep -rniE -I 'dylib|CDLL|dlopen|ctypes|\.so\b|git submodule|add_subdirectory' "$OUT/tree/src" "$OUT/tree/harness" 2>/dev/null | grep -v '/usr/lib/' | grep -v '/System/' || true)
 ONEW=""
-for _f in $(echo "$OHIT" | cut -d: -f1 | sort -u); do
-  [ -z "$_f" ] && continue
+echo "$OHIT" | cut -d: -f1 | sort -u > "$OUT/.ohfiles" # A23-23 line-wise
+while IFS= read -r _f; do
+  [ -z "$_f" ] && continue; [ -f "$_f" ] || continue # A23-23 guard
   nominated "$_f" || ONEW="$ONEW $_f"
-done
+done < "$OUT/.ohfiles"
 if [ -n "$ONEW" ]; then fail=1; say OSS "FAIL new-oss:$ONEW"; echo "$OHIT" | sed 's/^/  /';
 elif [ -n "$OHIT" ]; then say OSS "PASS nominated-only"; else say OSS "PASS none"; fi
 
@@ -228,5 +232,6 @@ if git -C "$REPO" rev-parse -q --verify lanes/harness-oracle >/dev/null; then
   else say ADOPT "WARN diff"; fi
 else say ADOPT "SKIP no-harness-lane"; fi
 
+[ "$LEGRUN" -eq 0 ] && { fail=1; echo "GATELEG ZERO-LEGS FAIL no battery ran"; } # A23-14/B6-5 zero-leg green refused
 [ "$fail" -eq 0 ] && echo "GATE-PASS $REV" || echo "GATE-FAIL $REV"
 exit $fail

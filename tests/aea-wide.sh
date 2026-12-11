@@ -31,7 +31,8 @@ import random,sys
 n,s=int(sys.argv[1]),int(sys.argv[2])
 r=random.Random(s)
 open(sys.argv[3],'wb').write(bytes(r.randrange(256) for _ in range(n)))
-" "$1" "$2" "$3"
+" "$1" "$2" "$3" || { echo "FAIL mkdata $3" >&2; exit 2; } # A24-14 rc checked
+  [ "$(wc -c <"$3" | tr -d ' ')" = "$1" ] || { echo "FAIL mkdata size $3 want $1" >&2; exit 2; } # A24-14 size asserted (no stale in.bin)
 }
 
 one() { # tag profile alg cksum infile [pad: none|N|default]
@@ -70,7 +71,8 @@ done
 
 # FULL lzraven-text: seed 7 compressible, 8 sizes x 2 prof x 2 ck = 32
 for sz in 1 16 1024 65536 262144 1048576 1048577 3000000; do
-  python3 -c "open('$WORK/tx.bin','wb').write((b'Wide lzraven text row. '*200000)[:$sz])"
+  python3 -c "import sys;open(sys.argv[1],'wb').write((b'Wide lzraven text row. '*200000)[:int(sys.argv[2])])" "$WORK/tx.bin" "$sz" || { echo "FAIL mkdata tx" >&2; exit 2; } # A24-14 argv+rc
+  [ "$(wc -c <"$WORK/tx.bin" | tr -d ' ')" = "$sz" ] || { echo "FAIL tx size want $sz" >&2; exit 2; }
   for prof in 1 5; do for ck in none sha256; do
     one "fulltx-$sz-$prof-lzraven-$ck" "$prof" lzraven "$ck" "$WORK/tx.bin"
   done; done
@@ -101,4 +103,4 @@ for sz in 1024 262144 1048577 3000000; do
 done
 
 echo "PASS=$PASS FAIL=$FAIL"
-[ "$FAIL" -eq 0 ] && echo WIDE-GREEN
+[ "$FAIL" -eq 0 ] && [ "$PASS" -ge 168 ] && echo WIDE-GREEN || { [ "$PASS" -lt 168 ] && echo "FAIL pass-floor 168 (got $PASS, A24-15)"; [ "$FAIL" -ne 0 ] && echo WIDE-RED; } # A24-15 promised-168 floor asserted

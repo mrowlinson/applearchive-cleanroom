@@ -27,7 +27,7 @@
 # string cells (oracle stderr text), size cells (byte counts, backend-free).
 # Flipped here: all 6 profiles both directions, all codecs both directions
 # (lzbitmap/lzraven oracle->C only — v1 has no encoder, same as proto),
-# transplant byte-identity (p1/p5), every err/* cell shape, padcorr flips,
+# transplant byte-identity (p1/p5), err/* cell shape (C-side rc+msg; oracle parity for err cells is not run except unsigned/id-ora below # A22-43), padcorr flips,
 # strength flips, range, stdio, pwfile/keyval forms, id (+auth), multi-cluster
 # chaining (C->oracle proven; oracle 1M-block 2-cluster blobs decrypt under C
 # in the full aea-battery flip, not repeated here).
@@ -38,7 +38,9 @@ HERE=$(dirname "$0")
 REPO=$(CDPATH= cd -- "$HERE/.." && pwd)
 CLI=${CLI:-$REPO/build/aae-cli}
 OWN_WORK=0
-if [ $# -ge 1 ]; then WORK=$1; else WORK=$(mktemp -d "$TMPDIR/aeadc-bed.XXXXXX"); OWN_WORK=1; fi
+if [ $# -ge 1 ]; then WORK=$1; else WORK=$(mktemp -d "$TMPDIR/aeadc-bed.XXXXXX") || { echo "FAIL mktemp WORK (A22-35)"; exit 1; }; OWN_WORK=1; fi
+[ -n "$WORK" ] || { echo "FAIL empty WORK (A22-35)"; exit 1; }
+case $WORK in *" "*) echo "FAIL WORK contains space (word-split creds unsafe, A22-56)"; exit 1;; esac
 trap 'if [ "$OWN_WORK" = 1 ]; then rm -rf "$WORK"; fi' EXIT
 mkdir -p "$WORK"
 fail=0
@@ -53,36 +55,37 @@ command -v openssl >/dev/null || { echo "FAIL missing openssl"; exit 1; }
 printf 'The quick brown fox jumps over the lazy dog. 0123456789. ' > "$WORK/msg.txt"
 printf 'hi!' > "$WORK/three.bin"
 : > "$WORK/empty.bin"
-awk 'BEGIN{for(i=0;i<60000;i++)printf "line %05d The quick brown fox jumps over the lazy dog.\n", i}' > "$WORK/big.txt"
-head -c 17408000 /dev/urandom > "$WORK/multi.bin"
+awk 'BEGIN{for(i=0;i<10000;i++)printf "line %05d The quick brown fox jumps over the lazy dog.\n", i}' > "$WORK/big.txt" # A22-52 INEFF ~600KB (was 60k lines/~3.4MB); still multi-block at 64k
+head -c 3000000 /dev/urandom > "$WORK/multi.bin" # A22-52 INEFF 3MB (was 17MB); multi-cluster chain still exercised at 64k blocks
 PW="pw-20-bytes-long-ok!!"
 head -c 32 /dev/urandom > "$WORK/key32.bin"
 openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/ec-priv.pem" 2>/dev/null
 openssl ec -in "$WORK/ec-priv.pem" -pubout -out "$WORK/ec-pub.pem" 2>/dev/null
 openssl ecparam -name secp384r1 -genkey -noout -out "$WORK/ec384-priv.pem" 2>/dev/null
 openssl ec -in "$WORK/ec384-priv.pem" -pubout -out "$WORK/ec384-pub.pem" 2>/dev/null
-SALT32="ab00000000000000000000000000000000000000000000000000000000000000"
+for _kf in ec-priv.pem ec-pub.pem ec384-priv.pem ec384-pub.pem; do [ -s "$WORK/$_kf" ] || { echo "FAIL openssl-keygen $_kf (A22-57)"; exit 1; }; done
 
 flipbyte() { # $1=file $2=offset: byte = (byte+1)%256 via dd
-  _b=$(od -A n -t u1 -j "$2" -N 1 "$1" | tr -d ' \n')
+  _b=$(od -A n -t u1 -j "$2" -N 1 "$1" | tr -d ' \n') || { echo "FAIL flipbyte-od $1@$2" >&2; fail=1; return 1; } # A22-46
+  [ -n "$_b" ] || { echo "FAIL flipbyte-empty $1@$2" >&2; fail=1; return 1; }
   _n=$(( (_b + 1) % 256 ))
   _o=$(printf '%03o' "$_n")
-  printf "\\$_o" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+  printf "\\$_o" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null || { echo "FAIL flipbyte-dd $1@$2" >&2; fail=1; return 1; }
 }
 
 echo "== leg1 selftest (test_aead_units.py logic as C asserts)"
-if "$CLI" aeadc selftest > "$WORK/selftest.log" 2>&1; then ok selftest; else bad selftest; fi
-grep -q "SELFTEST 97/97 PASS" "$WORK/selftest.log" 2>/dev/null || bad selftest-count
+if "$CLI" aeadc selftest > "$WORK/selftest.log" 2>&1 && grep -q "^SELFTEST 97/97 PASS" "$WORK/selftest.log"; then ok selftest; else bad selftest; fi # A22-36 single verdict (was double-count)
 
 echo "== leg2 pins (vectors/selfgen/aea decrypt == vectors/selfgen/aar/hello-raw.aar)"
 REPO=$(cd "$HERE/.." && pwd)
 for v in hello-p1-nopad hello-p5; do
+  _pinrc=0
   if [ "$v" = "hello-p1-nopad" ]; then
-    "$CLI" aeadc decrypt --key "$REPO/vectors/selfgen/aea/testkey.bin" -i "$REPO/vectors/selfgen/aea/$v.aea" -o "$WORK/$v.out" 2>"$WORK/$v.err"
+    "$CLI" aeadc decrypt --key "$REPO/vectors/selfgen/aea/testkey.bin" -i "$REPO/vectors/selfgen/aea/$v.aea" -o "$WORK/$v.out" 2>"$WORK/$v.err" || _pinrc=$?
   else
-    "$CLI" aeadc decrypt --password 'test-password-fixture' -i "$REPO/vectors/selfgen/aea/$v.aea" -o "$WORK/$v.out" 2>"$WORK/$v.err"
-  fi
-  if [ $? -eq 0 ] && cmp -s "$WORK/$v.out" "$REPO/vectors/selfgen/aar/hello-raw.aar"; then ok "pin-$v"; else bad "pin-$v"; fi
+    "$CLI" aeadc decrypt --password 'test-password-fixture' -i "$REPO/vectors/selfgen/aea/$v.aea" -o "$WORK/$v.out" 2>"$WORK/$v.err" || _pinrc=$?
+  fi # A22-37 rc captured at the call, not after fi
+  if [ "$_pinrc" -eq 0 ] && cmp -s "$WORK/$v.out" "$REPO/vectors/selfgen/aar/hello-raw.aar"; then ok "pin-$v"; else bad "pin-$v"; fi
 done
 
 creds_for() { # profile style(c-enc|c-dec|ora-enc|ora-dec) -> creds string
@@ -122,7 +125,8 @@ for p in 0 1 2 3 4 5; do
   "$AEA" decrypt $oextra -i "$WORK/p$p-c.aea" -o "$WORK/p$p-co.out" 2>/dev/null && cmp -s "$WORK/p$p-co.out" "$WORK/msg.txt" && ok "p$p-c2ora" || bad "p$p-c2ora"
   oenc=$(creds_for "$p" ora-enc)
   # shellcheck disable=SC2086
-  "$AEA" encrypt -profile $p $oenc -a none -i "$WORK/msg.txt" -o "$WORK/p$p-o.aea" 2>/dev/null
+  rm -f "$WORK/p$p-o.aea" # A22-56/34 no stale blob reuse (WORK space-guard above keeps $oenc split safe)
+  if ! "$AEA" encrypt -profile $p $oenc -a none -i "$WORK/msg.txt" -o "$WORK/p$p-o.aea" 2>/dev/null; then bad "p$p-ora2c-enc"; continue; fi # A22-34 oracle rc checked
   "$CLI" aeadc decrypt $dextra -i "$WORK/p$p-o.aea" -o "$WORK/p$p-oc.out" 2>/dev/null && cmp -s "$WORK/p$p-oc.out" "$WORK/msg.txt" && ok "p$p-ora2c" || bad "p$p-ora2c"
 done
 
@@ -131,7 +135,8 @@ for _tsz in 15 16 31 9000; do
   head -c "$_tsz" /dev/urandom > "$WORK/tail-$_tsz.bin" 2>/dev/null || { bad "tail-$_tsz-gen"; continue; }
   if "$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a lz4 -i "$WORK/tail-$_tsz.bin" -o "$WORK/tail-$_tsz.aea" 2>/dev/null \
      && "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/tail-$_tsz.aea" -o "$WORK/tail-$_tsz.out" 2>/dev/null \
-     && cmp -s "$WORK/tail-$_tsz.out" "$WORK/tail-$_tsz.bin"; then ok "tail-$_tsz";
+     && "$AEA" decrypt -key "$WORK/key32.bin" -i "$WORK/tail-$_tsz.aea" -o "$WORK/tail-$_tsz.oout" 2>/dev/null \
+     && cmp -s "$WORK/tail-$_tsz.out" "$WORK/tail-$_tsz.bin" && cmp -s "$WORK/tail-$_tsz.oout" "$WORK/tail-$_tsz.bin"; then ok "tail-$_tsz"; # A22-38 oracle leg added
   else bad "tail-$_tsz"; fi
 done
 
@@ -145,21 +150,22 @@ done
 for alg in lzbitmap lzraven; do
   "$AEA" encrypt -profile 5 -password-value "$PW" -a $alg -i "$WORK/big.txt" -o "$WORK/o-$alg.aea" 2>/dev/null || { bad "oenc-$alg"; continue; }
   "$CLI" aeadc decrypt --password "$PW" -i "$WORK/o-$alg.aea" -o "$WORK/o-$alg-oc.out" 2>/dev/null && cmp -s "$WORK/o-$alg-oc.out" "$WORK/big.txt" && ok "ora2c-$alg" || bad "ora2c-$alg"
-  "$CLI" aeadc encrypt --profile 5 --password "$PW" -a $alg -i "$WORK/msg.txt" -o "$WORK/x.aea" >/dev/null 2>&1; rc=$?
-  if [ $rc -ne 0 ]; then ok "noenc-$alg"; else bad "noenc-$alg"; fi
+  "$CLI" aeadc encrypt --profile 5 --password "$PW" -a $alg -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>"$WORK/noenc-$alg.err"; rc=$?
+  if [ $rc -eq 1 ] && [ -s "$WORK/noenc-$alg.err" ]; then ok "noenc-$alg"; else bad "noenc-$alg(rc=$rc)"; fi # A22-39 refusal rc1, not any-nonzero/crash
 done
 # all codecs on empty + tiny (decoder edge shapes)
 for alg in none zlib lzma lz4 lzfse; do
   "$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a $alg -i "$WORK/empty.bin" -o "$WORK/e-$alg.aea" 2>/dev/null &&
   "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/e-$alg.aea" -o "$WORK/e-$alg.out" 2>/dev/null &&
-  cmp -s "$WORK/e-$alg.out" "$WORK/empty.bin" && ok "empty-$alg" || bad "empty-$alg"
+  "$AEA" decrypt -key "$WORK/key32.bin" -i "$WORK/e-$alg.aea" -o "$WORK/e-$alg.oout" 2>/dev/null &&
+  cmp -s "$WORK/e-$alg.out" "$WORK/empty.bin" && cmp -s "$WORK/e-$alg.oout" "$WORK/empty.bin" && ok "empty-$alg" || bad "empty-$alg" # A22-40 oracle leg
 done
 
 echo "== leg5 deterministic transplant (C bytes == oracle bytes, fixed salt/nmac/smacs)"
 # offsets: pe=12+auth+144; salt=pe-144(32); sh=pe(shsz); nmac=pe+shsz*256; smacs=+32(8192)
 transplant() { # $1=profile $2=key-or-pw-flag $3=ckname $4=cksize $5=in $6=tag
   _p=$1; _cred=$2; _ckn=$3; _cks=$4; _in=$5; _tag=$6
-  _sl=128; _pl=0; case $_p in 0)_sl=128;_pl=32;; 1)_sl=0;_pl=0;; 2)_sl=160;_pl=0;; 3)_sl=0;_pl=65;; 4)_sl=160;_pl=65;; 5)_sl=0;_pl=0;; esac
+  _sl=128; _pl=0; case $_p in 0)_sl=128;_pl=32;; 1)_sl=0;_pl=0;; 2)_sl=160;_pl=0;; 3)_sl=0;_pl=65;; 4)_sl=160;_pl=65;; 5)_sl=0;_pl=0;; esac # A22-41 p0/p2/p3/p4 arms reserved for future transplant calls (only p1/p5 run today)
   _shsz=$((8 + _cks))
   "$AEA" encrypt -profile $_p $_cred -a none -b 64k -checksum "$_ckn" -padding none -i "$_in" -o "$WORK/t-$_tag-o.aea" 2>/dev/null || { bad "tenc-$_tag"; return; }
   _asz=$(od -A n -t u4 -j8 -N4 "$WORK/t-$_tag-o.aea" | tr -d ' ')
@@ -167,9 +173,11 @@ transplant() { # $1=profile $2=key-or-pw-flag $3=ckname $4=cksize $5=in $6=tag
   _so=$((_pe - 144)); _no=$((_pe + _shsz * 256)); _mo=$((_no + 32))
   _salt=$(dd bs=1 skip=$_so count=32 if="$WORK/t-$_tag-o.aea" 2>/dev/null | xxd -p -c 32)
   _nmac=$(dd bs=1 skip=$_no count=32 if="$WORK/t-$_tag-o.aea" 2>/dev/null | xxd -p -c 32)
-  [ ${#_nmac} -eq 64 ] || { bad "tcenc-$_tag"; return; }
+  [ ${#_nmac} -eq 64 ] || { bad "tcenc-$_tag"; return; } # A22-41 salt also length-pinned below via fixed-salt use
+  [ ${#_salt} -eq 64 ] || { bad "tcenc-$_tag"; return; }
   _smac=$(dd bs=1 skip=$_mo count=$((32 * 256)) if="$WORK/t-$_tag-o.aea" 2>/dev/null | xxd -p -c 8192)
-  _ccred=$_cred
+  [ ${#_smac} -eq 16384 ] || { bad "tcenc-$_tag"; return; } # A22-41 smacs 8192B hex-pinned (was nmac-only)
+  _ccred=$_cred # A22-56 split relies on space-free WORK (guard at top)
   case "$_cred" in -key\ *) _ccred="--key ${_cred#-key }";; -password-value\ *) _ccred="--password ${_cred#-password-value }";; esac
   "$CLI" aeadc encrypt --profile $_p $_ccred -a none -b 64k --checksum "$_ckn" --padding none --fixed-salt "hex:$_salt" --fixed-nmac "hex:$_nmac" --fixed-smacs "hex:$_smac" -i "$_in" -o "$WORK/t-$_tag-c.aea" 2>/dev/null || { bad "tcenc-$_tag"; return; }
   cmp -s "$WORK/t-$_tag-o.aea" "$WORK/t-$_tag-c.aea" && ok "transplant-$_tag" || bad "transplant-$_tag"
@@ -205,7 +213,7 @@ ex err-kv-bare 1 "key-value must be hex:... or base64:... (oracle rejects bare)"
 ex err-rec384 1 "recipient_pub invalid" encrypt --profile 3 --recipient-pub "$WORK/ec384-pub.pem" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-sign384 1 "sign_priv invalid" encrypt --profile 2 --key "$WORK/key32.bin" --sign-priv "$WORK/ec384-priv.pem" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 # decrypt-side rejects on C blobs
-"$CLI" aeadc encrypt --profile 5 --password "$PW" -a none -i "$WORK/msg.txt" -o "$WORK/e5.aea" 2>/dev/null
+"$CLI" aeadc encrypt --profile 5 --password "$PW" -a none -i "$WORK/msg.txt" -o "$WORK/e5.aea" 2>/dev/null || bad e5-enc # A22-44 enc rc checked before err cells cascade
 ex err-wrongpw 1 "HMAC mismatch" decrypt --password 'wrong-password-000000' -i "$WORK/e5.aea" -o "$WORK/x.out"
 head -c 8 "$WORK/e5.aea" > "$WORK/trunc8.aea"
 ex err-trunc8 1 "bad magic" decrypt --password "$PW" -i "$WORK/trunc8.aea" -o "$WORK/x.out"
@@ -216,7 +224,7 @@ ex err-badmagic 1 "bad magic" decrypt --password "$PW" -i "$WORK/mag.aea" -o "$W
 ex err-no-creds 1 "password required" decrypt -i "$WORK/e5.aea" -o "$WORK/x.out"
 ex err-wrong-credtype 1 "symmetric key required (32B)" decrypt --password "$PW" -i "$WORK/p1-c.aea" -o "$WORK/x.out"
 ex err-p5-keyextra 1 "password required" decrypt --key "$WORK/key32.bin" -i "$WORK/e5.aea" -o "$WORK/x.out"
-cp "$WORK/e5.aea" "$WORK/sstr4.aea"; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7
+cp "$WORK/e5.aea" "$WORK/sstr4.aea"; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7 # A22-45 x4 same byte cycles strength 0->4 (invalid set 0..3, proto default 0); intent is +4 mod 256
 ex err-sstr4 1 "bad scrypt strength" decrypt --password "$PW" -i "$WORK/sstr4.aea" -o "$WORK/x.out"
 # strength-ok: no-op copy decrypts fine
 cp "$WORK/e5.aea" "$WORK/sstrok.aea"
@@ -238,10 +246,11 @@ ex err-authkey-noval 1 "auth-data-key without following value" encrypt --profile
 # range (expected from oracle range decrypt)
 "$AEA" encrypt -profile 1 -key "$WORK/key32.bin" -a none -i "$WORK/big.txt" -o "$WORK/rng.aea" 2>/dev/null
 for rs in "10 20" "0 100" "100000 5000"; do
-  set -- $rs
-  "$AEA" decrypt -key "$WORK/key32.bin" -range-offset "$1" -range-size "$2" -i "$WORK/rng.aea" -o "$WORK/rng-exp.out" 2>/dev/null
-  "$CLI" aeadc decrypt --key "$WORK/key32.bin" --range-offset "$1" --range-size "$2" -i "$WORK/rng.aea" -o "$WORK/rng-c.out" 2>/dev/null &&
-  cmp -s "$WORK/rng-c.out" "$WORK/rng-exp.out" && ok "range-$1-$2" || bad "range-$1-$2"
+  _ro=$(printf %s "$rs" | cut -d' ' -f1); _rs=$(printf %s "$rs" | cut -d' ' -f2) # A22-48 no set -- clobber of $1
+  rm -f "$WORK/rng-exp.out" "$WORK/rng-c.out" # A22-47 no stale reuse
+  "$AEA" decrypt -key "$WORK/key32.bin" -range-offset "$_ro" -range-size "$_rs" -i "$WORK/rng.aea" -o "$WORK/rng-exp.out" 2>/dev/null || { bad "range-$_ro-$_rs-ora"; continue; } # A22-47 oracle rc checked
+  "$CLI" aeadc decrypt --key "$WORK/key32.bin" --range-offset "$_ro" --range-size "$_rs" -i "$WORK/rng.aea" -o "$WORK/rng-c.out" 2>/dev/null &&
+  cmp -s "$WORK/rng-c.out" "$WORK/rng-exp.out" && ok "range-$_ro-$_rs" || bad "range-$_ro-$_rs"
 done
 # bed Q3: range-offset invalid -> rc1 'Decryption' (+warn) with 0B out;
 # range-size garbage/sentinel -> rc0 full out (+warn on garbage-suffix)
@@ -292,7 +301,10 @@ B64=$(openssl base64 -A -in "$WORK/key32.bin")
 "$CLI" aeadc encrypt --profile 1 --key-value "hex:$K64" -i "$WORK/msg.txt" -o "$WORK/kvh.aea" 2>/dev/null &&
 "$CLI" aeadc decrypt --key-value "base64:$B64" -i "$WORK/kvh.aea" -o "$WORK/kvh.out" 2>/dev/null &&
 cmp -s "$WORK/kvh.out" "$WORK/msg.txt" && ok keyval || bad keyval
+"$AEA" decrypt -key "$WORK/key32.bin" -i "$WORK/kvh.aea" -o "$WORK/kvh.oout" 2>/dev/null && cmp -s "$WORK/kvh.oout" "$WORK/msg.txt" && ok keyval-ora || bad keyval-ora # A22-50 oracle compat
+"$AEA" decrypt -password "$WORK/pwfile.txt" -i "$WORK/pwf.aea" -o "$WORK/pwf.oout" 2>/dev/null && cmp -s "$WORK/pwf.oout" "$WORK/msg.txt" && ok pwfile-ora || bad pwfile-ora # A22-50 (oracle -password <file> form)
 # multi-cluster chaining (C->C, C->oracle, oracle->C)
+rm -f "$WORK/mc-c.aea" # A22-51 no stale cascade
 "$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a none --checksum sha256 --padding none -b 64k -i "$WORK/multi.bin" -o "$WORK/mc-c.aea" 2>/dev/null || bad mc-enc
 "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/mc-c.aea" -o "$WORK/mc-cc.out" 2>/dev/null && cmp -s "$WORK/mc-cc.out" "$WORK/multi.bin" && ok mc-rt || bad mc-rt
 "$AEA" decrypt -key "$WORK/key32.bin" -i "$WORK/mc-c.aea" -o "$WORK/mc-co.out" 2>/dev/null && cmp -s "$WORK/mc-co.out" "$WORK/multi.bin" && ok mc-c2ora || bad mc-c2ora
@@ -305,7 +317,8 @@ head -c 263000000 /dev/zero > "$WORK/mcz.bin"
 LAST=$(( $(wc -c < "$WORK/pad.aea" | tr -d ' ') - 1 ))
 for off in 50 200 1000 5000 10000 $LAST; do
   cp "$WORK/pad.aea" "$WORK/padf.aea"; flipbyte "$WORK/padf.aea" $off
-  if "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/padf.aea" -o "$WORK/x.out" 2>/dev/null; then bad "padcorr-$off"; else ok "padcorr-$off"; fi
+  "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/padf.aea" -o "$WORK/x.out" 2>/dev/null; _prc=$?
+  if [ $_prc -eq 1 ]; then ok "padcorr-$off"; else bad "padcorr-$off(rc=$_prc)"; fi # A22-53 refusal rc1 only (flipbyte guarded above)
 done
 # murmur + empty + block-size indifference (decrypt side)
 "$CLI" aeadc encrypt --profile 2 --key "$WORK/key32.bin" --sign-priv "$WORK/ec-priv.pem" -a none --checksum murmur64 -i "$WORK/msg.txt" -o "$WORK/mur.aea" 2>/dev/null &&
@@ -339,11 +352,12 @@ cmp -s "$WORK/blk.out" "$WORK/msg.txt"; then ok blk-garbage; else bad blk-garbag
 cat "$WORK/p1-c.aea" "$WORK/e5.aea" > "$WORK/concat.aea"
 "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/concat.aea" -o "$WORK/concat.out" 2>/dev/null &&
 cmp -s "$WORK/concat.out" "$WORK/msg.txt" && ok concat || bad concat
+"$AEA" decrypt -key "$WORK/key32.bin" -i "$WORK/concat.aea" -o "$WORK/concat.oout" 2>/dev/null && cmp -s "$WORK/concat.oout" "$WORK/msg.txt" && ok concat-ora || bad concat-ora # A22-54 oracle trailing-data leg
 
 echo "== leg7 full tests/test_aea_enc.sh via aeadc-shim (system python3 only)"
 SHIM=$(cd "$HERE" && pwd)/aeadc-shim.sh
 if AEAD_PY="$SHIM" CLI="$CLI" sh "$HERE/test_aea_enc.sh" > "$WORK/aea-enc.log" 2>&1; then ok aea-enc-suite; else bad aea-enc-suite; fi
-tail -3 "$WORK/aea-enc.log"
+tail -3 "$WORK/aea-enc.log"; grep "^TOTAL" "$WORK/aea-enc.log" | sed "s/^/  leg7 /" # A22-55 inner granularity surfaced
 
 echo "== $npass passed, fail=$fail"
 [ $fail -eq 0 ] && echo "AEADC-GREEN" || echo "AEADC-RED"

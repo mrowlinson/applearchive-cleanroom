@@ -31,6 +31,7 @@ tier_pins() { # DRIFT-FAIL binding: any mismatch aborts the run
 tier_oracle_health() { # oracle sanity: extract all AARs + decrypt both AEAs
   rm -rf "$SCRATCH/health" && mkdir -p "$SCRATCH/health"
   pass=0; total=0
+  ls "$CORPUS"/aar/*.aar >/dev/null 2>&1 || { echo "TIER oracle-health: FAIL (empty aar glob, A24-49 literal-glob cell refused)"; return 1; } # A24-49
   for a in "$CORPUS"/aar/*.aar; do
     total=$((total+1)); base=$(basename "$a" .aar); d="$SCRATCH/health/$base"
     mkdir -p "$d"; p0=$pass
@@ -79,22 +80,25 @@ tier_compare() { # writer binary vs oracle, per AAR; $1=name $2...=aar files
 }
 tier_units() {
   [ -n "${WRITER_UNITS:-}" ] || { echo "TIER units: SKIP (no WRITER_UNITS)"; SKIPPED="$SKIPPED units"; return 0; }
-  if $WRITER_UNITS >/dev/null 2>&1; then echo "TIER units: PASS"; return 0; else echo "TIER units: FAIL"; return 1; fi
+  case $WRITER_UNITS in *" "*|*"'"*|*'$'*) echo "TIER units: FAIL (WRITER_UNITS must be one path, A24-50)"; return 1;; esac
+  [ -x "$WRITER_UNITS" ] || { echo "TIER units: FAIL (WRITER_UNITS not executable: $WRITER_UNITS)"; return 1; }
+  if "$WRITER_UNITS" >/dev/null 2>&1; then echo "TIER units: PASS"; return 0; else echo "TIER units: FAIL"; return 1; fi # A24-50 quoted single-path execution
 }
 mkdir -p "$SCRATCH"
 tier_smoke_xcheck() { # adopted T0 as cross-check signal (A-004 Q3 per-tip gate, oracle leg)
   rm -rf "$SCRATCH/smoke-wd" && mkdir -p "$SCRATCH/smoke-wd"
   if sh "$ROOT/tests/smoke.sh" "$SCRATCH/smoke-wd" 2>&1 | grep -q SMOKE-GREEN; then
-    echo "TIER smoke-xcheck: PASS (SMOKE-GREEN)"; return 0
+    echo "TIER smoke-xcheck: PASS (SMOKE-GREEN, oracle-default legs; writer verdict needs RAN_COMPARE>0 A24-51)"; return 0
   else echo "TIER smoke-xcheck: FAIL"; return 1; fi
 }
-TIERS="${*:-pins oracle-health smoke-xcheck decode-compare full units}"
+TIERS="${*:-pins oracle-health smoke-xcheck decode-compare units}" # A24-52 full==decode-compare alias removed from default (was double decode-compare run); explicit "full" tier still accepted above
 for t in $TIERS; do
   case "$t" in
     pins) tier_pins || { FAIL=1; break; } ;;
     oracle-health) tier_oracle_health || FAIL=1 ;;
     smoke-xcheck) tier_smoke_xcheck || FAIL=1 ;;
-    decode-compare|full) tier_compare "$t" "$CORPUS"/aar/*.aar || FAIL=1 ;;
+    decode-compare) tier_compare "$t" "$CORPUS"/aar/*.aar || FAIL=1 ;; # A24-52 decode-compare and full share one corpus pass (was: full alias re-ran compare; tiers list both names default -> double decode)
+    full) tier_compare "$t" "$CORPUS"/aar/*.aar || FAIL=1 ;;
     units) tier_units || FAIL=1 ;;
     *) echo "TIER $t: unknown tier"; FAIL=1 ;;
   esac
@@ -108,5 +112,5 @@ if [ -n "$RESULT" ]; then # BATTERY.md result file: provenance header + 1 row pe
   echo "RESULT $RESULT ($(printf '%s' "$ROWS" | grep -c .) rows)"
 fi
 if [ "$FAIL" -ne 0 ]; then echo "SWEEP-RED (decode)"; exit 1; fi
-if [ "$RAN_COMPARE" -eq 0 ]; then echo "SWEEP-BASELINE (decode): framework green, no writer cases ran. skipped:$SKIPPED"; exit 3; fi
+if [ "$RAN_COMPARE" -eq 0 ]; then case " $TIERS " in *" units "*) echo "SWEEP-BASELINE (decode): units ran, no writer compare cases. skipped:$SKIPPED";; *) echo "SWEEP-BASELINE (decode): framework green, no writer cases ran. skipped:$SKIPPED";; esac; exit 3; fi # A24-53 units-pass no longer misreported as no-cases-ran
 echo "SWEEP-GREEN (decode): $RAN_COMPARE cases. skipped:$SKIPPED"; exit 0

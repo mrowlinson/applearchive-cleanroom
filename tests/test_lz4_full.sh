@@ -1,7 +1,7 @@
 #!/bin/sh
 # tests/test_lz4_full.sh [workdir] [seedoff] — lz4 FULL census (oracle-vs-impl).
-# CENSUS, not gate: exit 0 always; prints OK/BAD counts + BAD list.
-# seedoff 0=FULL, 1000=holdout, 2000=fresh (disjoint random streams).
+# CENSUS, not gate: exit 1 iff BAD>0 or OK==0 (A24-21 census-trap closed); prints OK/BAD counts + BAD list.
+# seedoff 0=FULL, 1000=holdout, 2000=fresh. A24-20 STYLE: z/c/p8 pattern cells ignore seed index by construction (deterministic bodies); only r*/mix/rz cells consume the seed, so header "disjoint" applies to random cells only.
 set -u
 : "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -14,10 +14,11 @@ ok=0; bad=0; badlist=""
 . "$HERE/lib-cell.sh"
 gen() { # $1=name $2=pycode(body bytes) $3=seed-index
   mkdir -p "$W/in/$1"
-  python3 -c "import random,sys;random.seed(int(sys.argv[2])+int(sys.argv[3]));open(sys.argv[1],'wb').write(eval(sys.argv[4]))" "$W/in/$1/n" "$SO" "$3" "$2"
+  python3 -c "import random,sys;random.seed(int(sys.argv[2])+int(sys.argv[3]));open(sys.argv[1],'wb').write(eval(sys.argv[4]))" "$W/in/$1/n" "$SO" "$3" "$2" || { bad=$((bad+1)); badlist="$badlist $1(gen)"; fix "$W/in/$1"; return; } # A24-19 gen rc counted
   fix "$W/in/$1"
-  "$ORACLE" archive -a lz4 -t 1 -d "$W/in/$1" -o "$W/$1.expect.aar" 2>/dev/null
-  $_IMP "$W/in/$1" "$W/$1.got.aar" --alg lz4 2>/dev/null
+  rm -f "$W/$1.expect.aar" "$W/$1.got.aar" # A24-19 no stale cmp
+  if ! "$ORACLE" archive -a lz4 -t 1 -d "$W/in/$1" -o "$W/$1.expect.aar" 2>/dev/null; then bad=$((bad+1)); badlist="$badlist $1(oracle)"; return; fi
+  if ! $_IMP "$W/in/$1" "$W/$1.got.aar" --alg lz4 2>/dev/null; then bad=$((bad+1)); badlist="$badlist $1(impl)"; return; fi
   if cmp -s "$W/$1.expect.aar" "$W/$1.got.aar"; then ok=$((ok+1));
   else bad=$((bad+1)); badlist="$badlist $1"; fi
 }
@@ -39,4 +40,4 @@ i=$((i+1)); gen "txt100k" "(b'the quick brown fox jumps over the lazy dog. '*250
 i=$((i+1)); gen "rz70k" "bytes(random.randrange(256) for _ in range(69632))+b'\x00'*370" $i
 echo "FULL-CENSUS seedoff=$SO OK=$ok BAD=$bad"
 echo "BADLIST:$badlist"
-exit 0
+[ "$bad" -eq 0 ] && [ "$ok" -gt 0 ] && exit 0 || exit 1 # A24-21 BAD>0/OK=0 census trap closed

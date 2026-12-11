@@ -12,12 +12,13 @@ BED=${1:?beddir}
 HERE=$(dirname "$0")/..
 ROOT=$(CDPATH= cd -- "$HERE" && pwd)
 CLI=${CLI:-$ROOT/build/aae-cli}
-TMPD=$TMPDIR/lz4c-$$
-mkdir -p "$TMPD"
+TMPD=$(mktemp -d "$TMPDIR/lz4c.XXXXXX") || { echo "FAIL mktemp TMPD"; exit 1; } # A24-17 unpredictable, checked
+trap 'rm -rf "$TMPD"' EXIT INT TERM # A24-17 cleanup on signal too
 fail=0
 [ -x "$CLI" ] || { echo "FAIL missing unified binary: $CLI (CLI=...)"; exit 1; }
+ncells=0
 for d in "$BED"/in/*; do
-  [ -d "$d" ] || continue
+  [ -d "$d" ] || continue; ncells=$((ncells+1)) # A24-18 count cells
   n=$(basename "$d")
   python3 "$HERE/src/lz4enc.py" "$d" "$TMPD/$n.py.aar" || { echo "FAIL $n py-exit=$?"; fail=1; continue; }
   "$CLI" aar-encode --alg lz4 "$d" "$TMPD/$n.c.aar" || { echo "FAIL $n c-exit=$?"; fail=1; continue; }
@@ -28,5 +29,6 @@ for d in "$BED"/in/*; do
   fi
 done
 rm -rf "$TMPD"
+[ "$ncells" -gt 0 ] || { echo "FAIL empty-bed zero cells (A24-18 glob-skip green refused)"; fail=1; }
 [ $fail -eq 0 ] && echo "LZ4C-GREEN" || echo "LZ4C-RED"
 exit $fail

@@ -70,9 +70,10 @@ mkmix() { # dir (50k zeros + 50k seed11 random)
 RB() { # tag srcdir alg block : rb2-vs-oracle EQ + sha pins
   tag=$1; src=$2; alg=$3; blk=$4
   rm -rf "$WORK/$tag"; mkdir -p "$WORK/$tag/raw" "$WORK/$tag/pay"
-  sh "$ADAPTER" aar-encode --alg raw --threads 1 "$IN/$src" "$WORK/$tag/raw.aar" 2>/dev/null
+  rm -f "$WORK/$tag/raw.aar" "$WORK/$tag/o.aar" # A24-43 no stale cascade
+  sh "$ADAPTER" aar-encode --alg raw --threads 1 "$IN/$src" "$WORK/$tag/raw.aar" 2>"$WORK/$tag.enc.err" || { echo "FAIL $tag raw-enc rc"; FAIL=1; return; } # A24-43
   # shellcheck disable=SC2086
-  sh "$ADAPTER" aar-encode --alg "$alg" --threads 1 ${blk:+--block "$blk"} "$IN/$src" "$WORK/$tag/o.aar" 2>/dev/null
+  sh "$ADAPTER" aar-encode --alg "$alg" --threads 1 ${blk:+--block "$blk"} "$IN/$src" "$WORK/$tag/o.aar" 2>>"$WORK/$tag.enc.err" || { echo "FAIL $tag oracle-enc rc"; FAIL=1; return; }
   n=$(python3 -c "
 import sys
 raw = open(sys.argv[1],'rb').read()
@@ -130,7 +131,7 @@ if [ "$rc" -ne 0 ] && grep -q "missing value" "$WORK/mv2.err"; then echo "PASS r
 if python3 "$RB2" --alg lzraven --block 4M --payload-dir "$WORK/mpay" "$WORK/r1k-lzraven-d/raw.aar" "$WORK/mpay-u.out" 2>"$WORK/upper.err"; then
   echo "FAIL r-err-upper: accepted 4M"; FAIL=1
 elif grep -q "invalid block size" "$WORK/upper.err"; then echo "PASS r-err-upper"; else echo "FAIL r-err-upper msg"; FAIL=1; fi
-[ -n "${RECORD:-}" ] && mv "$PINS.new" "$PINS" && echo "RECORDED $PINS"
+[ -n "${RECORD:-}" ] && { mv "$PINS.new" "$PINS" || { echo "FAIL RECORD mv $PINS" >&2; exit 1; }; } && echo "RECORDED $PINS" # RECORD-mv fail-checked
 echo "== $WORK =="
 [ "$FAIL" -eq 0 ] && echo RB2-GREEN || echo RB2-RED
 exit "$FAIL"

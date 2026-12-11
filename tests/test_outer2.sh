@@ -9,7 +9,9 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 ADAPTER=${ADAPTER:-$HERE/../harness/oracle-adapter.sh}
-WORK=${1:-$(mktemp -d "$TMPDIR/outer2.XXXXXX")}
+WORK=${1:-$(mktemp -d "$TMPDIR/outer2.XXXXXX")} || { echo "HARNESS-ERROR mktemp TMPDIR" >&2; exit 2; } # A23-2
+case $WORK in /*) ;; *) echo "HARNESS-ERROR WORK not absolute: $WORK" >&2; exit 2;; esac # A23-2
+case $TMPDIR in /*) [ -d "$TMPDIR" ] || { echo "HARNESS-ERROR TMPDIR missing: $TMPDIR" >&2; exit 2; };; *) echo "HARNESS-ERROR TMPDIR not absolute" >&2; exit 2;; esac # A23-2 realpath-pattern gate
 PINS=$ROOT/vectors/outer2-PINS.csv
 FAIL=0
 GEN=test_outer2.sh
@@ -28,10 +30,12 @@ fi
 IN=$WORK/in; mkdir -p "$IN"
 mkempty() { rm -rf "$IN/empty"; mkdir -p "$IN/empty"; touch -t 202001010000 "$IN/empty"; }
 mk1file() { # dir nbytes z|seedN
+  case $1 in ''|.*|*/*|*..*) echo "HARNESS-ERROR mk1file unsafe dir: $1" >&2; exit 2;; esac # A23-9 rm -rf guard
   rm -rf "$IN/$1"; mkdir -p "$IN/$1"
   case "$3" in
     z) head -c "$2" /dev/zero > "$IN/$1/f.bin";;
     seed*) python3 -c "import random,sys;open(sys.argv[1],'wb').write(random.Random(int(sys.argv[2][4:])).randbytes(int(sys.argv[3])))" "$IN/$1/f.bin" "$3" "$2";;
+    *) echo "HARNESS-ERROR mk1file bad kind: $3" >&2; exit 2;; # A23-9 no silent empty f.bin
   esac
   touch -t 202001010000 "$IN/$1/f.bin" "$IN/$1"
 }
@@ -165,8 +169,9 @@ for a in lzfse lzma lz4 zlib lzraven lzbitmap; do
 done
 TCMP() { # tag srcdir alg : t1-vs-t18 EQ/DIFF + t1 sha (NOTE-w2s7-8 beds)
   tag=$1; src=$2; alg=$3
-  sh "$ADAPTER" aar-encode --alg "$alg" --threads 1 "$IN/$src" "$WORK/m-$tag-1.aar" 2>/dev/null
-  sh "$ADAPTER" aar-encode --alg "$alg" --threads 18 "$IN/$src" "$WORK/m-$tag-18.aar" 2>/dev/null
+  rm -f "$WORK/m-$tag-1.aar" "$WORK/m-$tag-18.aar" # A23-4 no stale cmp
+  if ! sh "$ADAPTER" aar-encode --alg "$alg" --threads 1 "$IN/$src" "$WORK/m-$tag-1.aar" 2>"$WORK/m-$tag.err"; then echo "FAIL m-$tag-t1 enc-rc"; FAIL=1; return; fi
+  if ! sh "$ADAPTER" aar-encode --alg "$alg" --threads 18 "$IN/$src" "$WORK/m-$tag-18.aar" 2>>"$WORK/m-$tag.err"; then echo "FAIL m-$tag-t18 enc-rc"; FAIL=1; return; fi
   cmp -s "$WORK/m-$tag-1.aar" "$WORK/m-$tag-18.aar" && v=EQ || v=DIFF
   chk "m-$tag-cmp" str "$v" "$(sz "$WORK/m-$tag-1.aar")"
   chk "m-$tag" sha "$(sha "$WORK/m-$tag-1.aar")" "$(sz "$WORK/m-$tag-1.aar")"
@@ -202,19 +207,18 @@ python3 -c "import random,sys;open(sys.argv[1],'wb').write(random.Random(4242).r
 HEX=$(xxd -p "$WORK/key32.bin" | tr -d '\n')
 # regen until 32B EC private: aea rejects LibreSSL minimal-length 31B keys
 # (~1/256 fresh keys; flake was a-p0/p2/p4 rc + p3 RT-DIFF in one run).
+ec32_ok() { python3 -c "import sys,base64
+pem = open(sys.argv[1]).read().splitlines()
+der = base64.b64decode(''.join(pem[1:-1]))
+assert len(der) == 121, len(der) # A23-6 SEC1 P-256 private key fixed shape (was: bare offsets x2)
+sys.exit(0 if der[5] == 0x04 and der[6] == 0x20 else 1)" "$1"; } # A23-6 single definition (was duplicated fixed offsets)
 i=0
 while [ "$i" -lt 10 ]; do
   openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/ec-priv.pem" 2>/dev/null
-  if python3 -c "import sys,base64
-pem = open(sys.argv[1]).read().splitlines()
-der = base64.b64decode(''.join(pem[1:-1]))
-sys.exit(0 if der[5] == 0x04 and der[6] == 0x20 else 1)" "$WORK/ec-priv.pem"; then break; fi
+  if ec32_ok "$WORK/ec-priv.pem"; then break; fi
   i=$((i + 1))
 done
-python3 -c "import sys,base64
-pem = open(sys.argv[1]).read().splitlines()
-der = base64.b64decode(''.join(pem[1:-1]))
-sys.exit(0 if der[5] == 0x04 and der[6] == 0x20 else 1)" "$WORK/ec-priv.pem" || { echo "HARNESS-ERROR no valid 32B EC private key after 10 tries" >&2; exit 2; }
+ec32_ok "$WORK/ec-priv.pem" || { echo "HARNESS-ERROR no valid 32B EC private key after 10 tries" >&2; exit 2; }
 openssl ec -in "$WORK/ec-priv.pem" -pubout -out "$WORK/ec-pub.pem" 2>/dev/null
 for n in 0 1 100 1000 5000; do
   if [ "$n" = 0 ]; then : > "$IN/a$n.bin"; else head -c "$n" /dev/zero > "$IN/a$n.bin"; fi
@@ -248,12 +252,16 @@ done
 chk "a-rt-p1" str "$(RTa rt-p1 a-p1-5000.aea a5000.bin hex)" 0
 chk "a-rt-p5" str "$(RTa rt-p5 a-p5-5000.aea a5000.bin pw)" 0
 chk "a-rt-lzfse" str "$(RTa rt-lz a-z-lzfse.aea a5000.bin pw)" 0
-# extended cells: direct `aea` (contract-v1 gap: adapter has no padding/checksum/key-file/EC/auth/append)
+# extended cells: direct `aea` (contract-v1 gap: adapter has no padding/checksum/key-file/EC/auth/append) # A23-1 header cross-ref: AEA cells below bypass ADAPTER by design
 if "$AEA" encrypt -profile 1 -key "$WORK/key32.bin" -a none -t 1 -padding none -i "$IN/a5000.bin" -o "$WORK/a-pad-none.aea" 2>/dev/null; then
   chk "a-pad-none" size "$(sz "$WORK/a-pad-none.aea")" "$(sz "$WORK/a-pad-none.aea")"
+  if "$AEA" decrypt -key "$WORK/key32.bin" -i "$WORK/a-pad-none.aea" -o "$WORK/a-pad-none.back" 2>/dev/null && cmp -s "$WORK/a-pad-none.back" "$IN/a5000.bin"; then v=RT-OK; else v=RT-DIFF; fi
+  if [ "$v" = "RT-OK" ]; then echo "INFO a-rt-pad-none RT-OK (A23-5; no pin row — vectors/ outside fix territory)"; else echo "FAIL a-rt-pad-none $v"; FAIL=1; fi # A23-5 RT leg (was size-only)
 else echo "FAIL a-pad-none rc"; FAIL=1; fi
 if "$AEA" encrypt -profile 1 -key "$WORK/key32.bin" -a none -t 1 -checksum none -i "$IN/a5000.bin" -o "$WORK/a-cks-none.aea" 2>/dev/null; then
   chk "a-cks-none" size "$(sz "$WORK/a-cks-none.aea")" "$(sz "$WORK/a-cks-none.aea")"
+  if "$AEA" decrypt -key "$WORK/key32.bin" -i "$WORK/a-cks-none.aea" -o "$WORK/a-cks-none.back" 2>/dev/null && cmp -s "$WORK/a-cks-none.back" "$IN/a5000.bin"; then v=RT-OK; else v=RT-DIFF; fi
+  if [ "$v" = "RT-OK" ]; then echo "INFO a-rt-cks-none RT-OK (A23-5; no pin row — vectors/ outside territory)"; else echo "FAIL a-rt-cks-none $v"; FAIL=1; fi
 else echo "FAIL a-cks-none rc"; FAIL=1; fi
 if "$AEA" encrypt -profile 1 -key "$WORK/key32.bin" -a none -t 1 -checksum murmur64 -i "$IN/a5000.bin" -o "$WORK/a-cks-murmur.aea" 2>/dev/null; then
   chk "a-cks-murmur" size "$(sz "$WORK/a-cks-murmur.aea")" "$(sz "$WORK/a-cks-murmur.aea")"
@@ -297,7 +305,7 @@ else echo "FAIL a-append rc"; FAIL=1; fi
 if sh "$ADAPTER" aea-id "$WORK/a-p1-100.aea" 2>/dev/null | grep -q '^[0-9a-f]\{64\}$'; then v=IDHEX; else v=OTHER; fi
 chk "a-id-fmt" str "$v" 0
 set -- $(AEAa "a-nd1" 1 hex none "a5000.bin"); set -- $(AEAa "a-nd2" 1 hex none "a5000.bin")
-if cmp -s "$WORK/a-nd1.aea" "$WORK/a-nd2.aea"; then v=SAME; else v=$(cmp "$WORK/a-nd1.aea" "$WORK/a-nd2.aea" 2>&1 | grep -o 'char [0-9]*' || echo DIFF); fi
+if cmp -s "$WORK/a-nd1.aea" "$WORK/a-nd2.aea"; then v=SAME; else v=$(cmp "$WORK/a-nd1.aea" "$WORK/a-nd2.aea" 2>&1 | grep -oE '(char|byte) [0-9]*' || echo DIFF); fi
 chk "a-nondet" str "$v" 0
 for P in 1 5; do
   for A in none lzfse; do
@@ -357,7 +365,7 @@ for a in none lzfse zlib lzma lz4 lzraven lzbitmap; do
   set -- $(AEAa "a-r5-$a" 1 hex "$a" "r5k.bin")
   if [ "$1" != 0 ]; then echo "FAIL a-r5-$a rc=$1"; FAIL=1; else chk "a-r5-$a" size "$2" "$2"; fi
 done
-eq=EQ; s0=$(sz "$WORK/a-r5-none.aea")
+eq=EQ; s0=0; [ -f "$WORK/a-r5-none.aea" ] && s0=$(sz "$WORK/a-r5-none.aea") || { echo "FAIL a-r5-eq missing a-r5-none.aea"; FAIL=1; } # A23-12 no set -e abort
 for a in lzfse zlib lzma lz4 lzraven lzbitmap; do
   [ "$(sz "$WORK/a-r5-$a.aea")" = "$s0" ] || eq=DIFF
 done
@@ -391,12 +399,12 @@ AB() { # tag infile alg : size pin, p1 keyfile -b 10000 (NOTE-w2s3-5 beds)
 for F in z200k m200k r200k; do
   for a in none lzfse zlib lzma lz4 lzraven lzbitmap; do AB "ab-$F-$a" "ab-$F.bin" "$a"; done
 done
-eq=EQ; s0=$(sz "$WORK/a-ab-m200k-lzfse.aea")
+eq=EQ; s0=0; [ -f "$WORK/a-ab-m200k-lzfse.aea" ] && s0=$(sz "$WORK/a-ab-m200k-lzfse.aea") || { echo "FAIL a-ab-m-eq missing base"; FAIL=1; } # A23-12
 for a in zlib lzma lz4 lzraven lzbitmap; do
   [ "$(sz "$WORK/a-ab-m200k-$a.aea")" = "$s0" ] || eq=DIFF
 done
 chk "a-ab-m-eq" str "$eq" 0
-eq=EQ; s0=$(sz "$WORK/a-ab-r200k-none.aea")
+eq=EQ; s0=0; [ -f "$WORK/a-ab-r200k-none.aea" ] && s0=$(sz "$WORK/a-ab-r200k-none.aea") || { echo "FAIL a-ab-r-eq missing base"; FAIL=1; } # A23-12
 for a in lzfse zlib lzma lz4 lzraven lzbitmap; do
   [ "$(sz "$WORK/a-ab-r200k-$a.aea")" = "$s0" ] || eq=DIFF
 done
@@ -409,12 +417,13 @@ NDP() { # profile : chk a-nd-p<profile> first-diff char (p1=c13 known; NOTE-w2s3
     4) E="-recipient-pub $WORK/ec-pub.pem -sign-priv $WORK/ec-priv.pem";;
   esac
   # shellcheck disable=SC2086
-  "$AEA" encrypt -profile $1 $E -a none -t 1 -i "$IN/a5000.bin" -o "$WORK/a-ndp$1-1.aea" 2>/dev/null
+  rm -f "$WORK/a-ndp$1-1.aea" "$WORK/a-ndp$1-2.aea" # A23-3 no stale cmp
+  if ! "$AEA" encrypt -profile $1 $E -a none -t 1 -i "$IN/a5000.bin" -o "$WORK/a-ndp$1-1.aea" 2>/dev/null; then echo "FAIL a-nd-p$1 enc1-rc"; FAIL=1; return; fi # A23-3
   # shellcheck disable=SC2086
-  "$AEA" encrypt -profile $1 $E -a none -t 1 -i "$IN/a5000.bin" -o "$WORK/a-ndp$1-2.aea" 2>/dev/null
+  if ! "$AEA" encrypt -profile $1 $E -a none -t 1 -i "$IN/a5000.bin" -o "$WORK/a-ndp$1-2.aea" 2>/dev/null; then echo "FAIL a-nd-p$1 enc2-rc"; FAIL=1; return; fi
   if cmp -s "$WORK/a-ndp$1-1.aea" "$WORK/a-ndp$1-2.aea"; then v=SAME
   elif [ "$1" = 0 ] || [ "$1" = 3 ]; then v=DIFF # p0 ECDSA-unstable (c14/16/17), p3 ECIES-unstable (c14/15, NOTE-FLAKE) -> verdict only
-  else v=$(cmp "$WORK/a-ndp$1-1.aea" "$WORK/a-ndp$1-2.aea" 2>&1 | grep -o 'char [0-9]*' || echo DIFF); fi
+  else v=$(cmp "$WORK/a-ndp$1-1.aea" "$WORK/a-ndp$1-2.aea" 2>&1 | grep -oE '(char|byte) [0-9]*' || echo DIFF); fi
   chk "a-nd-p$1" str "$v" 0
 }
 for P in 0 2 3 4; do NDP "$P"; done
@@ -469,7 +478,8 @@ chk "a-sign-un2s-rc" rc "$rc" 0
 cmp -s "$WORK/a-sg-un2.pre" "$WORK/a-sg-un2.aea" && v=SAME || v=MOD; chk "a-sign-un2s-mod" str "$v" 0
 if "$AEA" decrypt -key "$WORK/key32.bin" -sign-pub "$WORK/ec-pub.pem" -i "$WORK/a-sg-un2.aea" -o "$WORK/a-sg-un2s.back" 2>/dev/null && cmp -s "$WORK/a-sg-un2s.back" "$IN/a100.bin"; then v=RT-OK; else v=RT-DIFF; fi
 chk "a-rt-sign-un2" str "$v" 0
-[ -n "${RECORD:-}" ] && mv "$PINS.new" "$PINS" && echo "RECORDED $PINS"
+[ "$(sz "$WORK/a-sg-key.bin")" = "69" ] || { echo "FAIL a-sg-key-size got $(sz "$WORK/a-sg-key.bin") want 69"; FAIL=1; } # A23-7 69B now asserted fail-closed (no pin row: vectors/ outside territory)
+[ -n "${RECORD:-}" ] && { mv "$PINS.new" "$PINS" || { echo "FAIL RECORD mv $PINS" >&2; exit 1; }; } && echo "RECORDED $PINS" # RECORD-mv fail-checked
 echo "== $WORK =="
 [ "$FAIL" -eq 0 ] && echo OUTER2-GREEN || echo OUTER2-RED
 exit "$FAIL"

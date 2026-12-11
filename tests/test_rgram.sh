@@ -36,19 +36,19 @@ GCELL() { # nbytes : closed + sha pins
   "$CT" -encode -a lzraven -i "$WORK/g$n.bin" -o "$WORK/g$n.rav" 2>/dev/null || { echo "FAIL g$n ct rc"; FAIL=1; return; }
   if v=$($_RG "$WORK/g$n.rav" "$n" 2>"$WORK/g$n.rgram"); then
     case "$v" in
-      *CLOSED*) c=CLOSED;; *) c=BAD;;
+      *CLOSED*) c=CLOSED;; *) c=BAD;; # A24-45 STYLE latent: rgram rc0 prints only CLOSED by contract
     esac
     chk "g-z$n-closed" str "$c" "$(sz "$WORK/g$n.rav")"
     chk "g-z$n" sha "$(sha "$WORK/g$n.rav")" "$(sz "$WORK/g$n.rav")"
   else echo "FAIL g$n rgram: $(head -1 "$WORK/g$n.rgram")"; FAIL=1; fi
 }
 echo "== rgram zeros-N (stored + T0 + edge + T1 + T2 + T3) =="
-ns=$(grep -o '^g-z[0-9]*-closed' "$PINS" | sed 's/^g-z//; s/-closed$//' | sort -n)
+ns=$(grep -o '^g-z[0-9]*-closed' "$PINS" | sed 's/^g-z//; s/-closed$//' | sort -n -u) # A24-46 -u: dup row can no longer swap the 55272 count silently
 [ "$(printf '%s\n' "$ns" | grep -c .)" = 55272 ] || { echo "FAIL rgram pin-derived count != 55272" >&2; exit 2; }
 for s in $ns; do
   GCELL "$s"
 done
-[ -n "${RECORD:-}" ] && mv "$PINS.new" "$PINS" && echo "RECORDED $PINS"
+[ -n "${RECORD:-}" ] && { mv "$PINS.new" "$PINS" || { echo "FAIL RECORD mv $PINS" >&2; exit 1; }; } && echo "RECORDED $PINS" # RECORD-mv fail-checked
 echo "== $WORK =="
 echo "cells=$CELLS"
 [ "$FAIL" -eq 0 ] && echo RGRAM-GREEN || echo RGRAM-RED

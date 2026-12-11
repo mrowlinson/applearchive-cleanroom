@@ -12,16 +12,17 @@ WORK=$(mktemp -d "$TMPDIR/aea-sweep.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 PW='testpw32....................................'
 printf 'sweep-input-bytes\n' > "$WORK/in.bin"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -i "$WORK/in.bin" -o "$WORK/t.aea" 2>/dev/null
-aea encrypt -profile 5 -password-value "$PW" -a none -i "$WORK/in.bin" -o "$WORK/u.aea" 2>/dev/null
-SZ=$(stat -f%z "$WORK/t.aea")
-PZ=$(stat -f%z "$WORK/u.aea")
+command -v aea >/dev/null || { echo "HARNESS-ERROR no aea" >&2; exit 2; }
+aea encrypt -profile 5 -password-value "$PW" -a none -padding none -i "$WORK/in.bin" -o "$WORK/t.aea" 2>"$WORK/enc-t.err" || { echo "HARNESS-ERROR seed encrypt t failed: $(cat "$WORK/enc-t.err")" >&2; exit 2; } # A24-11 rc gated
+aea encrypt -profile 5 -password-value "$PW" -a none -i "$WORK/in.bin" -o "$WORK/u.aea" 2>"$WORK/enc-u.err" || { echo "HARNESS-ERROR seed encrypt u failed: $(cat "$WORK/enc-u.err")" >&2; exit 2; }
+[ -s "$WORK/t.aea" ] && [ -s "$WORK/u.aea" ] || { echo "HARNESS-ERROR seed blobs missing" >&2; exit 2; }
+SZ=$(stat -f%z "$WORK/t.aea"); PZ=$(stat -f%z "$WORK/u.aea")
+[ -n "$SZ" ] && [ -n "$PZ" ] || { echo "HARNESS-ERROR seed stat empty" >&2; exit 2; } # A24-11 empty-cascade refused
 BAD=0; N=0
 chk() { # file tag
   N=$((N+1))
-  if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$1" -o "$WORK/o.bin" 2>/dev/null; then
-    echo "FAIL exit0 $2"; BAD=$((BAD+1))
-  fi
+  "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$1" -o "$WORK/o.bin" 2>"$WORK/chk.err"; _crc=$?
+  if [ "$_crc" -ne 1 ]; then echo "FAIL proto-rc=$_crc $2"; BAD=$((BAD+1)); fi # B6-6 refuse = rc1 exactly (crash rc2/139 + accept rc0 both FAIL; was nonzero-only)
 }
 # corpus built ONCE (CL-9): trunc/edge files + corrupt c*/d* on disk;
 # the shell chk loops here and the v2 parity leg below consume them.
@@ -43,6 +44,7 @@ for j in range(50):
     i = r2.randrange(len(u)); b = bytearray(u); b[i] ^= 1 << r2.randrange(8)
     open("%s/d%d.aea" % (W, j), "wb").write(bytes(b))
 EOF
+[ $? -eq 0 ] || { echo "HARNESS-ERROR corpus build failed" >&2; exit 2; } # A24-11 corpus rc (note: $? is heredoc python rc)
 i=0
 while [ "$i" -lt "$SZ" ]; do chk "$WORK/trunc-$i.aea" "trunc-$i"; i=$((i+1024)); done
 for k in 0 1 7 8 9 11 12 13 155 156 157; do chk "$WORK/edge-$k.aea" "edge-$k"; done
@@ -107,7 +109,7 @@ for tag, fn in files:
         bad += 1
         hang += 1
         print("FAIL par-hang-%s ora=%s pro=%s" % (tag, oexit, pexit))
-    elif (oexit == 0) != (pexit == 0) or (oexit == 0 and ohash != phash):
+    elif oexit != pexit or (oexit == 0 and ohash != phash): # A24-13 exact exit parity (was accept-boolean vs header exit-agreement)
         bad += 1
         print("FAIL par-%s ora=%s pro=%s" % (tag, oexit, pexit))
 print("PARITY n=%d bad=%d bothaccept=%d hang=%d" % (n, bad, acc, hang))
@@ -116,7 +118,7 @@ EOF
 echo "$PAR_OUT" | grep -E '^FAIL' || true
 PAR_BAD=$(echo "$PAR_OUT" | sed -n 's/^PARITY n=[0-9]* bad=\([0-9]*\).*/\1/p')
 PAR_N=$(echo "$PAR_OUT" | sed -n 's/^PARITY n=\([0-9]*\).*/\1/p')
-if [ -z "$PAR_BAD" ] || [ -z "$PAR_N" ]; then echo "HARNESS-ERROR parity leg crashed (no PARITY line)" >&2; exit 2; fi
+if [ -z "$PAR_BAD" ] || [ -z "$PAR_N" ] || [ "$PAR_N" = "0" ]; then echo "HARNESS-ERROR parity leg crashed/empty (PAR_N=${PAR_N:-empty}, A24-12 zero-cell green refused)" >&2; exit 2; fi
 echo "$PAR_OUT" | grep '^PARITY'
 BAD=$((BAD + PAR_BAD)); N=$((N + PAR_N))
 echo "SWEEP n=$N bad=$BAD"

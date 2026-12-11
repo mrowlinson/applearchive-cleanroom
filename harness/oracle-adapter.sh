@@ -29,9 +29,9 @@ case "$cmd" in
     alg=""; block=""; threads="1"
     while [ $# -gt 0 ]; do
       case "$1" in
-        --alg) alg=$2; shift 2;;
-        --block) block=$2; shift 2;;
-        --threads) threads=$2; shift 2;;
+        --alg) [ $# -ge 2 ] || die "--alg needs a value"; alg=$2; shift 2;;
+        --block) [ $# -ge 2 ] || die "--block needs a value"; block=$2; shift 2;;
+        --threads) [ $# -ge 2 ] || die "--threads needs a value"; threads=$2; shift 2;;
         --) shift; break;;
         -*) die "unknown flag: $1";;
         *) break;;
@@ -55,7 +55,7 @@ case "$cmd" in
     # sizes at race-SET MAX; proven 16/16 + x10 per cell).
     [ $# -eq 2 ] || die "usage: aar-decode IN.aar OUTDIR"
     need_file "$1"
-    mkdir -p "$2"
+    mkdir -p "$2" || die "mkdir failed: $2" # A23-35 uniform die rc2
     exec "$AA" extract -t 1 -wt 1 -i "$1" -d "$2"
     ;;
   aar-list)
@@ -71,32 +71,34 @@ case "$cmd" in
     #    --checksum C | --padding P | --auth-data F |
     #    --auth-data-key K | --auth-data-value V] IN OUT
     # IN/OUT may be - for stdio. Flags verified vs local `aea encrypt -h`.
-    profile=""; alg=""; block=""; threads="1"; pass=""; passfile=""; keyval=""; keyfile=""
+    profile=""; alg=""; block=""; threads="1"; pass=""; pass_set=0; passfile=""; keyval=""; keyfile=""
     recip=""; signpriv=""; cksum=""; padding=""; authdata=""; authkey=""; authval=""
     while [ $# -gt 0 ]; do
       case "$1" in
-        --profile) profile=$2; shift 2;;
-        --alg) alg=$2; shift 2;;
-        --block) block=$2; shift 2;;
-        --threads) threads=$2; shift 2;;
-        --password) pass=$2; shift 2;;
-        --password-file) passfile=$2; shift 2;;
-        --key) keyval=$2; shift 2;;
-        --key-value) keyval=$2; shift 2;;
-        --key-file) keyfile=$2; shift 2;;
-        --recipient-pub) recip=$2; shift 2;;
-        --sign-priv) signpriv=$2; shift 2;;
-        --checksum) cksum=$2; shift 2;;
-        --padding) padding=$2; shift 2;;
-        --auth-data) authdata=$2; shift 2;;
-        --auth-data-key) authkey=$2; shift 2;;
-        --auth-data-value) authval=$2; shift 2;;
+        --profile) [ $# -ge 2 ] || die "--profile needs a value"; profile=$2; shift 2;;
+        --alg) [ $# -ge 2 ] || die "--alg needs a value"; alg=$2; shift 2;;
+        --block) [ $# -ge 2 ] || die "--block needs a value"; block=$2; shift 2;;
+        --threads) [ $# -ge 2 ] || die "--threads needs a value"; threads=$2; shift 2;;
+        --password) [ $# -ge 2 ] || die "--password needs a value"; pass=$2; pass_set=1; shift 2;;
+        --password-file) [ $# -ge 2 ] || die "--password-file needs a value"; passfile=$2; shift 2;;
+        --key) [ $# -ge 2 ] || die "--key needs a value"; keyval=$2; shift 2;;
+        --key-value) [ $# -ge 2 ] || die "--key-value needs a value"; keyval=$2; shift 2;;
+        --key-file) [ $# -ge 2 ] || die "--key-file needs a value"; keyfile=$2; shift 2;;
+        --recipient-pub) [ $# -ge 2 ] || die "--recipient-pub needs a value"; recip=$2; shift 2;;
+        --sign-priv) [ $# -ge 2 ] || die "--sign-priv needs a value"; signpriv=$2; shift 2;;
+        --checksum) [ $# -ge 2 ] || die "--checksum needs a value"; cksum=$2; shift 2;;
+        --padding) [ $# -ge 2 ] || die "--padding needs a value"; padding=$2; shift 2;;
+        --auth-data) [ $# -ge 2 ] || die "--auth-data needs a value"; authdata=$2; shift 2;;
+        --auth-data-key) [ $# -ge 2 ] || die "--auth-data-key needs a value"; authkey=$2; shift 2;;
+        --auth-data-value) [ $# -ge 2 ] || die "--auth-data-value needs a value"; authval=$2; shift 2;;
         --) shift; break;;
         -*) die "unknown flag: $1";;
         *) break;;
       esac
     done
     [ -n "$profile" ] || die "aea-encrypt needs --profile"
+    if [ -n "$pass" ] && [ -n "$passfile" ]; then die "--password and --password-file are mutually exclusive"; fi # A23-34
+    [ "$pass_set" = 1 ] && [ -z "$pass" ] && die "--password needs a nonempty value" # A23-34 empty value fails closed
     [ $# -eq 2 ] || die "usage: aea-encrypt --profile P [opts] IN OUT"
     [ "$1" != "-" ] && need_file "$1"
     _in=$1; _out=$2
@@ -121,25 +123,26 @@ case "$cmd" in
     # adapter aea-decrypt [--password PW | --password-file F | --key HEX |
     #   --key-value V | --key-file F | --sign-pub F | --recipient-priv F |
     #   --range-offset N | --range-size M] IN OUT
-    pass=""; passfile=""; keyval=""; keyfile=""; signpub=""; recippriv=""
+    pass=""; pass_set=0; passfile=""; keyval=""; keyfile=""; signpub=""; recippriv=""
     rangeoff=""; rangesize=""
     while [ $# -gt 0 ]; do
       case "$1" in
-        --password) pass=$2; shift 2;;
-        --password-file) passfile=$2; shift 2;;
-        --key) keyval=$2; shift 2;;
-        --key-value) keyval=$2; shift 2;;
-        --key-file) keyfile=$2; shift 2;;
-        --sign-pub) signpub=$2; shift 2;;
-        --recipient-priv) recippriv=$2; shift 2;;
-        --range-offset) rangeoff=$2; shift 2;;
-        --range-size) rangesize=$2; shift 2;;
+        --password) [ $# -ge 2 ] || die "--password needs a value"; pass=$2; pass_set=1; shift 2;;
+        --password-file) [ $# -ge 2 ] || die "--password-file needs a value"; passfile=$2; shift 2;;
+        --key) [ $# -ge 2 ] || die "--key needs a value"; keyval=$2; shift 2;;
+        --key-value) [ $# -ge 2 ] || die "--key-value needs a value"; keyval=$2; shift 2;;
+        --key-file) [ $# -ge 2 ] || die "--key-file needs a value"; keyfile=$2; shift 2;;
+        --sign-pub) [ $# -ge 2 ] || die "--sign-pub needs a value"; signpub=$2; shift 2;;
+        --recipient-priv) [ $# -ge 2 ] || die "--recipient-priv needs a value"; recippriv=$2; shift 2;;
+        --range-offset) [ $# -ge 2 ] || die "--range-offset needs a value"; rangeoff=$2; shift 2;;
+        --range-size) [ $# -ge 2 ] || die "--range-size needs a value"; rangesize=$2; shift 2;;
         --) shift; break;;
         -*) die "unknown flag: $1";;
         *) break;;
       esac
     done
     [ $# -eq 2 ] || die "usage: aea-decrypt [--password PW|--key HEX] IN OUT"
+    [ "$pass_set" = 1 ] && [ -z "$pass" ] && die "--password needs a nonempty value" # A23-34
     [ "$1" != "-" ] && need_file "$1"
     _in=$1; _out=$2
     set -- "$AEA" decrypt
@@ -161,7 +164,7 @@ case "$cmd" in
       : "${TMPDIR:?aea-id - needs TMPDIR}"
       _t=$(mktemp "$TMPDIR/aea-id.XXXXXX") || die "mktemp failed"
       cat > "$_t" || { rm -f "$_t"; die "spool failed"; }
-      "$AEA" id -i "$_t"; _rc=$?; rm -f "$_t"; exit "$_rc"
+      _rc=0; "$AEA" id -i "$_t" || _rc=$?; rm -f "$_t"; exit "$_rc" # A23-32 set -e safe, spool always removed
     fi
     need_file "$1"
     exec "$AEA" id -i "$1"
@@ -169,6 +172,9 @@ case "$cmd" in
   ""|-h|--help|help)
     sed -n '2,4p' "$0"
     echo "commands: probe aar-encode aar-decode aar-list aea-encrypt aea-decrypt aea-id"
+    echo "aar-encode: --alg A [--block S] [--threads N] SRCDIR OUT | aar-decode: IN OUTDIR | aar-list: IN"
+    echo "aea-encrypt: --profile P [--alg A] [--block S] [--threads N] [--password PW|--password-file F|--key HEX|--key-value V|--key-file F|--recipient-pub F|--sign-priv F|--checksum C|--padding P|--auth-data F|--auth-data-key K|--auth-data-value V] IN OUT"
+    echo "aea-decrypt: [--password PW|--password-file F|--key HEX|--key-value V|--key-file F|--sign-pub F|--recipient-priv F|--range-offset N|--range-size M] IN OUT | aea-id: IN" # A23-36 full flag usage
     ;;
   *)
     die "unknown command: $cmd"

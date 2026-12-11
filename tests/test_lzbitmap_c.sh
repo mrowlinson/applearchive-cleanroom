@@ -150,6 +150,7 @@ cell() { # $1=name $2=block
     # still refuses (shared refuse pins unchanged for test_lzbitmap.sh);
     # accept iff C bytes == oracle (beds-proven class: clean6 Q1).
     cmp -s "$W/$_n.expect.aar" "$W/$_n.c.aar" || { echo "FAIL $_n C-fallback!=oracle"; fail=1; return; }
+    if ! grep -q "lzbitmap match-class" "$W/$_n.py.err"; then echo "FAIL $_n py refusal without marker (stored-fallback branch, A24-25)"; fail=1; return; fi
     echo "PASS $_n.bm (C stored-fallback, py refuse superseded by beds)"
     rm -rf "$W/rt/$_n"; mkdir -p "$W/rt/$_n"
     "$ORACLE" extract -i "$W/$_n.c.aar" -d "$W/rt/$_n" 2>>"$W/$_n.ora.err" || { echo "FAIL $_n roundtrip-exit=$?"; fail=1; }
