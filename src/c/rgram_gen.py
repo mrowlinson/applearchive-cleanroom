@@ -459,6 +459,89 @@ class Emit:
         self.need = set()  # helper usage flags
         self.tabN = set()  # tables needing _N const
         self.folded = set()  # generated _uK folded arrays
+        self.temp_bound = {}  # _tK -> proven max incl-NUL length or None
+        self.sbound = {}  # S/FH var -> proven max incl-NUL length or None
+        self.pcvals = []  # _cK P-literal values (width-2 P type fit)
+        self.hexmod = {}  # tabname -> (kind, bytes) module byte tables
+        self.hexclass = {}  # tabname -> byte width or None (validated)
+        self.mc_hits = 0
+        self.mc_miss = 0
+        self.mc_wmiss = 0
+        self.prov = {}  # S var -> immutable hex descriptor or absent
+
+    def note_temp(self, buf, b):
+        if buf in self.temp_bound:
+            old = self.temp_bound[buf]
+            self.temp_bound[buf] = None if (old is None or b is None) \
+                else max(old, b)
+        else:
+            self.temp_bound[buf] = b
+
+    def note_var(self, nm, b):
+        if nm in self.sbound:
+            old = self.sbound[nm]
+            self.sbound[nm] = None if (old is None or b is None) \
+                else max(old, b)
+        else:
+            self.sbound[nm] = b
+
+    def expr_bound(self, e):
+        """Proven max content length incl NUL for S-expr e, or None."""
+        if isinstance(e, ast.Constant) and isinstance(e.value, str):
+            return len(e.value) + 1
+        if isinstance(e, ast.Name):
+            if e.id in self.tabs and self.tabs[e.id].kind == "STR":
+                return len(self.tabs[e.id].val) + 1
+            if e.id in self.vt and self.vt[e.id][0] in ("S", "FH"):
+                return self.sbound.get(e.id)
+            return None
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+            a = self.expr_bound(e.left)
+            b = self.expr_bound(e.right)
+            return a + b - 1 if a is not None and b is not None else None
+        if isinstance(e, ast.IfExp):
+            a = self.expr_bound(e.body)
+            b = self.expr_bound(e.orelse)
+            return max(a, b) if a is not None and b is not None else None
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) \
+                and e.func.attr == "hex":
+            base = e.func.value
+            if isinstance(base, ast.Name) and base.id in self.vt and \
+                    self.vt[base.id][0] == "B":
+                off, ln = self.vt[base.id][1]
+                return 2 * (ln - off) + 1
+            if isinstance(base, ast.Subscript) and \
+                    isinstance(base.value, ast.Name) and \
+                    base.value.id == "pay" and \
+                    isinstance(base.slice, ast.Slice) and \
+                    base.slice.step is None and \
+                    isinstance(base.slice.lower, ast.Constant) and \
+                    isinstance(base.slice.upper, ast.Constant) and \
+                    isinstance(base.slice.lower.value, int) and \
+                    isinstance(base.slice.upper.value, int):
+                lo = base.slice.lower.value
+                hi = base.slice.upper.value
+                return 2 * (hi - lo) + 1 if 0 <= lo <= hi else None
+            if isinstance(base, ast.Call) and isinstance(base.func,
+                    ast.Name) and base.func.id == "bytes" and \
+                    len(base.args) == 1 and isinstance(base.args[0],
+                    (ast.Tuple, ast.List)):
+                return 2 * len(base.args[0].elts) + 1
+            return None
+        if isinstance(e, ast.Subscript):
+            if isinstance(e.slice, ast.Slice):
+                if isinstance(e.value, ast.Call):
+                    return self.expr_bound(e.value)
+                return self.expr_bound(e.value)
+            v = e.value
+            if isinstance(v, ast.Name) and v.id in self.tabs:
+                t = self.tabs[v.id]
+                if t.kind == "STRS":
+                    return max(len(s) for s in t.val) + 1
+                if t.kind == "DICT":
+                    return max(len(s) for _, s in t.val) + 1
+            return None
+        return None
 
     def newtemp(self):
         self.tempn += 1
@@ -497,7 +580,7 @@ class Emit:
                 t = self.tabs[v.id]
                 idx = self.E(e.slice)
                 if t.kind == "STRS":
-                    return "%s[%s]" % (t.name, idx)
+                    return "(%s_blob + %s_off[%s])" % (t.name, t.name, idx)
                 if t.kind == "DICT":
                     self.need.add("dictstr")
                     return "dictstr(%s_KEYS, %s_VALS, %s_N, %s)" % (
@@ -902,9 +985,11 @@ class Emit:
                     "{%s}" % ", ".join(repr(y.value)
                                        for y in x.elts)
                     for x in rows)
+                _vals = [y.value for x in rows for y in x.elts]
+                _ut = fit_type(min(_vals), max(_vals))
                 self.pending.append(
-                    (0, "static const long _u%d[][ %d ] = {%s};" % (
-                        k, w, txt)))
+                    (0, "static const %s _u%d[][ %d ] = {%s};" % (
+                        _ut, k, w, txt)))
                 out = []
                 for j in range(w):
                     nd = ast.parse("_u%d[0][%d]" % (k, j)).body[
@@ -1072,16 +1157,208 @@ class Emit:
             return ("(%s)" % code) if is_eq else ("!(%s)" % code)
         abort(node, "bytes comparand shape")
 
+    # ---- fixed-width hex compare -> memcmp (RT-06) ----
+    def _hexcall_payoff(self, e):
+        """Call .hex() -> (pay_off, byte_width) or None (B/pay-slice)."""
+        base = e.func.value
+        if isinstance(base, ast.Name) and base.id in self.vt and \
+                self.vt[base.id][0] == "B":
+            off, ln = self.vt[base.id][1]
+            return (off, ln - off)
+        if isinstance(base, ast.Subscript) and \
+                isinstance(base.value, ast.Name) and \
+                base.value.id == "pay" and \
+                isinstance(base.slice, ast.Slice) and \
+                base.slice.step is None and \
+                isinstance(base.slice.lower, ast.Constant) and \
+                isinstance(base.slice.upper, ast.Constant) and \
+                isinstance(base.slice.lower.value, int) and \
+                not isinstance(base.slice.lower.value, bool) and \
+                isinstance(base.slice.upper.value, int) and \
+                not isinstance(base.slice.upper.value, bool):
+            lo = base.slice.lower.value
+            hi = base.slice.upper.value
+            if 0 <= lo <= hi:
+                return (lo, hi - lo)
+        return None
+
+    def _slice_bounds(self, sl, maxv):
+        """Const (lo,hi) for slice node clamped to [0,maxv], or None."""
+        if sl.step is not None:
+            return None
+        lo = 0
+        hi = maxv
+        if sl.lower is not None:
+            if not (isinstance(sl.lower, ast.Constant) and
+                    isinstance(sl.lower.value, int) and
+                    not isinstance(sl.lower.value, bool)):
+                return None
+            lo = sl.lower.value
+        if sl.upper is not None:
+            if not (isinstance(sl.upper, ast.Constant) and
+                    isinstance(sl.upper.value, int) and
+                    not isinstance(sl.upper.value, bool)):
+                return None
+            hi = sl.upper.value
+        if 0 <= lo <= hi <= maxv:
+            return (lo, hi)
+        return None
+
+    def _hex_classify(self, e):
+        """-> ("pay", off, w) | ("constbs", bs, w) |
+        ("byteslit", elts, w) | ("modtab", tabname, w, slice-or-None)
+        | None. Pure (no emit) except prov reads."""
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) \
+                and e.func.attr == "hex":
+            po = self._hexcall_payoff(e)
+            if po is not None:
+                return ("pay", po[0], po[1])
+            base = e.func.value
+            if isinstance(base, ast.Call) and \
+                    isinstance(base.func, ast.Name) and \
+                    base.func.id == "bytes" and len(base.args) == 1 and \
+                    isinstance(base.args[0], (ast.Tuple, ast.List)) and \
+                    base.args[0].elts:
+                return ("byteslit", tuple(base.args[0].elts),
+                        len(base.args[0].elts))
+            return None
+        if isinstance(e, ast.Subscript) and \
+                isinstance(e.slice, ast.Slice) and \
+                isinstance(e.value, ast.Call) and \
+                isinstance(e.value.func, ast.Attribute) and \
+                e.value.func.attr == "hex":
+            po = self._hexcall_payoff(e.value)
+            if po is not None:
+                bnd = self._slice_bounds(e.slice, 2 * po[1])
+                if bnd is not None and bnd[0] % 2 == 0 and \
+                        bnd[1] % 2 == 0:
+                    return ("pay", po[0] + bnd[0] // 2,
+                            (bnd[1] - bnd[0]) // 2)
+            return None
+        if isinstance(e, ast.Name) and e.id in self.vt and \
+                self.vt[e.id][0] in ("S", "FH"):
+            return self.prov.get(e.id)
+        if isinstance(e, ast.Subscript) and \
+                isinstance(e.slice, ast.Slice) and \
+                isinstance(e.value, ast.Name) and \
+                e.value.id in self.prov:
+            d = self.prov[e.value.id]
+            if d[0] == "pay":
+                bnd = self._slice_bounds(e.slice, 2 * d[2])
+                if bnd is not None and bnd[0] % 2 == 0 and \
+                        bnd[1] % 2 == 0:
+                    return ("pay", d[1] + bnd[0] // 2,
+                            (bnd[1] - bnd[0]) // 2)
+            elif d[0] == "constbs":
+                bnd = self._slice_bounds(e.slice, 2 * d[2])
+                if bnd is not None and bnd[0] % 2 == 0 and \
+                        bnd[1] % 2 == 0:
+                    bs = d[1][bnd[0] // 2:bnd[1] // 2]
+                    return ("constbs", bs, len(bs))
+            return None
+        if isinstance(e, ast.Constant) and isinstance(e.value, str):
+            s = e.value
+            if len(s) >= 2 and len(s) % 2 == 0 and \
+                    all(c in "0123456789abcdef" for c in s):
+                return ("constbs", bytes.fromhex(s), len(s) // 2)
+            return None
+        if isinstance(e, ast.Name) and e.id in self.tabs and \
+                self.tabs[e.id].kind == "STR":
+            w = self._tab_hex_width(e.id)
+            return ("modtab", e.id, w, None) if w else None
+        if isinstance(e, ast.Subscript) and \
+                not isinstance(e.slice, ast.Slice) and \
+                isinstance(e.value, ast.Name) and \
+                e.value.id in self.tabs and \
+                self.tabs[e.value.id].kind == "STRS":
+            w = self._tab_hex_width(e.value.id)
+            return ("modtab", e.value.id, w, e.slice) if w else None
+        return None
+
+    def _tab_hex_width(self, tab):
+        if tab in self.hexclass:
+            return self.hexclass[tab]
+        t = self.tabs[tab]
+        w = None
+        _hx = "0123456789abcdef"
+        try:
+            if t.kind == "STR":
+                if len(t.val) % 2 == 0 and \
+                        all(c in _hx for c in t.val):
+                    w = len(t.val) // 2 or None
+            elif t.kind == "STRS":
+                ws = set()
+                ok = True
+                for s in t.val:
+                    if len(s) % 2 or not all(c in _hx for c in s):
+                        ok = False
+                        break
+                    ws.add(len(s) // 2)
+                if ok and len(ws) == 1:
+                    w = ws.pop() or None
+        except ValueError:
+            w = None
+        self.hexclass[tab] = w
+        return w
+
+    def _hex_commit(self, d):
+        if d[0] == "pay":
+            return "(pay + %d)" % d[1]
+        if d[0] == "byteslit":
+            t = self.newtemp()
+            self.note_temp(t, d[2] + 1)
+            for i, x in enumerate(d[1]):
+                self.pending.append(
+                    (0, "%s[%d] = (uint8_t)(%s);" % (t, i, self.E(x))))
+            return t
+        if d[0] == "constbs":
+            self.loopn += 1
+            k = self.loopn
+            self.pending.append(
+                (0, "static const uint8_t _h%d[] = {%s};" % (
+                    k, ", ".join(repr(b) for b in d[1]))))
+            return "_h%d" % k
+        tab, w, sl = d[1], d[2], d[3]
+        if tab not in self.hexmod:
+            t = self.tabs[tab]
+            if t.kind == "STR":
+                self.hexmod[tab] = ("str", bytes.fromhex(t.val))
+            else:
+                self.hexmod[tab] = ("rows", b"".join(
+                    bytes.fromhex(s) for s in t.val))
+        if sl is None:
+            return "_hg_" + tab
+        return "(_hg_%s + (%s) * %d)" % (tab, self.E(sl), w)
+
+    def _memcmp_code(self, l, r, is_eq):
+        dl = self._hex_classify(l)
+        dr = self._hex_classify(r)
+        if dl is not None and dr is not None:
+            if dl[2] != dr[2]:
+                self.mc_wmiss += 1
+                return None
+            code = "(memcmp(%s, %s, %d) == 0)" % (
+                self._hex_commit(dl), self._hex_commit(dr), dl[2])
+            self.mc_hits += 1
+            return code if is_eq else "!(%s)" % code
+        self.mc_miss += 1
+        return None
+
     def str_cmp(self, node, l, r, is_eq):
         # IfExp side -> distribute over materialized other side
         if isinstance(l, ast.IfExp) or isinstance(r, ast.IfExp):
             if isinstance(l, ast.IfExp) and isinstance(r, ast.IfExp):
                 abort(node, "double-ifexp str cmp")
-            t1, t2, tx = self.newtemp(), self.newtemp(), self.newtemp()
             if isinstance(l, ast.IfExp):
                 tst, A, B, X = l.test, l.body, l.orelse, r
             else:
                 tst, A, B, X = r.test, r.body, r.orelse, l
+            ca = self._memcmp_code(A, X, True)
+            cb = self._memcmp_code(B, X, True)
+            if ca is not None and cb is not None:
+                code = "((%s) ? (%s) : (%s))" % (self.E(tst), ca, cb)
+                return code if is_eq else "!(%s)" % code
+            t1, t2, tx = self.newtemp(), self.newtemp(), self.newtemp()
             self.M(A, t1)
             self.M(B, t2)
             self.M(X, tx)
@@ -1089,6 +1366,9 @@ class Emit:
                                                           self.E(tst),
                                                           t1, t2)
             return code if is_eq else "!(%s)" % code
+        mc = self._memcmp_code(l, r, is_eq)
+        if mc is not None:
+            return mc
         t1, t2 = self.newtemp(), self.newtemp()
         self.M(l, t1)
         self.M(r, t2)
@@ -1097,6 +1377,7 @@ class Emit:
 
     # ---- S materialization: emit stmts writing node into buf ----
     def M(self, e, buf):
+        self.note_temp(buf, self.expr_bound(e))
         if isinstance(e, ast.Constant) and isinstance(e.value, str):
             self.pending.append((0, 'strcpy(%s, "%s");' % (
                 buf, c_escape(e.value))))
@@ -1176,6 +1457,7 @@ class Emit:
         abort(e, "materialize " + type(e).__name__)
 
     def M_hex(self, e, buf):
+        self.note_temp(buf, self.expr_bound(e))
         self.need.add("hex_of")
         b = e.func.value
         if isinstance(b, ast.Name) and b.id == "pay":
@@ -1248,6 +1530,9 @@ class Emit:
             st.targets[0].id == "pay"
 
     def stmt(self, st, ind, top=False):
+        if top and isinstance(st, ast.If) and \
+                not self.is_argv_check(st):
+            self.prov.clear()
         if top and self.is_argv_check(st):
             return "argv"
         if top and self.is_raw_assign(st):
@@ -1308,6 +1593,15 @@ class Emit:
             self.M(v, t)
             self.flush(ind)
             self.w(ind, "strcpy(%s, %s);" % (nm, t))
+            self.note_var(nm, self.temp_bound.get(t))
+            _d = self._hex_classify(v)
+            if _d is not None and (_d[0] == "byteslit" or
+                                   (_d[0] == "modtab" and _d[3] is not None)):
+                _d = None
+            if _d is None:
+                self.prov.pop(nm, None)
+            else:
+                self.prov[nm] = _d
             return
         if tag == "FH":
             # fromhex bytes held as hex string; indexed via hexval
@@ -1319,6 +1613,7 @@ class Emit:
             self.M(v.args[0], t)
             self.flush(ind)
             self.w(ind, "strcpy(%s, %s);" % (nm, t))
+            self.note_var(nm, self.temp_bound.get(t))
             return
         if tag == "P":
             if isinstance(v, ast.IfExp):
@@ -1346,6 +1641,11 @@ class Emit:
                                 isinstance(y, ast.Constant) for y
                                 in x.elts)):
                         abort(st, "P literal non-const")
+                    for y in x.elts:
+                        if not isinstance(y.value, int) or \
+                                isinstance(y.value, bool):
+                            abort(st, "P literal non-int")
+                        self.pcvals.append(y.value)
                 self.loopn += 1
                 k = self.loopn
                 rows = ", ".join(
@@ -1431,21 +1731,40 @@ class Emit:
         tst = self.E(st.test)
         self.flush(ind)
         self.w(ind, "if (%s) {" % tst)
+        _pre = dict(self.prov)
         for s in st.body:
             self.stmt(s, ind + 1)
+        _body = dict(self.prov)
         if st.orelse:
             # elif emits as nested if in else (pending-correct:
             # test materialization must run only when outer test
             # is false, which flat `else if` cannot express when
             # the test needs temp setup).
+            self.prov.clear()
+            self.prov.update(_pre)
             self.w(ind, "} else {")
             for s in st.orelse:
                 self.stmt(s, ind + 1)
+            _else = dict(self.prov)
             self.w(ind, "}")
         else:
+            _else = _pre
             self.w(ind, "}")
+        self.prov.clear()
+        for _k, _v in _body.items():
+            if _v is not None and _else.get(_k) == _v:
+                self.prov[_k] = _v
 
     def do_for(self, st, ind):
+        _pre = dict(self.prov)
+        self._do_for_impl(st, ind)
+        _body = dict(self.prov)
+        self.prov.clear()
+        for _k, _v in _pre.items():
+            if _v is not None and _body.get(_k) == _v:
+                self.prov[_k] = _v
+
+    def _do_for_impl(self, st, ind):
         tg, it = st.target, st.iter
         self.loopn += 1
         k = self.loopn
@@ -1602,44 +1921,289 @@ class Emit:
 
 
 # ---------------- table emission ----------------
-def emit_tables(tabs, used, tabN):
-    out = []
+def fit_type(lo, hi):
+    """Narrowest C integer type covering [lo, hi] (RT-03)."""
+    if 0 <= lo and hi <= 255:
+        return "uint8_t"
+    if -128 <= lo and hi <= 127:
+        return "int8_t"
+    if 0 <= lo and hi <= 65535:
+        return "uint16_t"
+    if -32768 <= lo and hi <= 32767:
+        return "int16_t"
+    if -2147483648 <= lo and hi <= 2147483647:
+        return "int32_t"
+    return "long"
+
+
+def _type_fits(typ, lo, hi):
+    rng = {"uint8_t": (0, 255), "int8_t": (-128, 127),
+           "uint16_t": (0, 65535), "int16_t": (-32768, 32767),
+           "int32_t": (-2147483648, 2147483647),
+           "long": (-(1 << 62), 1 << 62)}[typ]
+    return rng[0] <= lo and hi <= rng[1]
+
+
+def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
+    """(header decl lines, def lines, stats str) for used tables.
+
+    INT narrowed per table, PAIRS narrowed (width-2 at p2type join,
+    other widths per table), STRS as blob+offsets. Asserts elementwise
+    range fit + blob decode equality at emit time."""
+    decls = []
+    defs = []
+    stats = {"INT": {}, "PAIRS": {}}
+    strtables = 0
+    strblob = 0
+    stru32 = 0
+
+    def note(kind, typ):
+        stats[kind][typ] = stats[kind].get(typ, 0) + 1
+
     for nm in tabs:
         if nm not in used:
             continue
         t = tabs[nm]
         if t.kind == "INT":
-            out.append("static const long %s[] = {%s};" % (
-                nm, ", ".join(repr(v) for v in t.val)))
+            lo, hi = min(t.val), max(t.val)
+            typ = fit_type(lo, hi)
+            if not _type_fits(typ, lo, hi):
+                raise SystemExit("INT fit fail %s [%d,%d] %s"
+                                 % (nm, lo, hi, typ))
+            note("INT", typ)
+            decls.append("extern const %s %s[];" % (typ, nm))
+            defs.append("const %s %s[] = {%s};" % (
+                typ, nm, ", ".join(repr(v) for v in t.val)))
         elif t.kind == "STR":
-            out.append('static const char %s[] = "%s";' % (
+            decls.append("extern const char %s[];" % nm)
+            defs.append('const char %s[] = "%s";' % (
                 nm, c_escape(t.val)))
         elif t.kind == "STRS":
-            out.append("static const char *%s[] = {" % nm)
+            # NUL-separated rows: each row is a valid C string in blob
+            blob = "".join(s + "\x00" for s in t.val)
+            offs = []
+            _acc = 0
             for s in t.val:
-                out.append('    "%s",' % c_escape(s))
-            out.append("};")
+                offs.append(_acc)
+                _acc += len(s) + 1
+            if _acc != len(blob) or "".join(
+                    blob[o:o + len(s)] for o, s in zip(offs, t.val)) != \
+                    "".join(t.val):
+                raise SystemExit("STRS blob assert fail " + nm)
+            offt = "uint32_t" if len(blob) > 65535 else "uint16_t"
+            if not _type_fits(offt, 0, max(offs) if offs else 0):
+                raise SystemExit("STRS off fit fail " + nm)
+            strtables += 1
+            strblob += len(blob)
+            if offt == "uint32_t":
+                stru32 += 1
+            decls.append("extern const char %s_blob[];" % nm)
+            decls.append("extern const %s %s_off[];" % (offt, nm))
+            defs.append("const char %s_blob[] =" % nm)
+            chunks = [t.val[i:i + 8] for i in range(0, len(t.val), 8)]
+            for ci, ch in enumerate(chunks):
+                tail = ";" if ci == len(chunks) - 1 else ""
+                defs.append("    %s%s" % (
+                    " ".join('"%s" "\\0"' % c_escape(s) for s in ch), tail))
+            defs.append("const %s %s_off[] = {" % (offt, nm))
+            och = [offs[i:i + 16] for i in range(0, len(offs), 16)]
+            for ci, ch in enumerate(och):
+                tail = "};" if ci == len(och) - 1 else ","
+                defs.append("    %s%s" % (
+                    ", ".join(repr(v) for v in ch), tail))
         elif t.kind == "PAIRS":
             w = t.width
-            out.append("enum { PAIRW_%s = %d };" % (nm, w))
-            out.append("static const long %s[][PAIRW_%s] = {" % (
-                nm, nm))
+            _vs = [v for row in t.val for v in row]
+            lo, hi = min(_vs), max(_vs)
+            typ = p2type if w == 2 else fit_type(lo, hi)
+            if not _type_fits(typ, lo, hi):
+                raise SystemExit("PAIRS fit fail %s [%d,%d] %s"
+                                 % (nm, lo, hi, typ))
+            note("PAIRS", typ)
+            decls.append("enum { PAIRW_%s = %d };" % (nm, w))
+            decls.append("extern const %s %s[][PAIRW_%s];" % (
+                typ, nm, nm))
+            defs.append("const %s %s[][PAIRW_%s] = {" % (typ, nm, nm))
             for row in t.val:
-                out.append("    {%s}," % ", ".join(repr(v)
+                defs.append("    {%s}," % ", ".join(repr(v)
                                                    for v in row))
-            out.append("};")
+            defs.append("};")
             if nm in tabN:
-                out.append("static const long %s_N = %d;" % (
+                decls.append("extern const long %s_N;" % nm)
+                defs.append("const long %s_N = %d;" % (
                     nm, len(t.val)))
         elif t.kind == "DICT":
-            out.append("static const long %s_KEYS[] = {%s};" % (
+            decls.append("extern const long %s_KEYS[];" % nm)
+            decls.append("extern const char *%s_VALS[];" % nm)
+            decls.append("extern const long %s_N;" % nm)
+            defs.append("const long %s_KEYS[] = {%s};" % (
                 nm, ", ".join(repr(k) for k, _ in t.val)))
-            out.append("static const char *%s_VALS[] = {" % nm)
+            defs.append("const char *%s_VALS[] = {" % nm)
             for _, s in t.val:
-                out.append('    "%s",' % c_escape(s))
-            out.append("};")
-            out.append("static const long %s_N = %d;" % (
+                defs.append('    "%s",' % c_escape(s))
+            defs.append("};")
+            defs.append("const long %s_N = %d;" % (
                 nm, len(t.val)))
+    if hexmod:
+        for tab, (_kind, bs) in hexmod.items():
+            decls.append("extern const uint8_t _hg_%s[];" % tab)
+            defs.append("const uint8_t _hg_%s[] = {" % tab)
+            bch = [bs[i:i + 32] for i in range(0, len(bs), 32)]
+            for ci, ch in enumerate(bch):
+                tail = "};" if ci == len(bch) - 1 else ","
+                defs.append("    %s%s" % (
+                    ", ".join(repr(b) for b in ch), tail))
+            if not bch:
+                defs.append("};")
+    _intvals = [v for t in tabs.values() if t.kind == "INT" and t.name in used
+                for v in t.val]
+    _prvals = [v for t in tabs.values()
+               if t.kind == "PAIRS" and t.name in used
+               for row in t.val for v in row]
+    stat = ("narrow INT=%s range=[%d,%d] PAIRS=%s range=[%d,%d] "
+            "p2type=%s STRS tables=%d blob=%dB u32=%d hexmod=%d"
+            % (stats["INT"], min(_intvals), max(_intvals),
+               stats["PAIRS"], min(_prvals), max(_prvals), p2type,
+               strtables, strblob, stru32,
+               len(hexmod) if hexmod else 0))
+    return decls, defs, stat
+
+
+HELPER_ORDER = ("failf", "bit", "grp_list", "grp_range", "hex_of",
+                "hexval", "lmin", "dictstr", "dict_has")
+HELPER_PROTO = {
+    "failf": "int failf(const char *fmt, ...);",
+    "bit": "long bit_at(const uint8_t *pay, long paylen, long i);",
+    "grp_list": ("long grp_list(const uint8_t *pay, long paylen,\n"
+                 "              const long *idx, long k);"),
+    "grp_range": ("long grp_range(const uint8_t *pay, long paylen,\n"
+                  "              long a, long b);"),
+    "hex_of": "void hex_of(const uint8_t *p, long n, char *out);",
+    "hexval": "long hexval(const char *p, long n);",
+    "lmin": "long lmin(long a, long b);",
+    "dictstr": ("const char *dictstr(const long *keys,\n"
+                "                    const char **vals, long n,\n"
+                "                    long key);"),
+    "dict_has": "long dict_has(const long *keys, long n, long key);",
+}
+
+
+def helper_def(key):
+    txt = HELPERS[key]
+    if txt.startswith("static "):
+        txt = txt[len("static "):]
+    return txt
+
+
+# ---------------- tier intervals / dispatch ----------------
+def tier_interval(test):
+    """Top-level n-test -> (lo, hi) inclusive over n>=0, or None (guard)."""
+    if isinstance(test, ast.Compare) and len(test.ops) == 2 and \
+            all(isinstance(o, ast.LtE) for o in test.ops):
+        l, m, r = test.left, test.comparators[0], test.comparators[1]
+        if isinstance(l, ast.Constant) and isinstance(l.value, int) and \
+                isinstance(m, ast.Name) and m.id == "n" and \
+                isinstance(r, ast.Constant) and isinstance(r.value, int):
+            return (l.value, r.value)
+        raise SystemExit("tier chain shape: " + ast.dump(test)[:200])
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 and \
+            isinstance(test.ops[0], ast.Eq):
+        l, r = test.left, test.comparators[0]
+        if isinstance(l, ast.Name) and l.id == "n" and \
+                isinstance(r, ast.Constant) and isinstance(r.value, int):
+            return (r.value, r.value)
+        if isinstance(l, ast.Constant) and isinstance(l.value, int) and \
+                isinstance(r, ast.Name) and r.id == "n":
+            return (l.value, l.value)
+        raise SystemExit("tier eq shape: " + ast.dump(test)[:200])
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 and \
+            isinstance(test.ops[0], ast.LtE):
+        l, r = test.left, test.comparators[0]
+        if isinstance(l, ast.Name) and l.id == "n" and \
+                isinstance(r, ast.Constant) and isinstance(r.value, int):
+            return (0, r.value)
+        raise SystemExit("tier upper shape: " + ast.dump(test)[:200])
+    return None
+
+
+def iv_subtract(iv, claimed):
+    lo, hi = iv
+    pieces = []
+    cur = lo
+    for clo, chi in claimed:
+        if chi < cur:
+            continue
+        if clo > hi:
+            break
+        if clo > cur:
+            pieces.append((cur, min(clo - 1, hi)))
+        cur = max(cur, chi + 1)
+        if cur > hi:
+            break
+    if cur <= hi:
+        pieces.append((cur, hi))
+    return pieces
+
+
+def iv_add(claimed, iv):
+    lo, hi = iv
+    out = []
+    nlo, nhi = lo, hi
+    for clo, chi in claimed:
+        if chi + 1 < nlo or nhi + 1 < clo:
+            out.append((clo, chi))
+        else:
+            nlo, nhi = min(nlo, clo), max(nhi, chi)
+    out.append((nlo, nhi))
+    return sorted(out)
+
+
+def stmt_always_returns(s):
+    if isinstance(s, ast.Return):
+        return True
+    if isinstance(s, ast.If):
+        return bool(s.orelse) and \
+            stmt_list_always_returns(s.body) and \
+            stmt_list_always_returns(s.orelse)
+    return False
+
+
+def stmt_list_always_returns(stmts):
+    return any(stmt_always_returns(s) for s in stmts)
+
+
+def var_decl_lines(vt, names, temps, sbound=None, p2type="long"):
+    """Prologue decl lines (indent-1) for vt vars in names + temp ids."""
+    out = []
+    names = set(names)
+    if any(vt[nm][0] == "P" for nm in names):
+        out.append("    enum { PAIRW_P2 = 2 };")
+    for nm, (tag, ex) in vt.items():
+        if nm not in names:
+            continue
+        if tag == "L":
+            out.append("    long %s = 0;" % nm)
+        elif tag == "S":
+            sz = sbound.get(nm) if sbound else None
+            out.append("    char %s[%d] = {0};" % (nm, sz if sz else 512))
+        elif tag == "FH":
+            sz = sbound.get(nm) if sbound else None
+            out.append("    char %s[%d] = {0};" % (nm, sz if sz else 512))
+        elif tag == "B":
+            off, ln = ex
+            out.append("    /* bytes %s = pay[%d:%d] */" % (nm, off, ln))
+        elif tag == "P":
+            out.append("    const %s (*%s)[PAIRW_%s] = 0;" % (
+                p2type, nm, "P%d" % ex))
+            out.append("    long %s_n = 0;" % nm)
+        elif tag == "ROW":
+            out.append("    long %s[%d] = {0};" % (nm, ex))
+        elif tag == "N1":
+            out.append("    long %s = 0; int %s_none = 1;" % (nm, nm))
+        elif tag == "LD":
+            out.append("    /* local dict %s (statics at site) */" % nm)
+    for k in temps:
+        out.append("    char _t%d[512];" % k)
     return out
 
 
@@ -1726,6 +2290,7 @@ CHEAD = """/* rgramc -- lzraven zeros-N payload grammar verifier.
  * Usage: rgramc FILE.rav N. Exit 0 + CLOSED / 1 + GRAMMAR-BREAK / 2.
  */
 #include "rgramc.h"
+#include "rgramc_tab.h"
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -1943,6 +2508,7 @@ def main(argv):
     src = outc = None
     upto = None
     outh = None
+    shard_lines = 12000
     i = 0
     while i < len(argv):
         if argv[i] == "--upto":
@@ -1950,6 +2516,9 @@ def main(argv):
             i += 2
         elif argv[i] == "--header":
             outh = argv[i + 1]
+            i += 2
+        elif argv[i] == "--shard-lines":
+            shard_lines = int(argv[i + 1])
             i += 2
         elif src is None:
             src = argv[i]
@@ -1980,7 +2549,9 @@ def main(argv):
     used = collect_used(body, tabs)
     em = Emit(tabs, inf.vt, srclines)
     prologue = set()
+    segs = []  # (stmt, start, end, marker) tiling em.out
     for st in body:
+        start = len(em.out)
         c = tier_comment(srclines, st)
         if c is not None and isinstance(st, ast.If):
             em.out.append("    " + c)
@@ -1989,66 +2560,335 @@ def main(argv):
             prologue.add(r)
         if isinstance(st, ast.If):
             em.out.append("")
-    if upto is not None:
-        em.w(1, 'fprintf(stderr, "N out of scope\\n");')
-        em.w(1, "return 2;")
+        segs.append((st, start, len(em.out), r))
     if prologue != {"argv", "raw", "ninit"}:
         raise SystemExit("prologue incomplete: %s" % prologue)
     if em.pending:
         raise SystemExit("pending lines left over")
+    pos = 0
+    for _st, s0, s1, _r in segs:
+        if s0 != pos:
+            raise SystemExit("segment tile gap at %d != %d" % (s0, pos))
+        pos = s1
+    if pos != len(em.out):
+        raise SystemExit("segment tile tail mismatch")
     need = set(em.need)
     if "grp_list" in need or "grp_range" in need:
         need.add("bit")
+    for nm, (tag, ex) in inf.vt.items():
+        if tag == "P" and ex != 2:
+            raise SystemExit("P var width != 2: %s" % nm)
+    import os
+    import re
+    _w2vals = [v for t in tabs.values()
+               if t.kind == "PAIRS" and t.width == 2
+               for row in t.val for v in row] + em.pcvals
+    p2type = fit_type(min(_w2vals), max(_w2vals)) if _w2vals else "long"
+    if not _type_fits(p2type, min(_w2vals), max(_w2vals)):
+        raise SystemExit("p2type fit fail %s" % p2type)
+    for _i, _ln in enumerate(em.out):
+        _m = re.search(r"static const long (_c\d+)\[\]\[2\]", _ln)
+        if _m:
+            em.out[_i] = _ln.replace(
+                "static const long %s" % _m.group(1),
+                "static const %s %s" % (p2type, _m.group(1)))
+    INF = 1 << 62
+    pay_lines = None
+    pay_seg_idx = None
+    tiers = []   # {"lines", "raw", "pieces", "lineno"}
+    guards = []  # {"lines", "lo", "pre_pay"}
+    tails = []
+    claimed = []
+    for si, ((st, s0, s1, r), lines) in enumerate(
+            zip(segs, [em.out[a:b] for _s, a, b, _r in segs])):
+        if r in ("argv", "raw", "ninit"):
+            if [ln for ln in lines if ln.strip()]:
+                raise SystemExit("prologue segment nonempty: %r" % (lines,))
+            continue
+        if em.is_pay_assign(st):
+            pay_lines = list(lines)
+            pay_seg_idx = si
+            continue
+        if isinstance(st, ast.If):
+            iv = tier_interval(st.test)
+            if iv is None:
+                dom = iv_subtract((0, INF), claimed)
+                if len(dom) != 1 or dom[0][1] != INF:
+                    raise SystemExit("guard domain not suffix: %r" % (dom,))
+                guards.append({"lines": list(lines), "lo": dom[0][0],
+                               "pre_pay": pay_seg_idx is None})
+                continue
+            if not stmt_list_always_returns(st.body):
+                raise SystemExit("tier not always-returning ln %s" % (
+                    getattr(st, "lineno", "?"),))
+            pieces = iv_subtract(iv, claimed)
+            tiers.append({"lines": list(lines), "raw": iv,
+                          "pieces": pieces,
+                          "lineno": getattr(st, "lineno", 0)})
+            claimed = iv_add(claimed, iv)
+            continue
+        tails.append(list(lines))
+    if pay_lines is None or len(pay_lines) != 2:
+        raise SystemExit("pay segment shape: %r" % (pay_lines,))
+    allpieces = []
+    for t in tiers:
+        allpieces.extend(t["pieces"])
+    allpieces.sort()
+    for a, b in zip(allpieces, allpieces[1:]):
+        if b[0] <= a[1]:
+            raise SystemExit("effective pieces overlap %r %r" % (a, b))
+    for lo, hi in allpieces:
+        if not any(clo <= lo and hi <= chi for clo, chi in claimed):
+            raise SystemExit("piece outside claimed union %r" % ((lo, hi),))
+    if sum(hi - lo + 1 for lo, hi in allpieces) != \
+            sum(hi - lo + 1 for lo, hi in claimed):
+        raise SystemExit("coverage mismatch pieces vs claimed")
+    if tails:
+        fall_lines = [ln for seg in tails for ln in seg]
+    else:
+        fall_lines = ['    fprintf(stderr, "N out of scope\\n");',
+                      "    return 2;"]
+    if not fall_lines or fall_lines[-1].strip() != "return 2;":
+        raise SystemExit("fallthrough tail shape: %r" % (fall_lines[-2:],))
+
+    pack_stats = []
+
+    def pack_temps(seg_list):
+        """Line-interval coloring of _tK temps into shared _s slots.
+
+        A temp's live interval is [first, last] emitted-line mentions
+        (writes precede reads in emission order; pending blocks and
+        loops included). Temps with disjoint intervals share a slot;
+        slot size is the max proven bound of its temps (512 if any
+        temp unproven)."""
+        flat = [ln for seg in seg_list for ln in seg]
+        first = {}
+        last = {}
+        for i, ln in enumerate(flat):
+            for m in re.finditer(r"\b_t(\d+)\b", ln):
+                k = int(m.group(1))
+                if k not in first:
+                    first[k] = i
+                last[k] = i
+        slot_end = []
+        slot_size = []
+        assign = {}
+        for k in sorted(first, key=lambda kk: (first[kk], kk)):
+            b = em.temp_bound.get("_t%d" % k)
+            need = 512 if b is None else max(b, 1)
+            placed = None
+            for s in range(len(slot_end)):
+                if slot_end[s] < first[k]:
+                    placed = s
+                    break
+            if placed is None:
+                placed = len(slot_end)
+                slot_end.append(-1)
+                slot_size.append(0)
+            assign[k] = placed
+            slot_end[placed] = max(slot_end[placed], last[k])
+            slot_size[placed] = max(slot_size[placed], need)
+
+        def repl(m):
+            return "_s%d" % assign[int(m.group(1))]
+
+        packed = [[re.sub(r"\b_t(\d+)\b", repl, ln) for ln in seg]
+                  for seg in seg_list]
+        decls = ["    char _s%d[%d];" % (s, slot_size[s])
+                 for s in range(len(slot_size))]
+        pack_stats.append((len(first), len(slot_size), list(slot_size)))
+        return packed, decls
+
+    def process(seg_list):
+        raw = "\n".join(ln for seg in seg_list for ln in seg)
+        txt = "\n".join(ln for ln in raw.splitlines()
+                        if not ln.strip().startswith("/*"))
+        txt = re.sub(r'"(?:\\.|[^"\\])*"', '""', txt)
+        names = []
+        for nm in inf.vt:
+            e = re.escape(nm)
+            if re.search(r"\b%s\b" % e, txt) or \
+                    re.search(r"\b%s_none\b" % e, txt) or \
+                    re.search(r"\b%s_n\b" % e, txt):
+                names.append(nm)
+        packed, slot_decls = pack_temps(seg_list)
+        return var_decl_lines(inf.vt, names, [], em.sbound, p2type) \
+            + slot_decls, packed
+
+    # shard banding: tiers sorted by effective lo, balanced by seg lines
+    order = sorted(range(len(tiers)), key=lambda i: (
+        tiers[i]["pieces"][0][0] if tiers[i]["pieces"]
+        else tiers[i]["raw"][0], tiers[i]["raw"][0], i))
+    shard_of = [0] * len(tiers)
+    shard_tiers = []
+    cur = []
+    cur_lines = 0
+    for i in order:
+        if not shard_tiers and not cur:
+            pass
+        shard_of[i] = len(shard_tiers)
+        cur.append(i)
+        cur_lines += len(tiers[i]["lines"])
+        if cur_lines >= shard_lines:
+            shard_tiers.append(cur)
+            cur = []
+            cur_lines = 0
+    if cur or not shard_tiers:
+        shard_tiers.append(cur)
+    # shard_of must reflect closed-list index for tiers after a close:
+    shard_of = [0] * len(tiers)
+    for j, idxs in enumerate(shard_tiers):
+        for i in idxs:
+            shard_of[i] = j
+    nshard = len(shard_tiers)
+
+    outdir = os.path.dirname(os.path.abspath(outc))
+    tab_decls, tab_defs, tab_stats = emit_tables_split(
+        tabs, used, em.tabN, p2type, em.hexmod)
+    # rgramc_tab.h
+    th = ["/* rgramc_tab.h -- generated tables/shard/helper decls",
+          " * (rgram_gen.py; RT-01 split). */",
+          "#ifndef AAE_RGRAMC_TAB_H",
+          "#define AAE_RGRAMC_TAB_H",
+          "#include <stddef.h>",
+          "#include <stdint.h>",
+          ""]
+    th += tab_decls
+    if "zero" in need:
+        th.append("extern const uint8_t ZERO76[76];")
+    for k in HELPER_ORDER:
+        if k in need or k == "failf":
+            th.append(HELPER_PROTO[k])
+    for j in range(nshard):
+        th.append("int rgram_shard%d(const uint8_t *raw, long rawlen, "
+                  "long n);" % j)
+    th.append("#endif")
+    # rgramc_tab.c
+    tc = ["/* rgramc_tab.c -- generated const tables (rgram_gen.py). */",
+          '#include "rgramc_tab.h"', ""]
+    tc += tab_defs
+    # shard TUs
+    shard_names = []
+    shard_texts = {}
+    for j, idxs in enumerate(shard_tiers):
+        seg_list = [tiers[i]["lines"] for i in sorted(idxs)]
+        sl = [("/* rgramc_shard%02d.c -- generated verify shard %d/%d"
+               " (rgram_gen.py; tier bodies verbatim). */"
+               % (j, j, nshard - 1)),
+              '#include "rgramc_tab.h"',
+              "#include <stdint.h>",
+              "#include <stdio.h>",
+              "#include <stdlib.h>",
+              "#include <string.h>",
+              "",
+              "int rgram_shard%d(const uint8_t *raw, long rawlen, "
+              "long n) {" % j,
+              "    const uint8_t *pay = 0;",
+              "    long paylen = 0;"]
+        dlines, packed = process(seg_list)
+        sl += dlines
+        sl += pay_lines
+        for seg in packed:
+            sl += seg
+        sl.append('    fprintf(stderr, "N out of scope\\n");')
+        sl.append("    return 2;")
+        sl.append("}")
+        nm = "rgramc_shard%02d.c" % j
+        shard_names.append(nm)
+        shard_texts[nm] = "\n".join(sl) + "\n"
+    for f in os.listdir(outdir):
+        if re.fullmatch(r"rgramc_shard\d+\.c", f) and f not in shard_names:
+            os.remove(os.path.join(outdir, f))
+    for nm, txt in shard_texts.items():
+        open(os.path.join(outdir, nm), "w").write(txt)
+    open(os.path.join(outdir, "rgramc_tab.h"), "w").write("\n".join(th) + "\n")
+    open(os.path.join(outdir, "rgramc_tab.c"), "w").write("\n".join(tc) + "\n")
+    # dispatch TU (outc): helpers + RTAB binary search + guards + fallthrough
     chunks = [CHEAD]
-    chunks.append(HELPERS["failf"])
+    chunks.append(HELPERS["failf"].replace("static int failf",
+                                           "int failf", 1))
     for k in ("zero", "bit", "grp_list", "grp_range", "hex_of",
               "hexval", "lmin", "dictstr", "dict_has"):
         if k in need:
-            chunks.append(HELPERS[k])
-    chunks.append("\n".join(emit_tables(tabs, used, em.tabN)))
+            chunks.append(helper_def(k))
+    chunks.append("static const struct rtab_ent { long lo; long hi; "
+                  "int (*fn)(const uint8_t *, long, long); } RTAB[] = {")
+    piece_rows = []
+    for ti, t in enumerate(tiers):
+        for lo, hi in t["pieces"]:
+            piece_rows.append((lo, hi, shard_of[ti]))
+    piece_rows.sort()
+    if not piece_rows:
+        piece_rows = [(0, -1, 0)]
+    for lo, hi, sj in piece_rows:
+        chunks.append("    {%d, %d, rgram_shard%d}," % (lo, hi, sj))
+    chunks.append("};")
+    chunks.append("enum { RTAB_N = %d };" % len(piece_rows))
     chunks.append("")
     chunks.append("int rgram_verify(const uint8_t *raw, long rawlen, "
                   "long n) {")
     chunks.append("    const uint8_t *pay = 0;")
     chunks.append("    long paylen = 0;")
-    for nm, (tag, ex) in inf.vt.items():
-        if tag == "P" and ex != 2:
-            raise SystemExit("P var width != 2: %s" % nm)
-    if any(tag == "P" for tag, _ in inf.vt.values()):
-        chunks.append("    enum { PAIRW_P2 = 2 };")
-    for nm, (tag, ex) in inf.vt.items():
-        if tag == "L":
-            chunks.append("    long %s = 0;" % nm)
-        elif tag == "S":
-            chunks.append("    char %s[512] = {0};" % nm)
-        elif tag == "FH":
-            chunks.append("    char %s[512] = {0};" % nm)
-        elif tag == "B":
-            off, ln = ex
-            chunks.append("    /* bytes %s = pay[%d:%d] */" % (
-                nm, off, ln))
-        elif tag == "P":
-            chunks.append("    const long (*%s)[PAIRW_%s] = 0;" % (
-                nm, "P%d" % ex))
-            chunks.append("    long %s_n = 0;" % nm)
-        elif tag == "ROW":
-            chunks.append("    long %s[%d] = {0};" % (nm, ex))
-        elif tag == "N1":
-            chunks.append("    long %s = 0; int %s_none = 1;" % (
-                nm, nm))
-        elif tag == "LD":
-            chunks.append("    /* local dict %s (statics at site) */" % nm)
-    for k in range(1, em.tempn + 1):
-        chunks.append("    char _t%d[512];" % k)
-    chunks.append("\n".join(em.out))
+    _gdecls, _gpacked = process([g["lines"] for g in guards])
+    for _g, _pl in zip(guards, _gpacked):
+        _g["lines"] = _pl
+    chunks += _gdecls
+    for g in guards:
+        if not g["pre_pay"]:
+            continue
+        if g["lo"] == 0:
+            chunks += g["lines"]
+        else:
+            chunks.append("    if ((n) >= (%d)) {" % g["lo"])
+            chunks += [("    " + ln) if ln.strip() else ln
+                       for ln in g["lines"]]
+            chunks.append("    }")
+    chunks += pay_lines
+    chunks.append("    (void)pay;")
+    for g in guards:
+        if g["pre_pay"]:
+            continue
+        if g["lo"] == 0:
+            chunks += g["lines"]
+        else:
+            chunks.append("    if ((n) >= (%d)) {" % g["lo"])
+            chunks += [("    " + ln) if ln.strip() else ln
+                       for ln in g["lines"]]
+            chunks.append("    }")
+    chunks.append("    int lo_i = 0, hi_i = RTAB_N - 1;")
+    chunks.append("    while (lo_i <= hi_i) {")
+    chunks.append("        int mid = lo_i + (hi_i - lo_i) / 2;")
+    chunks.append("        if (n < RTAB[mid].lo) {")
+    chunks.append("            hi_i = mid - 1;")
+    chunks.append("        } else if (n > RTAB[mid].hi) {")
+    chunks.append("            lo_i = mid + 1;")
+    chunks.append("        } else {")
+    chunks.append("            return RTAB[mid].fn(raw, rawlen, n);")
+    chunks.append("        }")
+    chunks.append("    }")
+    chunks += fall_lines
     chunks.append("}")
     chunks.append(CMAIN)
-    open(outc, "w").write("\n".join(chunks))
+    open(outc, "w").write("\n".join(chunks) + "\n")
     if outh is not None:
         open(outh, "w").write(HFILE)
     print("rgram_gen: tables=%d/%d temps=%d loops=%d bumps=%d "
-          "upto=%s -> %s" % (len(used), len(tabs), em.tempn, em.loopn,
-                              nbumps, upto, outc))
+          "shards=%d pieces=%d upto=%s -> %s" % (
+              len(used), len(tabs), em.tempn, em.loopn,
+              nbumps, nshard, len(piece_rows), upto, outc))
+    _pt = sum(x[0] for x in pack_stats)
+    _ps = sum(x[1] for x in pack_stats)
+    _sizes = [s for x in pack_stats for s in x[2]]
+    print("rgram_gen: pack temps=%d slots=%d slot512=%d slotmax=%d "
+          "sbound=%s" % (_pt, _ps,
+                         sum(1 for s in _sizes if s >= 512),
+                         max(_sizes) if _sizes else 0,
+                         {k: v for k, v in sorted(em.sbound.items())}))
+    print("rgram_gen: %s FH=%d memcmp hits=%d miss=%d wmiss=%d "
+          "pcvals=%d" % (tab_stats,
+                         sum(1 for tg, _ in inf.vt.values() if tg == "FH"),
+                         em.mc_hits, em.mc_miss, em.mc_wmiss,
+                         len(em.pcvals)))
 
 
 if __name__ == "__main__":
