@@ -42,11 +42,10 @@ CELL() { # tag nbytes kind : closed + f2 + sha pins (+ store pin)
   "$CT" -encode -a lzraven -i "$WORK/$tag.bin" -o "$WORK/$tag.rav" 2>/dev/null || { echo "FAIL $tag ct rc"; FAIL=1; return; }
   if v=$(python3 "$RAV" "$WORK/$tag.rav" "$n" 2>"$WORK/$tag.ravf"); then
     case "$v" in
-      *CLOSED*) c=CLOSED;; *) c=BAD;;
+      *CLOSED*) c=CLOSED;; *) c=BAD;; # A24-34 STYLE latent: producer rc0 prints only CLOSED (ravframe.py contract), pattern true-but-safe
     esac
     chk "f-$tag-closed" str "$c" "$(sz "$WORK/$tag.rav")"
     f2=$(python3 -c "import struct,sys;print('%08x' % struct.unpack('<I', open(sys.argv[1],'rb').read()[4:8])[0])" "$WORK/$tag.rav" 2>/dev/null || echo none)
-    if [ "$n" -eq 0 ]; then f2=00000000; fi
     chk "f-$tag-f2" str "$f2" "$(sz "$WORK/$tag.rav")"
     chk "f-$tag" sha "$(sha "$WORK/$tag.rav")" "$(sz "$WORK/$tag.rav")"
   else echo "FAIL $tag ravframe: $(head -1 "$WORK/$tag.ravf")"; FAIL=1; fi
@@ -55,7 +54,7 @@ echo "== ravframe empty (oracle 12B form, no rawlen) =="
 if v=$(python3 "$RAV" "$WORK/probe.bin" 2>"$WORK/empty12.err"); then
   case "$v" in *CLOSED*) echo "PASS e12-closed";; *) echo "FAIL e12-closed: $v"; FAIL=1;; esac
 else echo "FAIL e12 rc: $(head -1 "$WORK/empty12.err")"; FAIL=1; fi
-python3 -c "open('$WORK/bad12.rav','wb').write(bytes.fromhex('2b00caec00000000ffffffff'))"
+python3 -c "import sys;open(sys.argv[1],'wb').write(bytes.fromhex('2b00caec00000000ffffffff'))" "$WORK/bad12.rav" || { echo "FAIL bad12 craft"; FAIL=1; } # A24-35craft argv
 if python3 "$RAV" "$WORK/bad12.rav" 2>/dev/null; then echo "FAIL e12bad: accepted bad 12B"; FAIL=1;
 else echo "PASS e12bad"; fi
 echo "== ravframe random (F2 steps + frames) =="
@@ -70,29 +69,20 @@ echo "== ravframe pattern =="
 for s in 64 1000; do
   CELL "p$s" "$s" pat
 done
-SCELL() { # tag nbytes kind : CELL + --raw verbatim pin (all-stored only)
+SCELL() { # tag nbytes kind : CELL + --raw verbatim pin (A24-36 delegates to CELL, was a drifted copy)
   tag=$1; n=$2; kind=$3
-  mk "$tag" "$n" "$kind"
-  "$CT" -encode -a lzraven -i "$WORK/$tag.bin" -o "$WORK/$tag.rav" 2>/dev/null || { echo "FAIL $tag ct rc"; FAIL=1; return; }
+  CELL "$tag" "$n" "$kind"
+  [ "$FAIL" -eq 0 ] || return
   if v=$(python3 "$RAV" "$WORK/$tag.rav" "$n" --raw "$WORK/$tag.bin" 2>"$WORK/$tag.ravf"); then
-    case "$v" in
-      *CLOSED*) c=CLOSED;; *) c=BAD;;
-    esac
-    case "$v" in
-      *rawmatch*) m=MATCH;; *) m=SKIP;;
-    esac
-    chk "f-$tag-closed" str "$c" "$(sz "$WORK/$tag.rav")"
-    f2=$(python3 -c "import struct,sys;print('%08x' % struct.unpack('<I', open(sys.argv[1],'rb').read()[4:8])[0])" "$WORK/$tag.rav" 2>/dev/null || echo none)
-    chk "f-$tag-f2" str "$f2" "$(sz "$WORK/$tag.rav")"
-    chk "f-$tag" sha "$(sha "$WORK/$tag.rav")" "$(sz "$WORK/$tag.rav")"
+    case "$v" in *rawmatch*) m=MATCH;; *) m=SKIP;; esac
     chk "f-$tag-rawmatch" str "$m" "$(sz "$WORK/$tag.rav")"
-  else echo "FAIL $tag ravframe: $(head -1 "$WORK/$tag.ravf")"; FAIL=1; fi
+  else echo "FAIL $tag ravframe-raw: $(head -1 "$WORK/$tag.ravf")"; FAIL=1; fi
 }
 echo "== ravframe stored verbatim =="
 for s in 1 16 256 4096; do
   SCELL "st$s" "$s" "seed$s"
 done
-[ -n "${RECORD:-}" ] && mv "$PINS.new" "$PINS" && echo "RECORDED $PINS"
+[ -n "${RECORD:-}" ] && { mv "$PINS.new" "$PINS" || { echo "FAIL RECORD mv $PINS" >&2; exit 1; }; } && echo "RECORDED $PINS" # RECORD-mv fail-checked
 echo "== $WORK =="
 [ "$FAIL" -eq 0 ] && echo RAVFRAME-GREEN || echo RAVFRAME-RED
 exit "$FAIL"

@@ -87,7 +87,7 @@ RCELL() { # tag size seed
 }
 for s in 1 16 63; do RCELL "r$s" "$s" "$s"; done
 for s in 64 65 256 1000; do RCELL "r$s" "$s" "$s"; done
-cp "$ROOT/vectors/selfgen/input/hello/greet.txt" "$WORK/greet.bin"
+cp "$ROOT/vectors/selfgen/input/hello/greet.txt" "$WORK/greet.bin" || { echo "FAIL greet cp"; exit 2; }
 "$CT" -encode -a lzraven -i "$WORK/greet.bin" -o "$WORK/greet.ora.rav" 2>/dev/null || { echo "FAIL greet oracle rc"; FAIL=1; }
 python3 "$ROOT/src/lzraven.py" --raw "$WORK/greet.bin" "$WORK/greet.py.rav" 2>/dev/null || { echo "FAIL greet py rc"; FAIL=1; }
 "$WORK/ravstream" --raw "$WORK/greet.bin" "$WORK/greet.c.rav" 2>/dev/null || { echo "FAIL greet C rc"; FAIL=1; }
@@ -95,7 +95,7 @@ if cmp -s "$WORK/greet.py.rav" "$WORK/greet.c.rav" && cmp -s "$WORK/greet.ora.ra
   chk "lz-greet" sha "$(sha "$WORK/greet.c.rav")" "$(sz "$WORK/greet.c.rav")"
 else echo "FAIL greet bytes differ"; FAIL=1; fi
 echo "== stored-guess gap (py==C, oracle-divergent stays loud) =="
-cp "$ROOT/vectors/selfgen/input/hello/repeat.txt" "$WORK/rep.bin"
+cp "$ROOT/vectors/selfgen/input/hello/repeat.txt" "$WORK/rep.bin" || { echo "FAIL rep cp"; exit 2; }
 "$CT" -encode -a lzraven -i "$WORK/rep.bin" -o "$WORK/rep.ora.rav" 2>/dev/null || { echo "FAIL rep oracle rc"; FAIL=1; }
 python3 "$ROOT/src/lzraven.py" --raw "$WORK/rep.bin" "$WORK/rep.py.rav" 2>/dev/null || { echo "FAIL rep py rc"; FAIL=1; }
 "$WORK/ravstream" --raw "$WORK/rep.bin" "$WORK/rep.c.rav" 2>/dev/null || { echo "FAIL rep C rc"; FAIL=1; }
@@ -128,5 +128,5 @@ E2E() { # tag [block]
 E2E e2e4m
 E2E e2e1k 1k
 echo "== $WORK (gaps-documented=$GAP) =="
-[ "$FAIL" -eq 0 ] && echo LZRAVEN-C-GREEN || echo LZRAVEN-C-RED
+[ "$FAIL" -eq 0 ] && echo "LZRAVEN-C-GREEN gaps-documented=$GAP (A24-33 labeled; exit contract FAIL-only)" || echo LZRAVEN-C-RED
 exit "$FAIL"

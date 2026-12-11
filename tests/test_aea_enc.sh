@@ -1,7 +1,7 @@
 #!/bin/sh
 # test_aea_enc.sh v1 -- writer3 own AEA-encrypt battery (proto vs oracle).
 # Self-generating: encrypts with proto `aead.py encrypt`, cross-checks with
-# oracle `aea` both directions, cmp. Exits 0 ALL-PASS / 1 any FAIL.
+# oracle `aea` both directions, cmp. Exits 0 ALL-PASS / 1 any FAIL / 2 harness error (preflight).
 # VERB=0|1|2 (default 1): 0 counts only, 1 cell lines, 2 + failing commands.
 # Needs: AEAD_PY (venv python w/ cryptography+lz4), LZFSE_BIN (own-built CLI).
 set -u
@@ -12,7 +12,9 @@ if [ -z "$AEAD_PY" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/.ve
 [ -x "$AEAD_PY" ] || { echo "set AEAD_PY to venv python (cryptography+lz4)" >&2; exit 2; }
 LZFSE_BIN=${LZFSE_BIN:-}
 if [ -z "$LZFSE_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzfse/build/bin/lzfse ]; then LZFSE_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzfse/build/bin/lzfse; fi
-[ -n "$LZFSE_BIN" ] || { echo "set LZFSE_BIN to own-built lzfse CLI (proto/aead.py needs it)" >&2; exit 2; }
+[ -x "$LZFSE_BIN" ] || { echo "set LZFSE_BIN to own-built lzfse CLI (proto/aead.py needs it)" >&2; exit 2; } # A22-58 -x, not -n
+for _pr in aea python3 openssl; do command -v "$_pr" >/dev/null || { echo "hard fail: no $_pr in PATH (A22-72)" >&2; exit 2; }; done
+[ -x "$(command -v aea)" ] || { echo "hard fail: aea not executable" >&2; exit 2; }
 export LZFSE_BIN AEAD_PY
 SCRATCH=$TMPDIR
 WORK=$(mktemp -d "$SCRATCH/aea-enc.XXXXXX")
@@ -35,6 +37,7 @@ python3 -c "open('$WORK/big.bin','wb').write(b'The quick brown fox jumps over th
 openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/ec-priv.pem" 2>/dev/null
 openssl ec -in "$WORK/ec-priv.pem" -pubout -out "$WORK/ec-pub.pem" 2>/dev/null
 head -c 32 /dev/urandom > "$WORK/key32.bin"
+[ -s "$WORK/big.bin" ] && [ -s "$WORK/key32.bin" ] && [ -s "$WORK/ec-priv.pem" ] && [ -s "$WORK/ec-pub.pem" ] || { echo "HARNESS-ERROR fixture generation failed (A22-69)" >&2; exit 2; }
 K=$WORK/key32.bin; ECP=$WORK/ec-pub.pem; ECS=$WORK/ec-priv.pem
 
 # argv-list runner: executes the command whose argv is in file $1
@@ -45,12 +48,12 @@ _argv_run() {
   "$@"
 }
 # split "$@" at the first -- into file $1 (before) and file $2 (after)
-_split2() {
-  _f1=$1; _f2=$2; shift 2; _which=$_f1
+_split2() { # split at FIRST -- only (A22-59 was: every -- dropped)
+  _f1=$1; _f2=$2; shift 2; _which=$_f1; _seen=0
   : > "$_f1"; : > "$_f2"
   for _a in "$@"; do
-    if [ "$_a" = "--" ]; then _which=$_f2; continue; fi
-    printf '%s\n' "$_a" >> "$_which"
+    if [ "$_a" = "--" ] && [ "$_seen" -eq 0 ]; then _seen=1; _which=$_f2; continue; fi
+    printf '%s\n' "$_a" >> "$_which" # A22-59 args containing newlines cannot round-trip the line format (documented limit)
   done
 }
 creds_for() { # profile style(me|mo|od|pd) -> creds string (CL-6)
@@ -141,6 +144,7 @@ EOF
   NMAC=$(printf '%s\n' "$_tx" | sed -n 's/^NMAC=//p')
   SMACS=$(printf '%s\n' "$_tx" | sed -n 's/^SMACS=//p')
   [ -n "$SALT" ] && [ -n "$NMAC" ] && [ -n "$SMACS" ] || { bad "det-$tag" "transplant extract missing"; return; }
+  [ ${#_tx} -gt 0 ] && [ ${#SMACS} -eq 16388 ] || { bad "det-$tag" "smacs len ${#SMACS} != 16388 incl hex: prefix (A22-61)"; return; } # SMACS var carries the hex: prefix from extraction # A22-61 salt/nmac/smacs all length-pinned
   if "$AEAD_PY" "$REPO/proto/aead.py" encrypt "$@" --fixed-salt "$SALT" --fixed-nmac "$NMAC" --fixed-smacs "$SMACS" \
        -o "$WORK/d.aea" 2>"$WORK/e.txt" \
      && cmp -s "$WORK/d.aea" "$WORK/g.aea"; then ok "det-$tag"; else bad "det-$tag" "$(cat "$WORK/e.txt")"; fi
@@ -161,7 +165,7 @@ ours_ora "pad16-p1" "$WORK/msg.txt" -key "$K" -- --profile 1 --key "$K" -a none 
 ours_ora "pad16-p5" "$WORK/big.bin" -password-value "$PW" -- --profile 5 --password "$PW" -a none --checksum sha256 --padding 16 -i "$WORK/big.bin"
 if aea encrypt -profile 1 -key "$K" -a none -i "$WORK/msg.txt" -o "$WORK/g.aea" 2>/dev/null; then
   if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$K" -i "$WORK/g.aea" -o "$WORK/g.out" 2>/dev/null \
-     && cmp -s "$WORK/g.out" "$WORK/msg.txt"; then ok "orapad"; else bad "orapad" ""; fi
+     && cmp -s "$WORK/g.out" "$WORK/msg.txt"; then ok "orapad"; else bad "orapad" "decrypt/cmp failed"; fi
 else bad "ora-setup-orapad" "oracle encrypt failed (no stale reuse)"; fi
 ours_ora "b64k" "$WORK/big.bin" -key "$K" -- --profile 1 --key "$K" -a none --checksum sha256 --padding none -b 64k -i "$WORK/big.bin"
 ours_ora "murmur" "$WORK/big.bin" -key "$K" -- --profile 1 --key "$K" -a zlib --checksum murmur64 --padding none -i "$WORK/big.bin"
@@ -172,23 +176,25 @@ if aea encrypt -profile 1 -key "$K" -a none -checksum sha256 -padding none -auth
   -auth-data-value hex:deadbeef -i "$WORK/msg.txt" -o "$WORK/g.aea" 2>/dev/null; then
   ORA_AUTH_OK=1
 else bad "ora-setup-auth-ora" "oracle encrypt failed (no stale reuse)"; ORA_AUTH_OK=0; fi
-if [ "$ORA_AUTH_OK" -eq 1 ] && "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$K" -i "$WORK/g.aea" -o "$WORK/g.out" 2>/dev/null \
-   && cmp -s "$WORK/g.out" "$WORK/msg.txt"; then ok "auth-ora"; else bad "auth-ora" ""; fi
+if [ "$ORA_AUTH_OK" -eq 0 ]; then echo "SKIP auth-ora (setup already failed, A22-62 no double-count)";
+elif "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$K" -i "$WORK/g.aea" -o "$WORK/g.out" 2>/dev/null \
+   && cmp -s "$WORK/g.out" "$WORK/msg.txt"; then ok "auth-ora"; else bad "auth-ora" "decrypt/cmp failed"; fi
 python3 -c "open('$WORK/three.bin','wb').write(bytes((i*7919)%256 for i in range(3*1024*1024)))"
 ours_ora "3MB" "$WORK/three.bin" -password-value "$PW" -- --profile 5 --password "$PW" -a none --checksum sha256 --padding none -i "$WORK/three.bin"
 printf 'hello aea world\n' | "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 1 --key "$K" -a none \
   --checksum none --padding none -o "$WORK/s.aea" 2>/dev/null \
 && aea decrypt -key "$K" -i "$WORK/s.aea" -o "$WORK/s.out" 2>/dev/null \
-&& cmp -s "$WORK/s.out" "$WORK/msg.txt" && ok "stdio" || bad "stdio" ""
-oid=$(aea id -i "$WORK/m.aea" 2>/dev/null); pid=$("$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/m.aea" 2>/dev/null)
-if [ -n "$oid" ] && [ -n "$pid" ] && [ "$oid" = "$pid" ]; then
-  ok "id"; else bad "id" "oracle='$oid' proto='$pid' (both nonempty required)"; fi
+&& cmp -s "$WORK/s.out" "$WORK/msg.txt" && ok "stdio" || bad "stdio" "stdio chain failed"
+aea encrypt -profile 1 -key "$K" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/idfix.aea" 2>/dev/null || bad "id-setup" "oracle encrypt failed"
+oid=$(aea id -i "$WORK/idfix.aea" 2>/dev/null); _orc=$?; pid=$("$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/idfix.aea" 2>/dev/null); _prc=$? # A22-63 explicit fixture, rc captured
+if [ "$_orc" -eq 0 ] && [ "$_prc" -eq 0 ] && [ -n "$oid" ] && [ -n "$pid" ] && [ "$oid" = "$pid" ]; then
+  ok "id"; else bad "id" "oracle='$oid'(rc=$_orc) proto='$pid'(rc=$_prc)"; fi
 
 # 5. error cells (must all exit != 0)
 errcell() { # tag args...
   tag=$1; shift
-  if "$AEAD_PY" "$REPO/proto/aead.py" encrypt "$@" -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>/dev/null; then
-    bad "err-$tag" "exit 0"; else ok "err-$tag"; fi
+  "$AEAD_PY" "$REPO/proto/aead.py" encrypt "$@" -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>"$WORK/errcell.err"; _erc=$?
+  if [ "$_erc" -eq 1 ] && [ -s "$WORK/errcell.err" ]; then ok "err-$tag"; else bad "err-$tag" "rc=$_erc (crash/missing-module refused, A22-64)"; fi
 }
 errcell "badprof" --profile 9 --key "$K"
 errcell "nokey" --profile 1
@@ -212,8 +218,8 @@ pwcell() { # tag password -- proto must reject with oracle text
 }
 # empty CLI arg is falsy -> "password required"; oracle also rejects (rc 1)
 if "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 5 --password "" -a none \
-     --checksum sha256 --padding none -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>/dev/null; then
-  bad "err-pwenc-empty" "exit 0"; else ok "err-pwenc-empty"; fi
+     --checksum sha256 --padding none -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>"$WORK/e.txt"; then
+  bad "err-pwenc-empty" "exit 0"; elif [ $? -eq 1 ] && grep -q "password required" "$WORK/e.txt"; then ok "err-pwenc-empty"; else bad "err-pwenc-empty" "$(cat "$WORK/e.txt")"; fi # A22-65 rc1+msg pinned (comment was unasserted)
 pwcell "short" "short"
 pwcell "19" "xxxxxxxxxxxxxxxxxxx"
 pwcell "19B" "$(python3 -c "print('é'*9+'x',end='')")"
@@ -226,7 +232,7 @@ ours_ora "pw20B" "$WORK/msg.txt" -password-value "$(python3 -c "print('x'*18+'é
 # --fixed-eph/--fixed-pad; under the aeadc-shim these cells SKIP
 # instead of failing on unrecognized args)
 case "$AEAD_PY" in
-*aeadc-shim*) echo "SKIP det-p3-* (C aeadc lacks --fixed-eph/--fixed-pad)";;
+*aeadc-shim*) echo "SKIP det-p3-* (C aeadc lacks --fixed-eph/--fixed-pad) [excluded from PASS/FAIL totals, A22-66]";;
 *)
 FIXSALT=ab00000000000000000000000000000000000000000000000000000000000000
 FIXNMAC=cd00000000000000000000000000000000000000000000000000000000000000
@@ -273,24 +279,25 @@ EOF
   if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --recipient-priv "$ECS" -i "$WORK/d3a.aea" -o "$WORK/d3a.out" 2>/dev/null \
      && cmp -s "$WORK/d3a.out" "$WORK/msg.txt" \
      && aea decrypt -recipient-priv "$ECS" -i "$WORK/d3a.aea" -o "$WORK/d3o.out" 2>/dev/null \
-     && cmp -s "$WORK/d3o.out" "$WORK/msg.txt"; then ok "det-p3-oracle"; else bad "det-p3-oracle" ""; fi
+     && cmp -s "$WORK/d3o.out" "$WORK/msg.txt"; then ok "det-p3-oracle"; else bad "det-p3-oracle" "decrypt/cmp failed"; fi
 else bad "det-p3-seed" "seed encrypt failed"; fi
 # without --fixed-eph the same run must NOT be byte-identical (random eph proves the flag matters)
 if "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 3 --recipient-pub "$ECP" \
      -a none --checksum sha256 --padding none --fixed-salt "hex:$FIXSALT" \
-     --fixed-nmac "hex:$FIXNMAC" -i "$WORK/msg.txt" -o "$WORK/d3c.aea" 2>/dev/null \
+     --fixed-nmac "$FIXNMAC" -i "$WORK/msg.txt" -o "$WORK/d3c.aea" 2>"$WORK/e.txt" \
    && "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 3 --recipient-pub "$ECP" \
      -a none --checksum sha256 --padding none --fixed-salt "hex:$FIXSALT" \
-     --fixed-nmac "hex:$FIXNMAC" -i "$WORK/msg.txt" -o "$WORK/d3d.aea" 2>/dev/null \
-   && cmp -s "$WORK/d3c.aea" "$WORK/d3d.aea"; then bad "det-p3-noeph" "identical without fixed-eph"; else ok "det-p3-noeph"; fi
+     --fixed-nmac "$FIXNMAC" -i "$WORK/msg.txt" -o "$WORK/d3d.aea" 2>>"$WORK/e.txt"; then
+  if cmp -s "$WORK/d3c.aea" "$WORK/d3d.aea"; then bad "det-p3-noeph" "identical without fixed-eph"; else ok "det-p3-noeph"; fi
+else bad "det-p3-noeph" "encrypt failed: $(cat "$WORK/e.txt")"; fi # A22-67 enc-fail is FAIL, not ok
 # --fixed-pad wrong length fails closed
-if "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 3 --recipient-pub "$ECP" \
-     -a none --checksum sha256 --padding 16 --fixed-pad hex:deadbeef -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>/dev/null; then
-  bad "err-fixedpad-len" "exit 0"; else ok "err-fixedpad-len"; fi
+"$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 3 --recipient-pub "$ECP" \
+     -a none --checksum sha256 --padding 16 --fixed-pad hex:deadbeef -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>"$WORK/e.txt"; _frc=$? # A22-68
+  if [ "$_frc" -eq 0 ]; then bad "err-fixedpad-len" "exit 0"; elif [ "$_frc" -eq 1 ] && [ -s "$WORK/e.txt" ]; then ok "err-fixedpad-len"; else bad "err-fixedpad-len" "rc=$_frc"; fi # A22-68
 esac
 
 echo "ENC ours->ora: PASS=$EPASS FAIL=$EFAIL"
 echo "DEC ora->ours: PASS=$OPASS FAIL=$OFAIL"
 echo "TOTAL PASS=$PASS FAIL=$FAIL"
-[ "$FAIL" -eq 0 ] && echo ENC-GREEN
+[ "$FAIL" -eq 0 ] && echo ENC-GREEN || echo ENC-RED # A22-71 symmetric verdict line
 exit "$FAIL"

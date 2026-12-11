@@ -109,6 +109,21 @@ except LzBitmapMatchFound as e:
   fi
 done
 # adversarial stream cells: custom builders (refusal expected unless noted)
+stream_cmp() { # $1=tag $2=expect $3=got $4=errfile : parity-or-refusal verdict (A24-22 shared by loop + scell)
+  if cmp -s "$2" "$3"; then
+    chk "stream-$1" sha "$(sha "$3")" "$(sz "$3")"
+  else
+    echo "FAIL stream-$1 expect=$(sz "$2") got=$(sz "$3")"
+    fail=1
+  fi
+}
+stream_refuse_ok() { # $1=tag $2=expect $3=errfile $4=impl_rc
+  if [ "$4" -eq 7 ] && grep -q "LzBitmapMatchFound" "$3" 2>/dev/null; then
+    chk "stream-$1" refuse "refused" "$(sz "$2")"
+  else
+    echo "FAIL stream-$1 impl-exit=$4(non-refusal)"; fail=1
+  fi
+}
 scell() { # $1=tag $2=builder(python -c body writing $W/sc_$1.bin)
   python3 -c "import sys;$2" "$W/sc_$1.bin" || { echo "FAIL scell-$1 builder"; fail=1; return; }
   python3 "$W/bmprobe.py" "$W/sc_$1.bin" "$W/sc_$1.expect.zbm" || { echo "FAIL scell-$1 oracle-probe"; fail=1; return; }
@@ -117,18 +132,9 @@ try:
   open(sys.argv[3],'wb').write(zbm_encode_literal(open(sys.argv[2],'rb').read()))
 except LzBitmapMatchFound as e:
   sys.stderr.write('LzBitmapMatchFound: %s\n' % e); sys.exit(7)" "$ROOT/src" "$W/sc_$1.bin" "$W/sc_$1.got.zbm" 2>"$W/sc_$1.impl.err"; then
-    if cmp -s "$W/sc_$1.expect.zbm" "$W/sc_$1.got.zbm"; then
-      chk "stream-$1" sha "$(sha "$W/sc_$1.got.zbm")" "$(sz "$W/sc_$1.got.zbm")"
-    else
-      echo "FAIL scell-$1 expect=$(sz "$W/sc_$1.expect.zbm") got=$(sz "$W/sc_$1.got.zbm")"
-      fail=1
-    fi
+    stream_cmp "$1" "$W/sc_$1.expect.zbm" "$W/sc_$1.got.zbm" "$W/sc_$1.impl.err" # A24-22 shared body
   else
-    if [ $? -eq 7 ] && grep -q "LzBitmapMatchFound" "$W/sc_$1.impl.err" 2>/dev/null; then
-      chk "stream-$1" refuse "refused" "$(sz "$W/sc_$1.expect.zbm")"
-    else
-      echo "FAIL scell-$1 impl-exit(non-refusal)"; fail=1
-    fi
+    stream_refuse_ok "$1" "$W/sc_$1.expect.zbm" "$W/sc_$1.impl.err" $?
   fi
 }
 scell zeros145 "open(sys.argv[1],'wb').write(b'\x00'*145)"
@@ -140,7 +146,7 @@ random.seed(1003);R=bytes(random.randrange(256) for _ in range(3))
 random.seed(2003);open(sys.argv[1],'wb').write(b''.join(R+bytes(random.randrange(256) for _ in range(32)) for _ in range(60)))"
 scell skewmulti "pool=[b for b in range(256) if b not in (65,66,67,68)];open(sys.argv[1],'wb').write(b'A'*20+b'B'*20+b'C'*20+b'D'*20+b''.join(bytes([x]) for x in pool[:300]))"
 scell bigrnd "import random;random.seed(60);open(sys.argv[1],'wb').write(bytes(random.randrange(256) for _ in range(100000)))"
-[ -n "${RECORD:-}" ] && mv "$PINS.new" "$PINS" && echo "RECORDED $PINS"
+[ -n "${RECORD:-}" ] && { mv "$PINS.new" "$PINS" || { echo "FAIL RECORD mv $PINS" >&2; exit 1; }; } && echo "RECORDED $PINS" # RECORD-mv fail-checked
 echo "== $W =="
 [ $fail -eq 0 ] && echo LZBITMAP-GREEN || echo LZBITMAP-RED
 exit $fail

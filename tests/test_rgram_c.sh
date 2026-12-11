@@ -21,7 +21,8 @@ PY=$ROOT/src/rgram.py
 # (C-lane `make -C src/c verify-tables`: regen + diff + rgramc.c literal check).
 command -v python3 >/dev/null || { echo "need python3" >&2; exit 2; }
 mkdir -p "$W/corpus"
-NS=$(grep -o "^g-z[0-9]*-closed" "$PINS" | sed 's/^g-z//; s/-closed$//' | sort -n)
+NS=$(grep -o "^g-z[0-9]*-closed" "$PINS" | sed 's/^g-z//; s/-closed$//' | sort -n -u)
+[ -n "$NS" ] || { echo "FAIL empty pin-derived NS (A24-48 floor)"; exit 2; } # A24-48 NS floor
 fail=0; id=0; cov=0; unc=0; se=0
 if make -C "$ROOT/src/c" verify-tables >/dev/null 2>&1; then
   echo "PASS tables-fresh"

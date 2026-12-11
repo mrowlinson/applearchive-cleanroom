@@ -11,15 +11,26 @@ set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ORACLE=$HERE/oracle-adapter.sh
 ENC=$HERE/../src/encode.py
+[ -f "$ORACLE" ] || { echo "impl-adapter: oracle adapter missing: $ORACLE" >&2; exit 2; } # A23-42
 cmd=${1:-}; shift || true
 case "$cmd" in
+  -h|--help|help)
+    echo "backend=encimpl(writer1)"; echo "impl=$ENC"
+    echo "usage: impl-adapter probe|aar-encode|aar-decode|aar-list|aea-encrypt|aea-decrypt|aea-id ..."
+    echo "note: non-aar-encode subcommands pass through to the oracle adapter (oracle bytes), never impl coverage (A23-37)"
+    ;;
   probe)
-    echo "backend=encimpl(writer1)"
+    echo "backend=encimpl(writer1)" # A23-40 single backend line
     echo "impl=$ENC"
     python3 -c "import sys; print('python=%s' % sys.version.split()[0])"
     sh "$ORACLE" probe
     ;;
   aar-encode)
+    [ -f "$ENC" ] || { echo "impl-adapter: encoder missing: $ENC" >&2; exit 2; } # A23-42
+    # A23-38/41: alg defaults raw here; encode.py default threads=1 coincides
+    # with the oracle-pinned -t 1, so unset --threads forwards nothing.
+    # A23-39: the historic $#>2 loop silently mis-parsed the bare 2-arg case
+    # into encode.py usage; the exact $#==2 check below now fails closed.
     alg=raw; block=""; threads=""
     while [ $# -gt 2 ]; do
       case "$1" in

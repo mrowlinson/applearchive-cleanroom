@@ -21,9 +21,8 @@ cell empty1 ""
 # rzc (370 zeros) stays PARKED: impl still diverges from oracle
 # (verified by execution: expect 4320B, got 4327B, first diff at the
 # inner header), so no rzc cell runs. r361 sibling below is green.
-mkdir -p "$W/in/rzs" "$W/in/rzc"
+mkdir -p "$W/in/rzs" # A24-16 rzc fixture removed: built but never celled (parked DEAD); comment above keeps the verdict record
 python3 -c "import random,sys;random.seed(21);open(sys.argv[1],'wb').write(bytes(random.randrange(256) for _ in range(4000))+b'\x00'*340)" "$W/in/rzs/n"; fix "$W/in/rzs"
-python3 -c "import random,sys;random.seed(21);open(sys.argv[1],'wb').write(bytes(random.randrange(256) for _ in range(4000))+b'\x00'*370)" "$W/in/rzc/n"; fix "$W/in/rzc"
 cell rzs ""
 mkdir -p "$W/in/mb"; python3 -c "import sys;open(sys.argv[1],'wb').write(b'\\x00'*(5*1024*1024))" "$W/in/mb/n"; fix "$W/in/mb"
 cell mb "1m"
