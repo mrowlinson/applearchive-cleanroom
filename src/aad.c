@@ -1836,6 +1836,232 @@ static void meta_apply(const char *path, const Item *it, int islink,
 #define OOM_BREAK(expr) if (expr) { FAIL("out of memory\n"); fails++; hdr = 1; aborted = 1; break; }
 #define OOM_CONT(expr) if (expr) { FAIL("out of memory\n"); fails++; hdr = 1; aborted = 1; continue; }
 
+static void extract_prescan_htargets(const Item *items, size_t nitems,
+                                      Hp *hts, size_t *nhts) {
+    for (size_t k = 0; k < nitems; k++) {
+        const Entry *tt = items[k].e_typ;
+        const Entry *ll = items[k].e_lnk;
+        if (tt && tt->num == 'H' && ll && ll->st == 'P' && ll->rawlen) {
+            hts[*nhts].raw = ll->raw; hts[*nhts].len = ll->rawlen; (*nhts)++;
+        }
+    }
+}
+
+static void extract_flush_cfs(const Cf *cfs, size_t ncfs,
+                                  const char *parena, int *hdr) {
+    for (size_t i = 0; i < ncfs; i++) {
+        const char *rel = parena + cfs[i].off;
+        print_hdr(hdr, 0x83058800);
+        fprintf(stderr, "a parent of path is not a directory: %s\n"
+                "invalid path: %s\n", rel, rel);
+        if (cfs[i].islink)
+            fprintf(stderr, "creating fs object: %s\n", rel);
+    }
+}
+
+static void extract_parse_fail(int fcls, int fsub, int aborted,
+                                     int midchain, unsigned *fails,
+                                     unsigned *sfails, int *hdr) {
+    if (fcls && !aborted && !midchain) {
+        (*fails)++;
+        *hdr = 1;
+        if (fcls == PF_TAIL) {
+            emit_stream_tail();
+        } else if (fcls == PF_STREAMMAGIC) {
+            emit_nonsupp();
+        } else {
+            static const struct { int cls; const char *fmt; int blob; } pftab[] = {
+                { PF_BADMAGIC,
+                  "Extraction failed\n"
+                  "extract failedError 0xe501d800\n"
+                  "invalid header magic\ncorrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_HDRCUT,
+                  "Extraction failed\n"
+                  "extract failedError 0xe5021800\n"
+                  "truncated header\ncorrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_ENDMISMATCH,
+                  "Extraction failed\n"
+                  "extract failedError 0xe5021800\n"
+                  "truncated header\ncorrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_VALUEOVERRUN,
+                  "Extraction failed\n"
+                  "extract failedError 0xe5029400\n"
+                  "truncated header\ncorrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_BADSUBTYPE,
+                  "Extraction failed\n"
+                  "extract failedError 0xe5028c00\n"
+                  "invalid field subtype: %d\ncorrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_HSIZEMISMATCH,
+                  "Extraction failed\n"
+                  "extract failedError 0xe501e000\n"
+                  "header size mismatch: stored %d, got 6\n"
+                  "corrupted archive header\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_HDRTAIL,
+                  "Extraction failed\n"
+                  "extract failedError 0xbd011800\n"
+                  "No more data\nread error\ntruncated stream\n"
+                  "parsing entry header\n"
+                  "archive stream read error (header)\nstream cancelled\n", 0 },
+                { PF_BLOBOVERRUN,
+                  "Extraction failed\n"
+                  "extract failedError 0xbd011800\n"
+                  "No more data\nread error\n"
+                  "archive stream read error (blob)\nstream cancelled\n", 1 },
+            };
+            for (size_t i = 0; i < sizeof pftab / sizeof pftab[0]; i++)
+                if (pftab[i].cls == fcls) {
+                    fprintf(stderr, pftab[i].fmt, fsub);
+                    if (pftab[i].blob) (*sfails)++;
+                    break;
+                }
+        }
+    }
+}
+
+static void extract_files_meta(const Item *items, const Rec *files,
+                                     size_t nfiles, const char *parena,
+                                     size_t shortidx, int *hdr,
+                                     unsigned *fails, unsigned *sfails) {
+    for (size_t i = nfiles; i-- > 0;) {
+        const Item *it = &items[files[i].idx];
+        const char *fpath = parena + files[i].off;
+        meta_apply(fpath, it, files[i].islink, files[i].idx == shortidx,
+                   hdr, fails, sfails, NULL);
+    }
+}
+
+static void extract_flush_scols(const Item *items, const size_t *scols,
+                                      size_t nscols, int *hdr) {
+    for (size_t i = 0; i < nscols; i++) {
+        const Entry *p = items[scols[i]].e_pat;
+        print_hdr(hdr, 0xc8055000);
+        fprintf(stderr, "not implemented yet\ncreating fs object: %.*s\n",
+                (int)p->rawlen, p->raw);
+    }
+}
+
+static void extract_flush_eis(const Rec *eis, size_t neis,
+                                    const char *parena, int *hdr) {
+    for (size_t i = 0; i < neis; i++)
+        eisdir_err(hdr, parena + eis[i].off);
+}
+
+static void extract_flush_fsts(const Item *items, const size_t *fsts,
+                                     size_t nfsts, int *hdr) {
+    for (size_t i = 0; i < nfsts; i++) {
+        const Entry *p = items[fsts[i]].e_pat;
+        print_hdr(hdr, 0xc8039000);
+        fprintf(stderr, "invalid entry final state 0: %.*s\n",
+                (int)p->rawlen, p->raw);
+    }
+}
+
+static void extract_hpass(const Item *items, const Hln *hlns,
+                                size_t nhlns, const char *root,
+                                size_t rootlen, char *parena, Repl *repl,
+                                PCache *cache, int *hdr, unsigned *fails,
+                                unsigned *sfails) {
+    {
+        int hfailed = 0;
+        for (size_t i = 0; i < nhlns; i++) {
+            const Entry *l = items[hlns[i].idx].e_lnk;
+            char *hpath = parena + hlns[i].off;
+            char src[4096];
+            if (safe_join(root, rootlen, l->raw, l->rawlen, src, sizeof src)) {
+                print_hdr(hdr, 0xc8104800);
+                fprintf(stderr, "invalid path: %.*s\ninvalid 'H' LNK\n",
+                        (int)l->rawlen, l->raw);
+                (*fails)++; hfailed = 1; continue;
+            }
+            struct stat sb;
+            if (lstat(src, &sb) || !S_ISREG(sb.st_mode)) {
+                if (under_replaced(src, repl)) {
+                    /* H TARGET-side (A-027#2): 83058800 pair on
+                     * the TARGET + H diagnostic + trailer + N=1 */
+                    print_hdr(hdr, 0x83058800);
+                    fprintf(stderr, "a parent of path is not a "
+                            "directory: %.*s\ninvalid path: %.*s\n",
+                            (int)l->rawlen, l->raw,
+                            (int)l->rawlen, l->raw);
+                    fprintf(stderr, "'H' LNK not a regular file: "
+                            "%.*s\n", (int)l->rawlen, l->raw);
+                    (*fails)++; (*sfails)++; hfailed = 1; continue;
+                }
+                print_hdr(hdr, 0xc8104800);
+                fprintf(stderr, "'H' LNK not a regular file: %.*s\n",
+                        (int)l->rawlen, l->raw);
+                (*fails)++; hfailed = 1; continue;
+            }
+            if (ensure_parent(hpath, repl, cache)) {
+                print_hdr(hdr, 0xc8104800);
+                fprintf(stderr, "aad: mkdir for link\n"); *fails = 1;
+                (*fails)++; hfailed = 1; continue;
+            }
+            if (under_replaced(hpath, repl)) {
+                /* H PATH-side: inline pair (hypothesis; A-027#2
+                 * covers target-side only) */
+                const Entry *hp = items[hlns[i].idx].e_pat;
+                print_hdr(hdr, 0x83058800);
+                fprintf(stderr, "a parent of path is not a directory: "
+                        "%.*s\ninvalid path: %.*s\n",
+                        (int)hp->rawlen, hp->raw,
+                        (int)hp->rawlen, hp->raw);
+                (*fails)++; (*sfails)++; hfailed = 1; continue;
+            }
+            unlink(hpath);
+            if (link(src, hpath)) {
+                print_hdr(hdr, 0xc8104800);
+                fprintf(stderr, "aad: link %s\n", hpath); *fails = 1;
+                (*fails)++; hfailed = 1; continue;
+            }
+        }
+        if (hfailed) fprintf(stderr, "process hlinks\n");
+    }
+}
+
+static void extract_dirs_meta(const Item *items, const Rec *dirs,
+                                    size_t ndirs, const char *parena,
+                                    size_t shortidx, int *hdr,
+                                    unsigned *fails, int *dirfail) {
+    for (size_t i = ndirs; i-- > 0;) {
+        const Item *it = &items[dirs[i].idx];
+        const char *dpath = parena + dirs[i].off;
+        meta_apply(dpath, it, 0, dirs[i].idx == shortidx, hdr, fails,
+                   NULL, dirfail);
+    }
+    if (*dirfail) fprintf(stderr, "process dirs\n");
+}
+
+static void extract_free_all(Rec *files, Rec *dirs, size_t *scols,
+                                   size_t *fsts, Rec *eis, Hlc *hlcs,
+                                   Hln *hlns, char *parena, PCache *cache,
+                                   Repl *repl, Cf *cfs, Hp *hts) {
+    free(files);
+    free(dirs);
+    free(scols);
+    free(fsts);
+    free(eis);
+    free(hlcs);
+    free(hlns);
+    free(parena);
+    free(cache->arena); free(cache->off); free(cache->plen);
+    free(repl->s); free(repl);
+    free(cfs);
+    free(hts);
+}
+
 static int extract(const Item *items, size_t nitems, const char *root,
                      int fcls, int fsub, size_t shortidx, int midchain,
                      int shortpresent, unsigned long long whole,
@@ -1897,13 +2123,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
         FAIL("out of memory\n");
         return -1;
     }
-    for (size_t k = 0; k < nitems; k++) {
-        const Entry *tt = items[k].e_typ;
-        const Entry *ll = items[k].e_lnk;
-        if (tt && tt->num == 'H' && ll && ll->st == 'P' && ll->rawlen) {
-            hts[nhts].raw = ll->raw; hts[nhts].len = ll->rawlen; nhts++;
-        }
-    }
+    extract_prescan_htargets(items, nitems, hts, &nhts);
     unsigned fails = 0, sfails = 0;
     int hdr = 0, dirfail = 0, aborted = 0, shortstop = 0;
     /* phase 1: create everything, forward. aborts stop creation only. */
@@ -2298,187 +2518,32 @@ static int extract(const Item *items, size_t nitems, const char *root,
     }
     /* G9 modal child-fail flush, archive order (A-026#5: emit fixed
      * archive order; oracle order races, batteries SET-pin). */
-    for (size_t i = 0; i < ncfs; i++) {
-        const char *rel = parena + cfs[i].off;
-        print_hdr(&hdr, 0x83058800);
-        fprintf(stderr, "a parent of path is not a directory: %s\n"
-                "invalid path: %s\n", rel, rel);
-        if (cfs[i].islink)
-            fprintf(stderr, "creating fs object: %s\n", rel);
-    }
+    extract_flush_cfs(cfs, ncfs, parena, &hdr);
     /* parse-fail wrapper (after phase 1, before meta; suppressed on abort:
      * a cancelled stream never reaches the later failure) */
-    if (fcls && !aborted && !midchain) {
-        fails++;
-        hdr = 1;
-        if (fcls == PF_TAIL) {
-            emit_stream_tail();
-        } else if (fcls == PF_STREAMMAGIC) {
-            emit_nonsupp();
-        } else {
-            static const struct { int cls; const char *fmt; int blob; } pftab[] = {
-                { PF_BADMAGIC,
-                  "Extraction failed\n"
-                  "extract failedError 0xe501d800\n"
-                  "invalid header magic\ncorrupted archive header\n"
-                  "parsing entry header\n"
-                  "archive stream read error (header)\nstream cancelled\n", 0 },
-                { PF_HDRCUT,
-                  "Extraction failed\n"
-                  "extract failedError 0xe5021800\n"
-                  "truncated header\ncorrupted archive header\n"
-                  "parsing entry header\n"
-                  "archive stream read error (header)\nstream cancelled\n", 0 },
-                { PF_ENDMISMATCH,
-                  "Extraction failed\n"
-                  "extract failedError 0xe5021800\n"
-                  "truncated header\ncorrupted archive header\n"
-                  "parsing entry header\n"
-                  "archive stream read error (header)\nstream cancelled\n", 0 },
-                { PF_VALUEOVERRUN,
-                  "Extraction failed\n"
-                  "extract failedError 0xe5029400\n"
-                  "truncated header\ncorrupted archive header\n"
-                  "parsing entry header\n"
-                  "archive stream read error (header)\nstream cancelled\n", 0 },
-                { PF_BADSUBTYPE,
-                  "Extraction failed\n"
-                  "extract failedError 0xe5028c00\n"
-                  "invalid field subtype: %d\ncorrupted archive header\n"
-                  "parsing entry header\n"
-                  "archive stream read error (header)\nstream cancelled\n", 0 },
-                { PF_HSIZEMISMATCH,
-                  "Extraction failed\n"
-                  "extract failedError 0xe501e000\n"
-                  "header size mismatch: stored %d, got 6\n"
-                  "corrupted archive header\n"
-                  "parsing entry header\n"
-                  "archive stream read error (header)\nstream cancelled\n", 0 },
-                { PF_HDRTAIL,
-                  "Extraction failed\n"
-                  "extract failedError 0xbd011800\n"
-                  "No more data\nread error\ntruncated stream\n"
-                  "parsing entry header\n"
-                  "archive stream read error (header)\nstream cancelled\n", 0 },
-                { PF_BLOBOVERRUN,
-                  "Extraction failed\n"
-                  "extract failedError 0xbd011800\n"
-                  "No more data\nread error\n"
-                  "archive stream read error (blob)\nstream cancelled\n", 1 },
-            };
-            for (size_t i = 0; i < sizeof pftab / sizeof pftab[0]; i++)
-                if (pftab[i].cls == fcls) {
-                    fprintf(stderr, pftab[i].fmt, fsub);
-                    if (pftab[i].blob) sfails++;
-                    break;
-                }
-        }
-    }
+    extract_parse_fail(fcls, fsub, aborted, midchain, &fails, &sfails,
+                         &hdr);
     /* M1 tails: emitted in main (midchain path only), never here:
      * modal x2 unless short-whole or kcut1 (TIP2e). */
     /* phase 2: files meta, strict reverse (bad2, Q1 re-probe) */
-    for (size_t i = nfiles; i-- > 0;) {
-        const Item *it = &items[files[i].idx];
-        const char *fpath = parena + files[i].off;
-        meta_apply(fpath, it, files[i].islink, files[i].idx == shortidx,
-                   &hdr, &fails, &sfails, NULL);
-    }
+    extract_files_meta(items, files, nfiles, parena, shortidx, &hdr,
+                         &fails, &sfails);
     /* S-flush, forward (S2; after files-meta per E4/E5) */
-    for (size_t i = 0; i < nscols; i++) {
-        const Entry *p = items[scols[i]].e_pat;
-        print_hdr(&hdr, 0xc8055000);
-        fprintf(stderr, "not implemented yet\ncreating fs object: %.*s\n",
-                (int)p->rawlen, p->raw);
-    }
+    extract_flush_scols(items, scols, nscols, &hdr);
     /* EISDIR flush, forward (es/ne: after S-flush, before nodat) */
-    for (size_t i = 0; i < neis; i++)
-        eisdir_err(&hdr, parena + eis[i].off);
+    extract_flush_eis(eis, neis, parena, &hdr);
     /* F-no-DAT flush, forward (nh2: after EISDIR-flush, before H-pass) */
-    for (size_t i = 0; i < nfsts; i++) {
-        const Entry *p = items[fsts[i]].e_pat;
-        print_hdr(&hdr, 0xc8039000);
-        fprintf(stderr, "invalid entry final state 0: %.*s\n",
-                (int)p->rawlen, p->raw);
-    }
+    extract_flush_fsts(items, fsts, nfsts, &hdr);
     /* H pass (runs even on abort per HAB; trailer iff failure) */
-    {
-        int hfailed = 0;
-        for (size_t i = 0; i < nhlns; i++) {
-            const Entry *l = items[hlns[i].idx].e_lnk;
-            char *hpath = parena + hlns[i].off;
-            char src[4096];
-            if (safe_join(root, rootlen, l->raw, l->rawlen, src, sizeof src)) {
-                print_hdr(&hdr, 0xc8104800);
-                fprintf(stderr, "invalid path: %.*s\ninvalid 'H' LNK\n",
-                        (int)l->rawlen, l->raw);
-                fails++; hfailed = 1; continue;
-            }
-            struct stat sb;
-            if (lstat(src, &sb) || !S_ISREG(sb.st_mode)) {
-                if (under_replaced(src, repl)) {
-                    /* H TARGET-side (A-027#2): 83058800 pair on
-                     * the TARGET + H diagnostic + trailer + N=1 */
-                    print_hdr(&hdr, 0x83058800);
-                    fprintf(stderr, "a parent of path is not a "
-                            "directory: %.*s\ninvalid path: %.*s\n",
-                            (int)l->rawlen, l->raw,
-                            (int)l->rawlen, l->raw);
-                    fprintf(stderr, "'H' LNK not a regular file: "
-                            "%.*s\n", (int)l->rawlen, l->raw);
-                    fails++; sfails++; hfailed = 1; continue;
-                }
-                print_hdr(&hdr, 0xc8104800);
-                fprintf(stderr, "'H' LNK not a regular file: %.*s\n",
-                        (int)l->rawlen, l->raw);
-                fails++; hfailed = 1; continue;
-            }
-            if (ensure_parent(hpath, repl, &cache)) {
-                print_hdr(&hdr, 0xc8104800);
-                FAIL("mkdir for link\n");
-                fails++; hfailed = 1; continue;
-            }
-            if (under_replaced(hpath, repl)) {
-                /* H PATH-side: inline pair (hypothesis; A-027#2
-                 * covers target-side only) */
-                const Entry *hp = items[hlns[i].idx].e_pat;
-                print_hdr(&hdr, 0x83058800);
-                fprintf(stderr, "a parent of path is not a directory: "
-                        "%.*s\ninvalid path: %.*s\n",
-                        (int)hp->rawlen, hp->raw,
-                        (int)hp->rawlen, hp->raw);
-                fails++; sfails++; hfailed = 1; continue;
-            }
-            unlink(hpath);
-            if (link(src, hpath)) {
-                print_hdr(&hdr, 0xc8104800);
-                FAIL("link %s\n", hpath);
-                fails++; hfailed = 1; continue;
-            }
-        }
-        if (hfailed) fprintf(stderr, "process hlinks\n");
-    }
+    extract_hpass(items, hlns, nhlns, root, rootlen, parena, repl,
+                &cache, &hdr, &fails, &sfails);
     /* phase 3: dirs meta, reverse (children-first); root=outdir in place */
-    for (size_t i = ndirs; i-- > 0;) {
-        const Item *it = &items[dirs[i].idx];
-        const char *dpath = parena + dirs[i].off;
-        meta_apply(dpath, it, 0, dirs[i].idx == shortidx, &hdr, &fails,
-                   NULL, &dirfail);
-    }
-    if (dirfail) fprintf(stderr, "process dirs\n");
+    extract_dirs_meta(items, dirs, ndirs, parena, shortidx, &hdr,
+                      &fails, &dirfail);
     if (sfails && !midchain)
         fprintf(stderr, "%u entries failed to extract\n", sfails);
-    free(files);
-    free(dirs);
-    free(scols);
-    free(fsts);
-    free(eis);
-    free(hlcs);
-    free(hlns);
-    free(parena);
-    free(cache.arena); free(cache.off); free(cache.plen);
-    free(repl->s); free(repl);
-    free(cfs);
-    free(hts);
+    extract_free_all(files, dirs, scols, fsts, eis, hlcs, hlns, parena,
+                     &cache, repl, cfs, hts);
     return fails ? 1 : 0;
 }
 
