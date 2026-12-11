@@ -664,10 +664,21 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
         *outlen = have;
         return out;
     }
-    if (!memcmp(magic, "pbze", 4)) {
+    if (!memcmp(magic, "pbze", 4) || !memcmp(magic, "pbz4", 4) ||
+        !memcmp(magic, "pbzm", 4) || !memcmp(magic, "pbzb", 4)) {
+        /* Whole-frame decode via <compression.h>, mirroring
+         * src/aad.c decode_into_acc: unc+1 dst detects over-decode,
+         * success iff got == unc (aad's `g == unc && unc`). */
+        compression_algorithm alg = COMPRESSION_LZFSE;
         size_t dstn = (size_t)unc + 1;
         uint8_t *dst = malloc(dstn ? dstn : 1);
         size_t got;
+        if (!memcmp(magic, "pbz4", 4))
+            alg = COMPRESSION_LZ4;
+        else if (!memcmp(magic, "pbzm", 4))
+            alg = COMPRESSION_LZRAVEN;
+        else if (!memcmp(magic, "pbzb", 4))
+            alg = COMPRESSION_LZBITMAP;
         if (!dst) {
             *fail = 1;
             return NULL;
@@ -675,8 +686,7 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
         /* Reuse the caller-cached scratch across blocks (one
          * allocation per list, freed by the caller at list end). */
         if (*scr_io == NULL) {
-            size_t scrn =
-                compression_decode_scratch_buffer_size(COMPRESSION_LZFSE);
+            size_t scrn = compression_decode_scratch_buffer_size(alg);
             *scr_io = malloc(scrn ? scrn : 1);
             if (*scr_io == NULL) {
                 free(dst);
@@ -684,8 +694,7 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
                 return NULL;
             }
         }
-        got = compression_decode_buffer(dst, dstn, pay, comp, *scr_io,
-                                        COMPRESSION_LZFSE);
+        got = compression_decode_buffer(dst, dstn, pay, comp, *scr_io, alg);
         if (got == unc && unc) {
             *outlen = got;
             return dst;
@@ -694,7 +703,6 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
         *fail = 1;
         return NULL;
     }
-    /* pbz4/pbzm/pbzb need out-of-scope backends: honest error, exit 1. */
     *fail = 1;
     return NULL;
 }
