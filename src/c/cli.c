@@ -405,13 +405,31 @@ static int cmd_aar_encode(int argc, char **argv) {
 /* ---------- aar-decode ---------- */
 
 static int cmd_aar_decode(int argc, char **argv) {
-    const char *src, *dst;
+    const char *src = NULL, *dst = NULL, *thr = NULL;
     char m[8192];
-    char *args[4];
-    if (argc != 2 || argv[0][0] == '-')
+    char *args[6];
+    int na = 0, i, npos = 0;
+    const char *pos[2];
+    for (i = 0; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "--threads")) {
+            if (i + 1 >= argc)
+                return die_msg("usage: aae-cli aar-decode IN.aar OUTDIR");
+            thr = argv[++i];
+        } else if (!strncmp(a, "--threads=", 10)) {
+            thr = a + 10;
+        } else if (npos == 0 && a[0] == '-') {
+            return die_msg("usage: aae-cli aar-decode IN.aar OUTDIR");
+        } else {
+            if (npos >= 2)
+                return die_msg("usage: aae-cli aar-decode IN.aar OUTDIR");
+            pos[npos++] = a;
+        }
+    }
+    if (npos != 2)
         return die_msg("usage: aae-cli aar-decode IN.aar OUTDIR");
-    src = argv[0];
-    dst = argv[1];
+    src = pos[0];
+    dst = pos[1];
     if (!file_exists(src)) {
         snprintf(m, sizeof m, "missing: %s", src);
         return die_msg(m);
@@ -420,11 +438,15 @@ static int cmd_aar_decode(int argc, char **argv) {
         snprintf(m, sizeof m, "cannot mkdir: %s", dst);
         return die_msg(m);
     }
-    args[0] = "aad";
-    args[1] = (char *)src;
-    args[2] = (char *)dst;
-    args[3] = NULL;
-    return aad_main(3, args);
+    args[na++] = "aad";
+    args[na++] = (char *)src;
+    args[na++] = (char *)dst;
+    if (thr) {
+        args[na++] = "--threads";
+        args[na++] = (char *)thr;
+    }
+    args[na] = NULL;
+    return aad_main(na, args);
 }
 
 /* ---------- aar-list: pure C reparse (proto/aad.py PAT walk) ---------- */

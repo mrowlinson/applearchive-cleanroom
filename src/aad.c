@@ -20,6 +20,7 @@
 #include <zlib.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
 
 static int fails = 0;
 #define FAIL(...) do { fprintf(stderr, "aad: " __VA_ARGS__); fails = 1; } while (0)
@@ -300,6 +301,276 @@ static int pbz_kind(uint32_t m) {
     }
 }
 
+
+/* ---- decode threading (Phase 3) ----
+ * g_threads: absent = cores capped at 8; explicit 1 = the serial
+ * parse_chain loop untouched; >64 capped at 64; garbage (no digits,
+ * or <1) falls back to the default - the tolerant accept the encode
+ * side has always given --threads values. Parallel path: outer
+ * blocks are independent, workers decode their contiguous chunk
+ * into per-block buffers, assembly walks blocks in order applying
+ * the serial loop's checks in the serial order (truncated header,
+ * bad values, truncated payload, decode result), so the first
+ * failure in order decides hard vs soft (blob) exactly as serial,
+ * including MidFail fields. Workers never emit anything. */
+static int g_threads = 1;
+
+static int dec_threads_default(void) {
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu < 1)
+        return 1;
+    if (ncpu > 8)
+        return 8;
+    return (int)ncpu;
+}
+
+static int parse_threads_value(const char *s) {
+    char *end = NULL;
+    long v;
+    if (!s)
+        return dec_threads_default();
+    v = strtol(s, &end, 10);
+    if (end == s || v < 1)
+        return dec_threads_default();
+    if (v > 64)
+        return 64;
+    return (int)v;
+}
+
+typedef struct {
+    size_t off;
+    uint64_t raw, pay;
+    int stop; /* 0 ok block, 1 trunc header, 2 badval, 3 trunc payload */
+} PBlock;
+typedef struct {
+    unsigned char *data;
+    size_t len;
+    int dr;
+    size_t got;
+} PRes;
+typedef struct {
+    int kind;
+    const unsigned char *d;
+    const PBlock *blks;
+    PRes *res;
+    size_t lo, hi;
+} PWork;
+
+static void *par_worker(void *argp) {
+    PWork *w = (PWork *)argp;
+    size_t i;
+    for (i = w->lo; i < w->hi; i++) {
+        Buf b = { NULL, 0, 0 };
+        size_t cap = 0;
+        void *scr = NULL;
+        size_t got = 0;
+        int dr;
+        if (w->blks[i].stop)
+            continue;
+        dr = decode_into_acc(w->kind, w->d + w->blks[i].off + 16,
+                             (size_t)w->blks[i].pay,
+                             (uint32_t)w->blks[i].raw, &b, &cap, &scr,
+                             &got);
+        free(scr);
+        w->res[i].data = b.data;
+        w->res[i].len = b.len;
+        w->res[i].dr = dr;
+        w->res[i].got = got;
+    }
+    return NULL;
+}
+
+static void par_free(PBlock *blks, PRes *res, size_t n) {
+    size_t i;
+    if (res)
+        for (i = 0; i < n; i++)
+            free(res[i].data);
+    free(res);
+    free(blks);
+}
+
+/* parse_chain codes (0 clean, 1 midchain soft, -1 hard), or -2 to
+ * use the serial loop (too few blocks / allocation failure). */
+static int parse_chain_par(const Buf *file, Buf *inner, MidFail *mf,
+                           size_t *nblocks, int kind, uint64_t bsize) {
+    const unsigned char *d = file->data;
+    size_t n = file->len, off = 12, nb = 0, capb = 0, i;
+    PBlock *blks = NULL;
+    PRes *res = NULL;
+    Buf acc = { NULL, 0, 0 };
+    size_t acc_cap = 0;
+    int nthr, t;
+    pthread_t *tids = NULL;
+    PWork *works = NULL;
+    int *created = NULL;
+    while (off < n) {
+        PBlock e;
+        e.off = off;
+        e.raw = 0;
+        e.pay = 0;
+        e.stop = 0;
+        if (off + 16 > n) {
+            e.stop = 1;
+        } else {
+            e.raw = rd64be(d + off);
+            e.pay = rd64be(d + off + 8);
+            if (e.raw > bsize || e.pay > bsize)
+                e.stop = 2;
+            else if (off + 16 + (size_t)e.pay > n)
+                e.stop = 3;
+        }
+        if (nb == capb) {
+            size_t nc = capb ? capb * 2 : 16;
+            PBlock *nblks = realloc(blks, nc * sizeof *nblks);
+            if (!nblks) {
+                free(blks);
+                return -2;
+            }
+            blks = nblks;
+            capb = nc;
+        }
+        blks[nb++] = e;
+        if (e.stop)
+            break;
+        off += 16 + (size_t)e.pay;
+    }
+    {
+        size_t ok = 0;
+        for (i = 0; i < nb; i++)
+            if (!blks[i].stop)
+                ok++;
+        if (ok < 2) {
+            free(blks);
+            return -2;
+        }
+    }
+    res = calloc(nb, sizeof *res);
+    if (!res) {
+        free(blks);
+        return -2;
+    }
+    nthr = g_threads;
+    if ((size_t)nthr > nb)
+        nthr = (int)nb;
+    works = calloc((size_t)nthr, sizeof *works);
+    tids = calloc((size_t)nthr, sizeof *tids);
+    created = calloc((size_t)nthr, sizeof *created);
+    if (!works || !tids || !created) {
+        free(works);
+        free(tids);
+        free(created);
+        par_free(blks, res, nb);
+        return -2;
+    }
+    for (t = 0; t < nthr; t++) {
+        works[t].kind = kind;
+        works[t].d = d;
+        works[t].blks = blks;
+        works[t].res = res;
+        works[t].lo = (size_t)t * nb / (size_t)nthr;
+        works[t].hi = (size_t)(t + 1) * nb / (size_t)nthr;
+    }
+    for (t = 1; t < nthr; t++)
+        if (pthread_create(&tids[t], NULL, par_worker, &works[t]) == 0)
+            created[t] = 1;
+    par_worker(&works[0]);
+    for (t = 1; t < nthr; t++) {
+        if (created[t])
+            pthread_join(tids[t], NULL);
+        else
+            par_worker(&works[t]);
+    }
+    free(works);
+    free(tids);
+    free(created);
+    for (i = 0; i < nb; i++) {
+        int blob = acc.len >= 262144;
+        PBlock *e = &blks[i];
+        if (e->stop == 1) {
+            if (!blob) {
+                emit_trunc("header", 0);
+                fails = 1;
+                goto err;
+            }
+            mf->kind = MF_TRUNCHDR;
+            mf->a = (unsigned long long)(n - e->off);
+            mf->b = 16ULL;
+            mf->c = 0;
+            mf->whole = (unsigned long long)acc.len;
+            mf->kcut = i;
+            *inner = acc;
+            par_free(blks, res, nb);
+            return 1;
+        }
+        if (e->stop == 2) {
+            if (!blob) {
+                emit_badval(0);
+                fails = 1;
+                goto err;
+            }
+            mf->kind = MF_BADVAL;
+            mf->a = (unsigned long long)e->pay;
+            mf->b = (unsigned long long)e->raw;
+            mf->c = (unsigned long long)bsize;
+            mf->whole = (unsigned long long)acc.len;
+            mf->kcut = i;
+            *inner = acc;
+            par_free(blks, res, nb);
+            return 1;
+        }
+        if (e->stop == 3) {
+            if (!blob) {
+                emit_trunc("payload", 0);
+                fails = 1;
+                goto err;
+            }
+            mf->kind = MF_TRUNCPAY;
+            mf->a = (unsigned long long)(n - e->off - 16);
+            mf->b = (unsigned long long)e->pay;
+            mf->c = 0;
+            mf->whole = (unsigned long long)acc.len;
+            mf->kcut = i;
+            *inner = acc;
+            par_free(blks, res, nb);
+            return 1;
+        }
+        if (res[i].dr != 0 || acc_reserve(&acc, &acc_cap, res[i].len) != 0) {
+            long long out = res[i].dr > 0 ? (long long)res[i].got : -1;
+            if (!blob) {
+                emit_decfail(0);
+                fails = 1;
+                goto err;
+            }
+            mf->kind = MF_DECFAIL;
+            mf->a = (unsigned long long)i;
+            mf->b = (unsigned long long)e->pay;
+            mf->c = (unsigned long long)e->raw;
+            mf->whole = (unsigned long long)acc.len;
+            mf->kcut = i;
+            mf->out = out;
+            mf->h2 = (unsigned long long)(n - e->off - 16 - (size_t)e->pay);
+            mf->pend = (unsigned long long)(e->off + 16 + (size_t)e->pay);
+            mf->bsize = (unsigned long long)bsize;
+            *inner = acc;
+            par_free(blks, res, nb);
+            return 1;
+        }
+        if (res[i].len)
+            memcpy(acc.data + acc.len, res[i].data, res[i].len);
+        acc.len += res[i].len;
+        free(res[i].data);
+        res[i].data = NULL;
+    }
+    *inner = acc;
+    *nblocks = nb;
+    par_free(blks, res, nb);
+    return 0;
+err:
+    free(acc.data);
+    par_free(blks, res, nb);
+    return -1;
+}
+
 /* parse_chain: 0 ok, -1 hard fail (cascade printed), 1 midchain soft
  * fail ((blob) path: inner = decoded prefix, mf filled, cascade later).
  * nblocks = decoded outer-block count (raw/empty single-piece = 1);
@@ -336,6 +607,11 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
                 "invalid block size\n");
         fails = 1;
         return -1;
+    }
+    if (g_threads > 1) {
+        int pr = parse_chain_par(file, inner, mf, nblocks, kind, bsize);
+        if (pr != -2)
+            return pr;
     }
     Buf acc = { NULL, 0, 0 };
     size_t acc_cap = 0;
@@ -984,8 +1260,105 @@ static int src_write_range(Src *s, size_t off, size_t len, FILE *f) {
  * header/write sweeps. Stored blocks cannot fail (identity decode in
  * decode_into_acc). -1 on first failure (order-free: the legacy
  * rerun replays the exact first-failure semantics). */
+typedef struct {
+    Src *s;
+    size_t lo, hi;
+    int fail;
+} VWork;
+
+static void *val_worker(void *argp) {
+    VWork *w = (VWork *)argp;
+    Src *s = w->s;
+    size_t i;
+    unsigned char *pay = NULL;
+    size_t paycap = 0;
+    Buf cache = { NULL, 0, 0 };
+    size_t cap = 0;
+    void *scr = NULL;
+    for (i = w->lo; i < w->hi && !w->fail; i++) {
+        SBlock *b = &s->blocks[i];
+        size_t got = 0;
+        int dr;
+        if (s->validated && s->validated[i])
+            continue;
+        if (b->comp == b->unc) {
+            if (s->validated)
+                s->validated[i] = 1;
+            continue;
+        }
+        if (b->comp > paycap) {
+            unsigned char *nb = realloc(pay, b->comp);
+            if (!nb) {
+                w->fail = 1;
+                break;
+            }
+            pay = nb;
+            paycap = b->comp;
+        }
+        if (pread_exact(s->fd, pay, b->comp, b->file_off) != 0) {
+            w->fail = 1;
+            break;
+        }
+        cache.len = 0;
+        dr = decode_into_acc(s->kind, pay, b->comp, b->unc, &cache, &cap,
+                             &scr, &got);
+        if (dr != 0) {
+            w->fail = 1;
+            break;
+        }
+        if (s->validated)
+            s->validated[i] = 1;
+    }
+    free(pay);
+    free(cache.data);
+    free(scr);
+    return NULL;
+}
+
 static int src_validate_rest(Src *s) {
     size_t i;
+    if (g_threads > 1 && s->nblocks >= 2) {
+        int nthr = g_threads, t, anyfail = 0;
+        VWork *works;
+        pthread_t *tids;
+        int *created;
+        if ((size_t)nthr > s->nblocks)
+            nthr = (int)s->nblocks;
+        works = calloc((size_t)nthr, sizeof *works);
+        tids = calloc((size_t)nthr, sizeof *tids);
+        created = calloc((size_t)nthr, sizeof *created);
+        if (works && tids && created) {
+            for (t = 0; t < nthr; t++) {
+                works[t].s = s;
+                works[t].lo = (size_t)t * s->nblocks / (size_t)nthr;
+                works[t].hi = (size_t)(t + 1) * s->nblocks / (size_t)nthr;
+            }
+            for (t = 1; t < nthr; t++)
+                if (pthread_create(&tids[t], NULL, val_worker,
+                                   &works[t]) == 0)
+                    created[t] = 1;
+            val_worker(&works[0]);
+            for (t = 1; t < nthr; t++) {
+                if (created[t])
+                    pthread_join(tids[t], NULL);
+                else
+                    val_worker(&works[t]);
+            }
+            for (t = 0; t < nthr; t++)
+                anyfail |= works[t].fail;
+            free(works);
+            free(tids);
+            free(created);
+            if (anyfail) {
+                s->decfailed = 1;
+                return -1;
+            }
+            return 0;
+        }
+        free(works);
+        free(tids);
+        free(created);
+    }
     for (i = 0; i < s->nblocks; i++) {
         if (s->validated && s->validated[i])
             continue;
@@ -2392,7 +2765,16 @@ fallback:
 }
 
 int aad_main(int argc, char **argv) {
-    if (argc != 3) { fprintf(stderr, "usage: aad IN.aar OUTDIR\n"); return 2; }
+    if (argc == 3) {
+        g_threads = dec_threads_default();
+    } else if (argc == 5 && !strcmp(argv[3], "--threads")) {
+        g_threads = parse_threads_value(argv[4]);
+    } else if (argc == 4 && !strncmp(argv[3], "--threads=", 10)) {
+        g_threads = parse_threads_value(argv[3] + 10);
+    } else {
+        fprintf(stderr, "usage: aad IN.aar OUTDIR\n");
+        return 2;
+    }
     {
         int sr = try_streaming(argv[1], argv[2]);
         if (sr >= 0)
