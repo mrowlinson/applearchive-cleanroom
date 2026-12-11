@@ -75,9 +75,12 @@ static int parse_kv(int argc, char **argv, Opt *opts, int nopts,
     while (i < argc) {
         const char *a = argv[i];
         if (!strcmp(a, "--")) {
-            for (int j = i + 1; j < argc; j++)
-                pos[npos++] = argv[j];
-            break;
+            /* '--' terminator rejected uniformly (oracle parity):
+             * unknown-flag rc2 via errbuf, like every other dash
+             * form. parse_kv callers: aar-encode + aea_parse. */
+            snprintf(errbuf, errlen, "unknown flag: %s", a);
+            free(pos);
+            return -1;
         }
         int hit = -1;
         for (int k = 0; k < nopts; k++) {
@@ -469,8 +472,6 @@ static int cmd_aar_decode(int argc, char **argv) {
             if (i + 1 >= argc)
                 return die_msg("usage: aae-cli aar-decode IN.aar OUTDIR");
             thr = argv[++i];
-        } else if (!strncmp(a, "--threads=", 10)) {
-            thr = a + 10;
         } else if (npos == 0 && a[0] == '-') {
             return die_msg("usage: aae-cli aar-decode IN.aar OUTDIR");
         } else {
@@ -757,6 +758,17 @@ static int val_width(uint8_t st, int *is_blob, int *hasval) {
  * same stanza bytes, same rc. At true stream end a mid-blob item
  * emits its PAT (the former whole-header parser's return-2 short
  * item); a mid-header item is discarded (return 1). */
+/* One recorded header entry for JSON list output (json mode only;
+ * text mode records only the first PAT, as before). num holds the
+ * LE-decoded value for uint/blob-prefix/hash-F subtypes; off/len
+ * slice the value bytes in lp->hdr for P/hash-hex/ts subtypes. */
+typedef struct {
+    unsigned char key[3];
+    uint8_t st;
+    uint64_t num;
+    size_t off, len;
+} JEnt;
+
 typedef struct {
     unsigned char hdr[65536];
     size_t hdrlen;
@@ -769,6 +781,15 @@ typedef struct {
     size_t outlen, outcap;
     int live;
     int oom;
+    /* JSON mode (--list-format json); off in text mode. */
+    int json;
+    JEnt *je;
+    int nje, jecap;
+    int typ_idx, pat_idx; /* first TYP/PAT entry index, -1 none */
+    int njson;            /* objects emitted */
+    int stop;             /* json: stop feeding (bad/no TYP item) */
+    char *jb;
+    size_t jblen, jbcap;
 } ListParse;
 
 static void lp_reset_item(ListParse *lp) {
@@ -780,11 +801,246 @@ static void lp_reset_item(ListParse *lp) {
     lp->pat_off = 0;
     lp->pat_len = 0;
     lp->skip = 0;
+    lp->nje = 0;
+    lp->typ_idx = -1;
+    lp->pat_idx = -1;
+}
+
+/* JSON scratch appenders (fragment buffer jb; OOM -> lp->oom). */
+static void jb_putn(ListParse *lp, const void *p, size_t n) {
+    if (lp->oom || n == 0)
+        return;
+    if (lp->jblen + n > lp->jbcap) {
+        size_t nc = lp->jbcap ? lp->jbcap : 4096;
+        char *nb;
+        while (nc < lp->jblen + n)
+            nc *= 2;
+        nb = realloc(lp->jb, nc);
+        if (!nb) {
+            lp->oom = 1;
+            return;
+        }
+        lp->jb = nb;
+        lp->jbcap = nc;
+    }
+    memcpy(lp->jb + lp->jblen, p, n);
+    lp->jblen += n;
+}
+
+static void jb_puts(ListParse *lp, const char *s) {
+    jb_putn(lp, s, strlen(s));
+}
+
+static void jb_putc(ListParse *lp, char c) {
+    jb_putn(lp, &c, 1);
+}
+
+/* Record one entry (json mode). */
+static void je_push(ListParse *lp, const unsigned char *key, uint8_t st,
+                    uint64_t num, size_t off, size_t len) {
+    JEnt *e;
+    if (lp->oom)
+        return;
+    if (lp->nje >= lp->jecap) {
+        int nc = lp->jecap ? lp->jecap * 2 : 16;
+        JEnt *ne = realloc(lp->je, (size_t)nc * sizeof *ne);
+        if (!ne) {
+            lp->oom = 1;
+            return;
+        }
+        lp->je = ne;
+        lp->jecap = nc;
+    }
+    e = &lp->je[lp->nje++];
+    memcpy(e->key, key, 3);
+    e->st = st;
+    e->num = num;
+    e->off = off;
+    e->len = len;
+    if (lp->typ_idx < 0 && !memcmp(key, "TYP", 3))
+        lp->typ_idx = lp->nje - 1;
+    else if (lp->pat_idx < 0 && !memcmp(key, "PAT", 3))
+        lp->pat_idx = lp->nje - 1;
+}
+
+static int is_uint_sub(uint8_t st) {
+    return st >= '1' && st <= '8';
+}
+
+/* JSON string value: bytes up to first NUL (oracle P-string rule),
+ * escaping only " \ and controls <0x20; bytes >=0x7f raw. */
+static void jb_put_json_str(ListParse *lp, const unsigned char *v,
+                            size_t n) {
+    size_t i;
+    jb_putc(lp, '"');
+    for (i = 0; i < n && v[i]; i++) {
+        unsigned char c = v[i];
+        char tmp[8];
+        switch (c) {
+        case '"': jb_puts(lp, "\\\""); break;
+        case '\\': jb_puts(lp, "\\\\"); break;
+        case '\b': jb_puts(lp, "\\b"); break;
+        case '\f': jb_puts(lp, "\\f"); break;
+        case '\n': jb_puts(lp, "\\n"); break;
+        case '\r': jb_puts(lp, "\\r"); break;
+        case '\t': jb_puts(lp, "\\t"); break;
+        default:
+            if (c < 0x20) {
+                snprintf(tmp, sizeof tmp, "\\u%04x", c);
+                jb_puts(lp, tmp);
+            } else {
+                jb_putc(lp, (char)c);
+            }
+            break;
+        }
+        if (lp->oom)
+            return;
+    }
+    jb_putc(lp, '"');
+}
+
+static uint64_t le64(const unsigned char *p, size_t n) {
+    uint64_t v = 0;
+    size_t i;
+    for (i = 0; i < n; i++)
+        v |= (uint64_t)p[i] << (8 * i);
+    return v;
+}
+
+/* Emit one JSON object (oracle `aa list -list-format json` shape):
+ * TYP first (raw char byte of the first TYP uint entry), PAT second
+ * (first PAT entry iff P subtype), then every other entry in header
+ * encounter order (later TYP/PAT entries dropped; duplicate other
+ * keys kept). Values by subtype: '*'=true, uint/blob-prefix/hash-F
+ * =LE decimal, hash G/H/I/J=lower hex string, S/T="%llu.%09u"
+ * (ns zero for S; T ns printed min-width 9, overflow expands),
+ * P=JSON string. Keys emitted as raw bytes (no escaping).
+ * No first-TYP-uint entry: suppress item + stop (oracle fails the
+ * entry before any output for it). Separator/lead-in is emitted
+ * before each object ('[\n' first, ',\n' later) so failure after an
+ * object leaves the oracle's exact partial '  }' tail. */
+static void lp_emit_json(ListParse *lp) {
+    const JEnt *typ;
+    int i, field, last;
+    int nfields;
+    if (lp->oom)
+        return;
+    if (lp->typ_idx < 0 || !is_uint_sub(lp->je[lp->typ_idx].st)) {
+        lp->stop = 1;
+        return;
+    }
+    typ = &lp->je[lp->typ_idx];
+    nfields = 1;
+    if (lp->pat_idx >= 0 && lp->je[lp->pat_idx].st == 'P')
+        nfields++;
+    for (i = 0; i < lp->nje; i++) {
+        if (i == lp->typ_idx || i == lp->pat_idx)
+            continue;
+        if (!memcmp(lp->je[i].key, "TYP", 3) ||
+            !memcmp(lp->je[i].key, "PAT", 3))
+            continue;
+        nfields++;
+    }
+    lp->jblen = 0;
+    jb_puts(lp, "  {\n");
+    field = 0;
+    /* TYP head field: single raw byte (low byte of uint value). */
+    last = (field == nfields - 1);
+    jb_puts(lp, "    \"TYP\": \"");
+    jb_putc(lp, (char)(typ->num & 0xffu));
+    jb_puts(lp, last ? "\"\n" : "\",\n");
+    field++;
+    if (lp->pat_idx >= 0 && lp->je[lp->pat_idx].st == 'P') {
+        const JEnt *pe = &lp->je[lp->pat_idx];
+        last = (field == nfields - 1);
+        jb_puts(lp, "    \"PAT\": ");
+        jb_put_json_str(lp, lp->hdr + pe->off, pe->len);
+        jb_puts(lp, last ? "\n" : ",\n");
+        field++;
+    }
+    for (i = 0; i < lp->nje && !lp->oom; i++) {
+        const JEnt *e = &lp->je[i];
+        char tmp[64];
+        if (i == lp->typ_idx || i == lp->pat_idx)
+            continue;
+        if (!memcmp(e->key, "TYP", 3) || !memcmp(e->key, "PAT", 3))
+            continue;
+        last = (field == nfields - 1);
+        jb_puts(lp, "    \"");
+        jb_putn(lp, e->key, 3);
+        jb_puts(lp, "\": ");
+        if (e->st == '*') {
+            jb_puts(lp, "true");
+        } else if (is_uint_sub(e->st) || e->st == 'A' || e->st == 'B' ||
+                   e->st == 'C' || e->st == 'F') {
+            snprintf(tmp, sizeof tmp, "%llu",
+                     (unsigned long long)e->num);
+            jb_puts(lp, tmp);
+        } else if (e->st == 'G' || e->st == 'H' || e->st == 'I' ||
+                   e->st == 'J') {
+            size_t k;
+            jb_putc(lp, '"');
+            for (k = 0; k < e->len; k++) {
+                snprintf(tmp, sizeof tmp, "%02x",
+                         lp->hdr[e->off + k]);
+                jb_puts(lp, tmp);
+            }
+            jb_putc(lp, '"');
+        } else if (e->st == 'S') {
+            snprintf(tmp, sizeof tmp, "%llu.%09u",
+                     (unsigned long long)le64(lp->hdr + e->off, 8),
+                     0u);
+            jb_puts(lp, tmp);
+        } else if (e->st == 'T') {
+            snprintf(tmp, sizeof tmp, "%llu.%09u",
+                     (unsigned long long)le64(lp->hdr + e->off, 8),
+                     (unsigned)le64(lp->hdr + e->off + 8, 4));
+            jb_puts(lp, tmp);
+        } else if (e->st == 'P') {
+            jb_put_json_str(lp, lp->hdr + e->off, e->len);
+        } else {
+            jb_puts(lp, "null");
+        }
+        jb_puts(lp, last ? "\n" : ",\n");
+        field++;
+    }
+    jb_puts(lp, "  }");
+    if (lp->oom)
+        return;
+    if (lp->live) {
+        fputs(lp->njson ? ",\n" : "[\n", stdout);
+        fwrite(lp->jb, 1, lp->jblen, stdout);
+    } else {
+        const char *pre = lp->njson ? ",\n" : "[\n";
+        size_t need = lp->outlen + 2 + lp->jblen + 1;
+        if (need > lp->outcap) {
+            size_t nc = lp->outcap ? lp->outcap : 8192;
+            unsigned char *no;
+            while (nc < need)
+                nc *= 2;
+            no = realloc(lp->outbuf, nc);
+            if (!no) {
+                lp->oom = 1;
+                return;
+            }
+            lp->outbuf = no;
+            lp->outcap = nc;
+        }
+        memcpy(lp->outbuf + lp->outlen, pre, 2);
+        lp->outlen += 2;
+        memcpy(lp->outbuf + lp->outlen, lp->jb, lp->jblen);
+        lp->outlen += lp->jblen;
+    }
+    lp->njson++;
 }
 
 static void lp_emit(ListParse *lp) {
     const unsigned char *v;
     size_t n;
+    if (lp->json) {
+        lp_emit_json(lp);
+        return;
+    }
     if (!lp->pat_found || lp->oom)
         return;
     v = lp->pat_hasval ? lp->hdr + lp->pat_off : NULL;
@@ -865,6 +1121,8 @@ static void lp_parse_header(ListParse *lp) {
                 break;
             }
             lp_note_pat(lp, key, p + 2, 1, ln);
+            if (lp->json)
+                je_push(lp, key, st, 0, p + 2, ln);
             p += 2 + ln;
         } else if (is_blob) {
             unsigned long long bl = 0;
@@ -876,6 +1134,8 @@ static void lp_parse_header(ListParse *lp) {
             for (b = 0; b < w; b++)
                 bl |= (unsigned long long)lp->hdr[p + b] << (8 * b);
             p += (size_t)w;
+            if (lp->json)
+                je_push(lp, key, st, bl, 0, 0);
             if (!memcmp(key, "TYP", 3))
                 continue;
             /* Saturating add: skip stays <= SKIP_CAP (invariant:
@@ -890,6 +1150,15 @@ static void lp_parse_header(ListParse *lp) {
                 break;
             }
             lp_note_pat(lp, key, p, hasval, (size_t)w);
+            if (lp->json) {
+                uint64_t num = 0;
+                if (is_uint_sub(st) || st == 'F') {
+                    int b2;
+                    for (b2 = 0; b2 < w; b2++)
+                        num |= (uint64_t)lp->hdr[p + b2] << (8 * b2);
+                }
+                je_push(lp, key, st, num, p, (size_t)w);
+            }
             p += (size_t)w;
         }
     }
@@ -907,7 +1176,7 @@ static void lp_parse_header(ListParse *lp) {
 }
 
 static void lp_feed(ListParse *lp, const unsigned char *buf, size_t len) {
-    while (len && lp->state != 3 && !lp->oom) {
+    while (len && lp->state != 3 && !lp->oom && !lp->stop) {
         if (lp->state == 0 || lp->state == 1) {
             /* Shared take step: state 0 needs the 6-byte item
              * header, state 1 the rest of the declared header.
@@ -995,21 +1264,48 @@ static int cmd_aar_list(int argc, char **argv) {
     size_t paycap = 0;
     uint8_t *lzw_scr = NULL;
     int hard = 0, rc = 0;
+    const char *inpath = NULL;
+    int json = 0, li;
     err[0] = 0;
-    if (argc != 1 || argv[0][0] == '-')
+    /* Argv: [--list-format json|text] IN (flag may precede or follow
+     * IN; default text). IN may be a leading-dash literal path;
+     * '--' alone (any position) and '--list-format=...'/'--list-format'
+     * missing-or-invalid value are usage rc2. */
+    for (li = 0; li < argc; li++) {
+        const char *a = argv[li];
+        if (!strcmp(a, "--list-format")) {
+            const char *v;
+            if (li + 1 >= argc)
+                return die_msg("usage: aae-cli aar-list IN.aar");
+            v = argv[++li];
+            if (!strcmp(v, "json"))
+                json = 1;
+            else if (!strcmp(v, "text"))
+                json = 0;
+            else
+                return die_msg("usage: aae-cli aar-list IN.aar");
+        } else if (!strcmp(a, "--") || !strncmp(a, "--list-format=", 14)) {
+            return die_msg("usage: aae-cli aar-list IN.aar");
+        } else {
+            if (inpath)
+                return die_msg("usage: aae-cli aar-list IN.aar");
+            inpath = a;
+        }
+    }
+    if (!inpath)
         return die_msg("usage: aae-cli aar-list IN.aar");
     {
         static char list_obuf[65536];
         (void)setvbuf(stdout, list_obuf, _IOFBF, sizeof list_obuf);
     }
-    f = fopen(argv[0], "rb");
+    f = fopen(inpath, "rb");
     if (!f) {
         struct stat st;
-        if (stat(argv[0], &st) == 0)
+        if (stat(inpath, &st) == 0)
             return die_msg("aar-list: cannot read input");
         {
             char m2[MSG_BUF];
-            snprintf(m2, sizeof m2, "missing: %s", argv[0]);
+            snprintf(m2, sizeof m2, "missing: %s", inpath);
             return die_msg(m2);
         }
     }
@@ -1030,6 +1326,9 @@ static int cmd_aar_list(int argc, char **argv) {
         fprintf(stderr, "aae-cli: aar-list: out of memory\n");
         return 1;
     }
+    lp->json = json;
+    lp->typ_idx = -1;
+    lp->pat_idx = -1;
     if (size == 0) {
         /* empty: silent empty list, rc 0 (old parse_chain len==0) */
     } else if (size < 6) {
@@ -1038,6 +1337,8 @@ static int cmd_aar_list(int argc, char **argv) {
     } else {
         unsigned char pre[12];
         if (read_exact(f, pre, 6) != 0) {
+            free(lp->je);
+            free(lp->jb);
             free(lp);
             fclose(f);
             return die_msg("aar-list: cannot read input");
@@ -1186,11 +1487,15 @@ out: /* single exit ladder: rc 2 = die_msg sites, rc 1 = hard/OOM */
     if (hard) {
         fprintf(stderr, "aae-cli: aar-list: %s\n", err);
         free(lp->outbuf);
+        free(lp->je);
+        free(lp->jb);
         free(lp);
         return 1;
     }
     if (rc != 0) {
         free(lp->outbuf);
+        free(lp->je);
+        free(lp->jb);
         free(lp);
         return rc;
     }
@@ -1198,12 +1503,20 @@ out: /* single exit ladder: rc 2 = die_msg sites, rc 1 = hard/OOM */
     if (lp->oom) {
         fprintf(stderr, "aae-cli: aar-list: out of memory\n");
         free(lp->outbuf);
+        free(lp->je);
+        free(lp->jb);
         free(lp);
         return 1;
     }
     if (!lp->live)
         lp_go_live(lp);
+    /* JSON footer only on clean end (state 0, not stopped): failed
+     * parses keep the oracle's partial-object tail, no footer. */
+    if (lp->json && !lp->stop && lp->state == 0 && lp->hdrlen == 0)
+        fputs(lp->njson ? "\n]\n" : "[]\n", stdout);
     free(lp->outbuf);
+    free(lp->je);
+    free(lp->jb);
     free(lp);
     return 0;
 }

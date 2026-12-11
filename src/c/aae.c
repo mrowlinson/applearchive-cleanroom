@@ -1698,6 +1698,18 @@ bad:
     exit(2);
 }
 
+/* Missing-value reachability: in the shipped unified binary this
+ * loop never sees --alg/--block/--threads without a following value.
+ * cli.c cmd_aar_encode runs parse_kv first (missing value -> rc2
+ * 'flag ... needs a value' before any ae_main call) and builds argv
+ * only as complete flag/value pairs (av_opt pushes both or neither;
+ * --alg is always paired, defaulting to 'raw'), including the
+ * run_encode_capture fallback, which replays that same constructed
+ * argv. The standalone main below is dropped from the shipped build
+ * (-DAAE_CLI_UNIFIED), so the fallthrough-to-positional behavior for
+ * a trailing --alg/--block is unreachable via the unified surface;
+ * --threads missing-value handling below (serial 1) is likewise
+ * unreachable there. No behavior change needed. */
 int ae_main(int argc, char **argv) {
     const char *src = NULL, *dst = NULL, *alg = "lzfse";
     size_t block = 4 * 1024 * 1024;
