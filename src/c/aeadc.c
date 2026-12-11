@@ -2992,6 +2992,22 @@ static int stream_eligible(const char *in, const char *outp) {
     struct stat so;
     if (!outp) return 0;
     if (lstat(outp, &so) == 0 && S_ISLNK(so.st_mode)) return 0;
+    /* temp+rename needs a writable output directory and a regular
+     * (or not-yet-existing) target: /dev/null-style outputs and
+     * files in unwritable dirs keep the write-through path. */
+    if (stat(outp, &so) == 0 && !S_ISREG(so.st_mode)) return 0;
+    {
+        const char *s = strrchr(outp, '/');
+        size_t dn = s ? (size_t)(s - outp) : 0;
+        if (s && dn == 0) dn = 1;
+        char *d = malloc(dn + 1);
+        if (!d) return 0;
+        if (!s) { d[0] = '.'; d[1] = 0; }
+        else { memcpy(d, outp, dn); d[dn] = 0; }
+        int ok = stat(d, &so) != 0 || access(d, W_OK) == 0;
+        free(d);
+        if (!ok) return 0;
+    }
     if (in) {
         struct stat si;
         if (stat(in, &si) != 0) return 1; /* open fails w/ base message */
