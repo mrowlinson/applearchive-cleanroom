@@ -626,19 +626,24 @@ static u256 P256_P, P256_N; /* moduli globals (values set by p256_init) */
  * mul+REDC only; u256 storage stays 8x u32 everywhere else. Bench
  * (lane harness, chained dependent mod_mul, interleaved x7): P
  * 316->128 ns/op, N 321->131 ns/op (~59% win, bar was 25%).
- * -DFORCE_SCALAR (or no __int128) selects the original 8x32 path. */
-#if !defined(FORCE_SCALAR) && defined(__SIZEOF_INT128__)
-static const uint64_t MONT_R2_P64[4] = {0x0000000000000003ULL, 0xfffffffbffffffffULL,
+ * Two kernels behind the SINGLE dispatch in mod_mul (below the
+ * kernels): mont_mul64 (4x64, needs __int128) and mont_mul32
+ * (original 8x32 scalar). Both bodies kept; both compute identical
+ * a*b mod m -- proof (clean6-S3): byte-identical aead_selftest
+ * output under both builds (SELFTEST 97/97, same sha256) plus EC
+ * cross-mode encrypt/decrypt (profiles 0/2/3/4) in both directions. */
+#if defined(__SIZEOF_INT128__)
+static const uint64_t MONT_R2_P64[4] __attribute__((unused)) = {0x0000000000000003ULL, 0xfffffffbffffffffULL,
     0xfffffffffffffffeULL, 0x00000004fffffffdULL};
-static const uint64_t MONT_R2_N64[4] = {0x83244c95be79eea2ULL, 0x4699799c49bd6fa6ULL,
+static const uint64_t MONT_R2_N64[4] __attribute__((unused)) = {0x83244c95be79eea2ULL, 0x4699799c49bd6fa6ULL,
     0x2845b2392b6bec59ULL, 0x66e12d94f3d95620ULL};
 /* m' = -m^-1 mod 2^64 for P (low64 all-ones) and N (Newton-derived,
  * verified: harness A==B on 4000 random pairs + selftest 97/97). */
-static const uint64_t MONT_MP_P64 = 1ULL;
-static const uint64_t MONT_MP_N64 = 0xccd1c8aaee00bc4fULL;
-static const uint64_t MONT_P64[4] = {0xffffffffffffffffULL, 0x00000000ffffffffULL,
+static const uint64_t MONT_MP_P64 __attribute__((unused)) = 1ULL;
+static const uint64_t MONT_MP_N64 __attribute__((unused)) = 0xccd1c8aaee00bc4fULL;
+static const uint64_t MONT_P64[4] __attribute__((unused)) = {0xffffffffffffffffULL, 0x00000000ffffffffULL,
     0ULL, 0xffffffff00000001ULL};
-static const uint64_t MONT_N64[4] = {0xf3b9cac2fc632551ULL, 0xbce6faada7179e84ULL,
+static const uint64_t MONT_N64[4] __attribute__((unused)) = {0xf3b9cac2fc632551ULL, 0xbce6faada7179e84ULL,
     0xffffffffffffffffULL, 0xffffffff00000000ULL};
 static void u256_to64(uint64_t o[4], const u256 *a) {
     for (int i = 0; i < 4; i++)
@@ -700,12 +705,10 @@ static void mont_tomont64(u256 *r, const u256 *a, const uint64_t R2[4],
     redc64(o, x, m64, mp);
     u256_from64(r, o);
 }
-static void mod_mul(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
-    const uint64_t *R2; uint64_t mp;
-    const uint64_t *m64;
-    if (m == &P256_P) { R2 = MONT_R2_P64; mp = MONT_MP_P64; m64 = MONT_P64; }
-    else if (m == &P256_N) { R2 = MONT_R2_N64; mp = MONT_MP_N64; m64 = MONT_N64; }
-    else { u512 p; u256_mul(&p, a, b); u512_mod(&p, m, r); return; }
+/* 64-bit kernel: modulus params pre-resolved by mod_mul. */
+static __attribute__((unused)) void mont_mul64(u256 *r, const u256 *a,
+                       const u256 *b, const uint64_t m64[4],
+                       const uint64_t R2[4], uint64_t mp) {
     u256 am, bm, t;
     mont_tomont64(&am, a, R2, m64, mp);
     if (!u256_cmp(a, b)) bm = am; else mont_tomont64(&bm, b, R2, m64, mp);
@@ -720,14 +723,14 @@ static void mod_mul(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
     redc64(o, x, m64, mp);
     u256_from64(r, o);
 }
-#else
-/* Original 8x32 Montgomery path (FORCE_SCALAR / no __int128).
+#endif /* __SIZEOF_INT128__: mont_mul64 kernel above */
+/* Original 8x32 scalar kernel (mont_mul32 below).
  * m' = -m^-1 mod 2^32; R2 = R^2 mod m (per modulus, derived constants). */
-static const uint32_t MONT_R2_P[8] = {0x00000003u, 0x00000000u, 0xffffffffu,
+static const uint32_t MONT_R2_P[8] __attribute__((unused)) = {0x00000003u, 0x00000000u, 0xffffffffu,
     0xfffffffbu, 0xfffffffeu, 0xffffffffu, 0xfffffffdu, 0x00000004u};
-static const uint32_t MONT_MP_P32 = 1u;
-static const uint32_t MONT_MP_N32 = 0xee00bc4fu;
-static const uint32_t MONT_R2_N[8] = {0xbe79eea2u, 0x83244c95u, 0x49bd6fa6u,
+static const uint32_t MONT_MP_P32 __attribute__((unused)) = 1u;
+static const uint32_t MONT_MP_N32 __attribute__((unused)) = 0xee00bc4fu;
+static const uint32_t MONT_R2_N[8] __attribute__((unused)) = {0xbe79eea2u, 0x83244c95u, 0x49bd6fa6u,
     0x4699799cu, 0x2b6bec59u, 0x2845b239u, 0xf3d95620u, 0x66e12d94u};
 static void mont_redc(u256 *r, const u512 *x, const u256 *m, uint32_t mprime) {
     uint32_t t[18]; memset(t, 0, sizeof t);
@@ -762,11 +765,10 @@ static void mont_tomont(u256 *r, const u256 *a, const uint32_t R2[8],
     u256 r2v; memcpy(r2v.v, R2, sizeof r2v);
     u512 p; u256_mul(&p, a, &r2v); mont_redc(r, &p, m, mprime);
 }
-static void mod_mul(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
-    const uint32_t *R2; uint32_t mprime;
-    if (m == &P256_P) { R2 = MONT_R2_P; mprime = MONT_MP_P32; }
-    else if (m == &P256_N) { R2 = MONT_R2_N; mprime = MONT_MP_N32; }
-    else { u512 p; u256_mul(&p, a, b); u512_mod(&p, m, r); return; }
+/* 32-bit kernel: modulus params pre-resolved by mod_mul. */
+static __attribute__((unused)) void mont_mul32(u256 *r, const u256 *a,
+                       const u256 *b, const u256 *m,
+                       const uint32_t R2[8], uint32_t mprime) {
     u256 am, bm, t; u512 p;
     mont_tomont(&am, a, R2, m, mprime);
     if (!u256_cmp(a, b)) bm = am; else mont_tomont(&bm, b, R2, m, mprime);
@@ -774,7 +776,23 @@ static void mod_mul(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
     memset(&p, 0, sizeof p); memcpy(p.v, t.v, sizeof t);
     mont_redc(r, &p, m, mprime);
 }
-#endif /* __int128 64-bit limbs vs FORCE_SCALAR 8x32 */
+/* SINGLE dispatch point for mod_mul: pointer identity on m picks
+ * the modulus params exactly once (&P256_P / &P256_N); any other
+ * modulus falls back to u512_mod. -DFORCE_SCALAR (or no __int128)
+ * selects mont_mul32, else mont_mul64. Kernels are result-identical
+ * (proof in the Montgomery header comment above). */
+static void mod_mul(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
+    int is_p = (m == &P256_P);
+    if (!is_p && m != &P256_N) { u512 p; u256_mul(&p, a, b); u512_mod(&p, m, r); return; }
+#if !defined(FORCE_SCALAR) && defined(__SIZEOF_INT128__)
+    mont_mul64(r, a, b, is_p ? MONT_P64 : MONT_N64,
+               is_p ? MONT_R2_P64 : MONT_R2_N64,
+               is_p ? MONT_MP_P64 : MONT_MP_N64);
+#else
+    mont_mul32(r, a, b, m, is_p ? MONT_R2_P : MONT_R2_N,
+               is_p ? MONT_MP_P32 : MONT_MP_N32);
+#endif
+}
 /* NOT constant-time: branches on secret exponent bits. */
 static void mod_pow(u256 *r, const u256 *a, const u256 *e, const u256 *m) {
     u256 base = *a, one = u256_from_u64(1);
