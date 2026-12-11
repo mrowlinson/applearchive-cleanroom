@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""encode.py SRCDIR OUT.aar [--alg raw|lzfse|zlib|lzma|lz4|lzraven] [--block SIZE] [--threads N]
+"""encode.py SRCDIR OUT.aar [--alg raw|lzfse|zlib|lzma|lz4|lzraven|lzbitmap] [--block SIZE] [--threads N]
 Cleanroom AAR encoder (prototype). --threads accepted, single-threaded.
 SIZE: integer + optional b/k/m/g suffix.
 """
@@ -15,13 +15,14 @@ from lzmaenc import wrap_pbzx
 from lz4enc import wrap_pbz4
 from lzraven import wrap_pbzm, LzRavenUnclosed
 from lzbitmap import wrap_pbzb, LzBitmapMatchFound
+from rb2 import DEFAULT_BLOCK, SUFFIX_MULT
 
 
 def parse_size(s):
     m = re.fullmatch(r"(\d+)([bkmg]?)", s)
     if not m:
         raise ValueError("bad size %r" % s)
-    return int(m.group(1)) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[m.group(2)]
+    return int(m.group(1)) * SUFFIX_MULT.get(m.group(2), 1)
 
 
 def _usage(msg):
@@ -56,8 +57,9 @@ def _bad_block(alg, raw):
 def main(argv):
     src = out = None
     alg = "lzfse"
-    block = 4 * 1024 * 1024
+    block = DEFAULT_BLOCK
     threads = 1
+    raw_block = None
     canon_alg = _pre_alg(argv)
     i = 0
     while i < len(argv):
@@ -66,6 +68,7 @@ def main(argv):
             alg = _need_val(argv, i); i += 2
         elif a == "--block":
             raw = _need_val(argv, i)
+            raw_block = raw
             try:
                 block = parse_size(raw)
             except ValueError:
@@ -93,8 +96,7 @@ def main(argv):
     if alg not in ("raw", "lzma", "lz4", "lzraven", "lzbitmap") + tuple(magics):
         raise SystemExit("unsupported alg %r" % alg)
     if not 1 <= block <= 134217728:
-        _bad_block(canon_alg, argv[argv.index("--block") + 1]
-                   if "--block" in argv else str(block))
+        _bad_block(canon_alg, raw_block if raw_block is not None else str(block))
     try:
         inner = build_inner(os.fsencode(src))
     except OSError as e:

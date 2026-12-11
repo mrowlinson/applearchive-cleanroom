@@ -11,13 +11,24 @@ lzbitmap/lzraven have no encoder in v2.
 """
 
 import argparse
+import base64
 import hashlib
 import hmac
 import io
 import lzma
+import os
 import struct
+import subprocess
 import sys
+import tempfile
 import zlib
+
+try:
+    from rb2 import suffix_value
+except ImportError:  # proto/ standalone: shared core lives in ../src
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    "..", "src"))
+    from rb2 import suffix_value
 
 import lz4.block
 from cryptography.exceptions import InvalidSignature
@@ -38,7 +49,6 @@ def _scratch_dir(workdir=None):
     Precedence: explicit workdir arg, $TMPDIR, else a cwd-adjacent
     workdir (created on demand).
     """
-    import os
     td = workdir or os.environ.get("TMPDIR")
     if td:
         return td
@@ -48,8 +58,6 @@ def _scratch_dir(workdir=None):
 
 
 def _mkstemp(prefix):
-    import os
-    import tempfile
     fd, path = tempfile.mkstemp(prefix=prefix, dir=_scratch_dir())
     os.close(fd)
     return path
@@ -142,6 +150,55 @@ def load_pub(pem, name):
     return k
 
 
+def _tool_decode(argv, data, size, needs_msg, tool_msg, fail_msg):
+    """Shared stdin/stdout tool-decode branch (lzfse/lzbitmap)."""
+    tool = os.environ.get(argv[0], "")
+    if not tool:
+        raise FmtErr(needs_msg)
+    try:
+        p = subprocess.run([tool] + argv[1:], input=data, capture_output=True,
+                           timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        raise FmtErr(tool_msg)
+    if p.returncode != 0 or len(p.stdout) != size:
+        raise FmtErr(fail_msg)
+    return p.stdout
+
+
+def _tool_file_run(argv_template, data, tool_msg, prefix):
+    """Shared temp-file tool pattern (lzfse encode / lzraven decode):
+    write data to a scratch input, run argv with {in}/{out}, read the
+    output file when rc==0. -> (returncode, out|None). The tool is
+    argv_template[0] already resolved by the caller."""
+
+    def subst(tok, ip, op):
+        return tok.replace("{in}", ip if ip else "").replace("{out}", op if op else "")
+
+    ip = op = None
+    try:
+        ip = _mkstemp(prefix)
+        with open(ip, "wb") as fi:
+            fi.write(data)
+        op = ip + ".out"
+        p = subprocess.run([subst(t, ip, op) for t in argv_template],
+                           capture_output=True, timeout=120)
+        out = None
+        if p.returncode == 0:
+            with open(op, "rb") as fo:
+                out = fo.read()
+        return p.returncode, out
+    except (OSError, subprocess.TimeoutExpired):
+        raise FmtErr(tool_msg)
+    finally:
+        for q in (ip, op):
+            if q is None:
+                continue
+            try:
+                os.unlink(q)
+            except OSError:
+                pass
+
+
 def decomp(alg, data, size):
     if alg == "-":
         return data
@@ -161,61 +218,19 @@ def decomp(alg, data, size):
         except Exception:
             raise FmtErr("lz4 failed")
     if alg == "e":
-        import os
-        import subprocess
-        tool = os.environ.get("LZFSE_BIN", "")
-        if not tool:
-            raise FmtErr("lzfse needs LZFSE_BIN (own-built lzfse CLI)")
-        try:
-            p = subprocess.run([tool, "-decode"], input=data, capture_output=True,
-                               timeout=120)
-        except (OSError, subprocess.TimeoutExpired):
-            raise FmtErr("lzfse tool failed")
-        if p.returncode != 0 or len(p.stdout) != size:
-            raise FmtErr("lzfse failed")
-        return p.stdout
+        return _tool_decode(["LZFSE_BIN", "-decode"], data, size,
+                              "lzfse needs LZFSE_BIN (own-built lzfse CLI)",
+                              "lzfse tool failed", "lzfse failed")
     if alg == "b":
-        import os
-        import subprocess
-        tool = os.environ.get("ZBM_BIN", "")
-        if not tool:
-            raise FmtErr("lzbitmap needs ZBM_BIN (own-built zbmcat)")
-        try:
-            p = subprocess.run([tool], input=data, capture_output=True,
-                               timeout=120)
-        except (OSError, subprocess.TimeoutExpired):
-            raise FmtErr("lzbitmap tool failed")
-        if p.returncode != 0 or len(p.stdout) != size:
-            raise FmtErr("lzbitmap failed")
-        return p.stdout
+        return _tool_decode(["ZBM_BIN"], data, size,
+                              "lzbitmap needs ZBM_BIN (own-built zbmcat)",
+                              "lzbitmap tool failed", "lzbitmap failed")
     if alg == "m":
-        import os
-        import subprocess
         tool = os.environ.get("LZR_BIN", "")
         if not tool:
             raise FmtErr("lzraven needs LZR_BIN (own-built lzraven_dec)")
-        ip = op = None
-        try:
-            ip = _mkstemp("lzr-in-")
-            with open(ip, "wb") as fi:
-                fi.write(data)
-            op = ip + ".out"
-            p = subprocess.run([tool, ip, op], capture_output=True,
-                               timeout=120)
-            out = None
-            if p.returncode == 0:
-                with open(op, "rb") as fo:
-                    out = fo.read()
-        except (OSError, subprocess.TimeoutExpired):
-            raise FmtErr("lzraven tool failed")
-        finally:
-            for q in (ip, op):
-                if q is None:
-                    continue
-                try:
-                    os.unlink(q)
-                except OSError:
-                    pass
+        rc, out = _tool_file_run([tool, "{in}", "{out}"], data,
+                                   "lzraven tool failed", "lzr-in-")
         if out is None or len(out) != size:
             raise FmtErr("lzraven failed")
         return out
@@ -404,33 +419,14 @@ def comp_enc(alg, data):
         # binding prepends u32LE uncompressed size; oracle stores raw block
         return lz4.block.compress(data)[4:]
     if alg == "e":
-        import os
-        import subprocess
         tool = os.environ.get("LZFSE_BIN", "")
         if not tool:
             raise FmtErr("lzfse needs LZFSE_BIN (own-built lzfse CLI)")
-        ip = op = None
-        try:
-            ip = _mkstemp("lzfse-in-")
-            with open(ip, "wb") as fi:
-                fi.write(data)
-            op = ip + ".out"
-            p = subprocess.run([tool, "-encode", "-i", ip, "-o", op],
-                               capture_output=True, timeout=120)
-            if p.returncode != 0:
-                raise FmtErr("lzfse encode failed")
-            with open(op, "rb") as fo:
-                return fo.read()
-        except (OSError, subprocess.TimeoutExpired):
-            raise FmtErr("lzfse tool failed")
-        finally:
-            for q in (ip, op):
-                if q is None:
-                    continue
-                try:
-                    os.unlink(q)
-                except OSError:
-                    pass
+        rc, out = _tool_file_run([tool, "-encode", "-i", "{in}", "-o", "{out}"],
+                                   data, "lzfse tool failed", "lzfse-in-")
+        if rc != 0:
+            raise FmtErr("lzfse encode failed")
+        return out
     raise FmtErr("codec %r has no encoder in v1" % alg)
 
 
@@ -448,7 +444,6 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
                 sign_priv=None, alg="none", block_size=1 << 20,
                 checksum="sha256", padding="none", auth=b"", salt=None,
                 nmacs=None, smacs=None, eph_priv=None, fixed_pad=None):
-    import os
     if profile not in KEY_SIZE:
         raise FmtErr("bad profile")
     if alg not in COMP_ENC:
@@ -698,13 +693,11 @@ def read_key_file(path):
     if c.startswith("hex:"):
         return bytes.fromhex(c[4:])
     if c.startswith("base64:"):
-        import base64
         return base64.b64decode(c[7:])
     return raw
 
 
 def parse_key_value(val):
-    import base64
     if val.startswith("hex:"):
         return bytes.fromhex(val[4:])
     if val.startswith("base64:"):
@@ -715,18 +708,40 @@ def parse_key_value(val):
 def parse_size(s):
     if s is None:
         raise FmtErr("bad size")
-    s = s.strip()
-    if not s:
+    if not s.strip():
         raise FmtErr("bad size")
-    mult = 1
-    if s[-1] in "bBkKmMgG":
-        mult = {"b": 1, "k": 1 << 10, "m": 1 << 20,
-                "g": 1 << 30}[s[-1].lower()]
-        s = s[:-1]
-    try:
-        return int(s) * mult
-    except ValueError:
-        raise FmtErr("bad size %r" % s)
+    n, body = suffix_value(s, strip=True, fold=True)
+    if n is None:
+        raise FmtErr("bad size %r" % body)
+    return n
+
+
+def load_key_args(a, recip_name, sign_name):
+    """Shared encrypt/decrypt key loading -> (symkey, pw, recip, sign).
+    key-file then key-value (later wins), password then password-file."""
+    symkey = recip = pw = sign = None
+    if a.key:
+        symkey = read_key_file(a.key)
+    if a.key_value:
+        symkey = parse_key_value(a.key_value)
+    if a.password:
+        pw = a.password
+    if a.password_file:
+        with open(a.password_file, "rb") as fh:
+            praw = fh.read()
+        try:
+            pw = praw.decode().rstrip("\r\n")
+        except UnicodeDecodeError:
+            raise FmtErr("password file not text")
+    recip_path = getattr(a, recip_name, None)
+    if recip_path:
+        with open(recip_path, "rb") as fh:
+            recip = fh.read()
+    sign_path = getattr(a, sign_name, None)
+    if sign_path:
+        with open(sign_path, "rb") as fh:
+            sign = fh.read()
+    return symkey, pw, recip, sign
 
 
 def main(argv):
@@ -784,26 +799,8 @@ def main(argv):
             if a.cmd == "encrypt":
                 data = blob
         if a.cmd == "encrypt":
-            symkey = recip_pub = pw = sign_priv = None
-            if a.key:
-                symkey = read_key_file(a.key)
-            if a.key_value:
-                symkey = parse_key_value(a.key_value)
-            if a.password:
-                pw = a.password
-            if a.password_file:
-                with open(a.password_file, "rb") as fh:
-                    praw = fh.read()
-                try:
-                    pw = praw.decode().rstrip("\r\n")
-                except UnicodeDecodeError:
-                    raise FmtErr("password file not text")
-            if a.recipient_pub:
-                with open(a.recipient_pub, "rb") as fh:
-                    recip_pub = fh.read()
-            if a.sign_priv:
-                with open(a.sign_priv, "rb") as fh:
-                    sign_priv = fh.read()
+            symkey, pw, recip_pub, sign_priv = load_key_args(
+                a, "recipient_pub", "sign_priv")
             auth = b""
             for f in a.auth_data:
                 with open(f, "rb") as fh:
@@ -836,26 +833,8 @@ def main(argv):
                 with open(a.o, "wb") as fh:
                     fh.write(out)
             return 0
-        symkey = recip = pw = spub = None
-        if a.key:
-            symkey = read_key_file(a.key)
-        if a.key_value:
-            symkey = parse_key_value(a.key_value)
-        if a.password:
-            pw = a.password
-        if a.password_file:
-            with open(a.password_file, "rb") as fh:
-                praw = fh.read()
-            try:
-                pw = praw.decode().rstrip("\r\n")
-            except UnicodeDecodeError:
-                raise FmtErr("password file not text")
-        if a.recipient_priv:
-            with open(a.recipient_priv, "rb") as fh:
-                recip = fh.read()
-        if a.sign_pub:
-            with open(a.sign_pub, "rb") as fh:
-                spub = fh.read()
+        symkey, pw, recip, spub = load_key_args(
+            a, "recipient_priv", "sign_pub")
         out = decrypt_aea(blob, symkey, recip, pw, spub,
                            a.range_offset, a.range_size)
         if a.o is None:

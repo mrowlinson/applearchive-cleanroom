@@ -64,9 +64,9 @@ static uint8_t *slurp(const char *path, size_t *n) {
     uint8_t *b;
     long sz;
     if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
     sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (sz < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
     b = malloc(sz > 0 ? (size_t)sz : 1);
     if (b && sz > 0 && fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); b = NULL; }
     fclose(f);

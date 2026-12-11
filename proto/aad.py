@@ -243,12 +243,7 @@ def parse_chain(data):
                                          "b": comp, "c": 0,
                                          "whole": len(inner), "kcut": k}
         payload = bytes(data[off + 16:off + 16 + comp])
-        try:
-            blk, got = decode_block(magic, payload, unc, comp)
-        except FmtErr as e:
-            if "ZBM_DYLIB" in str(e):
-                raise
-            raise
+        blk, got = decode_block(magic, payload, unc, comp)
         if blk is None:
             out = got if got else -1
             have2 = len(data) - off - 16 - comp
@@ -392,6 +387,10 @@ def _lib():
     global _libc
     if _libc is None:
         _libc = ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
+        _libc.setxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p,
+                                   ctypes.c_void_p, ctypes.c_size_t,
+                                   ctypes.c_int, ctypes.c_int]
+        _libc.setxattr.restype = ctypes.c_int
     return _libc
 
 
@@ -402,11 +401,7 @@ def _ts_ns(raw):
 
 
 def apply_xattr_blob(target, blob, islink):
-    from ctypes import c_char_p, c_int, c_size_t, c_void_p
     libc = _lib()
-    libc.setxattr.argtypes = [c_char_p, c_char_p, c_void_p, c_size_t, c_int,
-                              c_int]
-    libc.setxattr.restype = c_int
     pos = 0
     while pos + 4 <= len(blob):
         size = int.from_bytes(blob[pos:pos + 4], "little")
@@ -515,8 +510,7 @@ def _under_repl(target, repl):
 
 
 def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
-            shortpresent=False, whole=0, shortend=0, inner=b"",
-            obs=0, mfkind=None):
+            shortpresent=False, whole=0, shortend=0, inner=b""):
     _mkparents(os.path.abspath(root), [])  # scratch repl: root never taints
     files = []
     dirs = []
@@ -530,7 +524,7 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
     # H-target PATs pre-scanned (A-027#2: H-target F fails silently).
     htargets = set()
     for entries0, _ in items:
-        tst0, typ0 = _get(entries0, b"TYP")
+        _, typ0 = _get(entries0, b"TYP")
         lst0, lnk0 = _get(entries0, b"LNK")
         if typ0 == ord("H") and lst0 == ord("P") and lnk0:
             htargets.add(bytes(lnk0))
@@ -1055,9 +1049,7 @@ def main(argv):
             present = (shortidx != -1 and mid["whole"] >= 524288 and
                        shortavail >= max(mid["kcut"] - 1, 0) * 65536)
             extract(items, argv[1], fcls, fsub, shortidx, True, present,
-                    mid["whole"], shortend, inner,
-                    metas[0].get("bsize", 0) if metas else 0,
-                    mid["kind"])
+                    mid["whole"], shortend, inner)
             print(_midblob(mid), file=sys.stderr)
             # TIP2e M1: modal x2 tails, except short-whole
             # (<512K) and kcut==1 any-kind (NOTE-180/183).
@@ -1071,8 +1063,7 @@ def main(argv):
         present = (shortidx != -1 and len(inner) >= 524288 and
                    shortavail >= max(len(metas) - 1, 0) * 65536)
         return extract(items, argv[1], fcls, fsub, shortidx, False, present,
-                       len(inner), shortend, inner,
-                       metas[0].get("bsize", 0) if metas else 0, None)
+                       len(inner), shortend, inner)
     except FmtErr as e:
         print("%s" % e, file=sys.stderr)
         return 1

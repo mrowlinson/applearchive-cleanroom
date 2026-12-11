@@ -28,20 +28,33 @@ MAGICS = {
 }
 DEFAULT_BLOCK = 4 * 1024 * 1024  # bedded DEF-EQ-4M (NOTE-w2s3-8)
 MAX_BLOCK = 128 * 1024 * 1024    # NOTE-008 range 1..128m
+SUFFIX_MULT = {"b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
+
+
+def suffix_value(s, strip=False, fold=False):
+    """Shared size-suffix core -> (value|None, body). body is s after
+    optional strip and suffix removal (callers map errors from it).
+    fold: case-insensitive suffix (proto/aead); else lowercase-only."""
+    if strip:
+        s = s.strip()
+    if not s:
+        return None, s
+    tail = s[-1].lower() if fold else s[-1]
+    mult = SUFFIX_MULT.get(tail)
+    if mult is not None:
+        s = s[:-1]
+    else:
+        mult = 1
+    try:
+        return int(s) * mult, s
+    except ValueError:
+        return None, s
 
 
 def parse_block(s):
     # lowercase-only suffixes (canonical with encode.py: (\d+)([bkmg])?)
-    s = s.strip()
-    mult = 1
-    if s[-1:] in ("b", "k", "m", "g"):
-        mult = {"b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[s[-1]]
-        s = s[:-1]
-    try:
-        n = int(s) * mult
-    except ValueError:
-        return None
-    if n < 1 or n > MAX_BLOCK:
+    n, _ = suffix_value(s, strip=True)
+    if n is None or n < 1 or n > MAX_BLOCK:
         return None
     return n
 
@@ -55,19 +68,29 @@ def decide_store(unc, comp):
     return 16 * comp > 15 * unc
 
 
-def frame(raw, magic, blocksize, payloads):
+def frame_pbz(magic, blocksize, blocks):
+    """Shared pbz wire layout: 12B BE prefix (magic,0,blocksize) then
+    per block 16B BE header (0,unc,0,comp) + payload. blocks is
+    [(unc_len, payload), ...]; store/compress choice stays in callers."""
     out = [magic + struct.pack(">II", 0, blocksize)]
+    for (u, payload) in blocks:
+        out.append(struct.pack(">IIII", 0, u, 0, len(payload)))
+        out.append(payload)
+    return b"".join(out)
+
+
+def frame(raw, magic, blocksize, payloads):
     nblocks = (len(raw) + blocksize - 1) // blocksize
     if len(payloads) != nblocks:
         raise ValueError("want %d payloads, got %d" % (nblocks, len(payloads)))
+    blocks = []
     for i in range(nblocks):
         blk = raw[i * blocksize:(i + 1) * blocksize]
         comp = payloads[i]
         if decide_store(len(blk), len(comp)):
             comp = blk
-        out.append(struct.pack(">IIII", 0, len(blk), 0, len(comp)))
-        out.append(comp)
-    return b"".join(out)
+        blocks.append((len(blk), comp))
+    return frame_pbz(magic, blocksize, blocks)
 
 
 def die(msg):

@@ -18,7 +18,8 @@ Scope (proto): single-frame streams only.
                                   non-random dirs) MISMATCH oracle -> loud
                                   RED, never claimed green.
 
-Framing mirrors src/ravframe.py: magic 2b00caec + F2 (closed form) +
+Outer framing uses rb2.frame/MAGICS (see wrap_pbzm); the stream itself
+is magic 2b00caec + F2 (closed form) +
 F3 = plen*4096 + storebit + payload + trailer 00000000.
 F2 is 0 for every n in scope (first threshold at 65536).
 """
@@ -29,7 +30,8 @@ import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
-from ravframe import MAGIC, TRAILER, f2_expected
+from ravframe import MAGIC, MIN_COMPRESS, TRAILER, f2_expected
+from rb2 import DEFAULT_BLOCK, MAGICS, frame
 from rgram import _T2SCRAM, _T2W32, _T2W240, _T3CASC, _T3P245
 
 RAV_SCOPE_MAX = 820  # zeros synthesis cap: T0..T3 (sibling lanes own T4+)
@@ -245,16 +247,10 @@ def encode_stream(data):
     n = len(data)
     if n == 0:
         return MAGIC + bytes(8)
-    if data == bytes(n):  # all zeros
-        if n <= 63:
-            pay, store = data, 1
-        elif n <= RAV_SCOPE_MAX:
-            pay, store = zeros_payload(n), 0
-        else:
-            raise LzRavenUnclosed("zeros N=%d beyond proto scope %d"
-                                  % (n, RAV_SCOPE_MAX))
-    elif n < 64:
+    if n < MIN_COMPRESS:
         pay, store = data, 1
+    elif data == bytes(n):  # all zeros, >= MIN_COMPRESS
+        pay, store = zeros_payload(n), 0
     else:
         # PROTO GAP (stored-guess): general grammar unknown; byte-identical
         # iff oracle stores this input. Battery proves pinned cells.
@@ -264,9 +260,8 @@ def encode_stream(data):
             + struct.pack("<I", f3) + pay + TRAILER)
 
 
-def wrap_pbzm(inner, blocksize=4 * 1024 * 1024):
+def wrap_pbzm(inner, blocksize=DEFAULT_BLOCK):
     """Outer pbzm framing: per-block rav stream + 15/16 store rule."""
-    from rb2 import frame, MAGICS
     inner = bytes(inner)
     nblocks = (len(inner) + blocksize - 1) // blocksize or 1
     payloads = [encode_stream(inner[i * blocksize:(i + 1) * blocksize])

@@ -35,12 +35,16 @@ Grammar (bedded, all integers little-endian):
 Outer pbzb framing lives in wrap_pbzb() below (same 12B prefix +
 16B chain + 15/16 store rule as the other codecs, bedded NOTE-008).
 """
+import heapq
+import math
 import os
 import struct
 import sys
+from collections import Counter, deque
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
+from rb2 import DEFAULT_BLOCK, frame_pbz
 
 CHUNK = 32768
 
@@ -125,7 +129,6 @@ def _dp_savings(W):
             rep4 = True
     if not rep4:
         return 0
-    import heapq
     INF = 1 << 60
     f = [INF] * (m + 1)
     f[0] = 0
@@ -171,8 +174,6 @@ def _refuse_reason(data):
     reason string (outside class: caller must refuse, never mis-encode).
     Analysis window per 32KB chunk = chunk + <=WIN prior block bytes
     (bedded 64KB cross-section dictionary)."""
-    import math
-    from collections import Counter
     n = len(data)
     for s in range(0, n, CHUNK):
         c = data[s:s + CHUNK]
@@ -193,7 +194,8 @@ def _refuse_reason(data):
         # G1+G3: single pass over window (early exit on first breach).
         # G3 keeps a sliding window of the last SPAN_K positions per
         # gram for each k, and counts DISTINCT grams that ever cluster.
-        from collections import deque
+        # Table-driven over (k, K) in i-order 4,3,2 (reason identity
+        # preserved); pos/tight tracking only for 3g/2g.
         c4 = {}
         c3 = {}
         c2 = {}
@@ -201,44 +203,28 @@ def _refuse_reason(data):
         pos3 = {}
         tight2 = set()
         tight3 = set()
+        grams = ((4, K4, c4, None, None, "4gram"),
+                 (3, K3, c3, pos3, tight3, "3gram"),
+                 (2, K2, c2, pos2, tight2, "2gram"))
         for i in range(m):
-            if i + 4 <= m:
-                g = W[i:i + 4]
-                k = c4.get(g, 0) + 1
-                if k >= K4:
-                    return ("4gram-x%d window@%d" % (k, s))
-                c4[g] = k
-            if i + 3 <= m:
-                g = W[i:i + 3]
-                k = c3.get(g, 0) + 1
-                if k >= K3:
-                    return ("3gram-x%d window@%d" % (k, s))
-                c3[g] = k
-                e = pos3.get(g)
+            for (k, K, counts, pos, tight, tag) in grams:
+                if i + k > m:
+                    continue
+                g = W[i:i + k]
+                cnt = counts.get(g, 0) + 1
+                if cnt >= K:
+                    return ("%s-x%d window@%d" % (tag, cnt, s))
+                counts[g] = cnt
+                if pos is None:
+                    continue
+                e = pos.get(g)
                 if e is None:
-                    pos3[g] = deque([i])
+                    pos[g] = deque([i])
                 else:
                     e.append(i)
                     if len(e) == SPAN_K:
-                        if i - e[0] <= SPAN_W and g not in tight3:
-                            tight3.add(g)
-                            if len(tight2) + len(tight3) >= MDIST:
-                                return ("mdist window@%d" % s)
-                        e.popleft()
-            if i + 1 < m:
-                g = W[i:i + 2]
-                k = c2.get(g, 0) + 1
-                if k >= K2:
-                    return ("2gram-x%d window@%d" % (k, s))
-                c2[g] = k
-                e = pos2.get(g)
-                if e is None:
-                    pos2[g] = deque([i])
-                else:
-                    e.append(i)
-                    if len(e) == SPAN_K:
-                        if i - e[0] <= SPAN_W and g not in tight2:
-                            tight2.add(g)
+                        if i - e[0] <= SPAN_W and g not in tight:
+                            tight.add(g)
                             if len(tight2) + len(tight3) >= MDIST:
                                 return ("mdist window@%d" % s)
                         e.popleft()
@@ -273,7 +259,7 @@ def zbm_encode_literal(inner):
     return b"".join(out)
 
 
-def wrap_pbzb(inner, blocksize=4 * 1024 * 1024):
+def wrap_pbzb(inner, blocksize=DEFAULT_BLOCK):
     """pbzb outer: split inner by blocksize; per block ZBM-literal payload
     iff c*16 <= u*15 else raw store (15/16 rule, NOTE-008). Raises
     LzBitmapMatchFound (via zbm_encode_literal) when any block leaves
@@ -288,19 +274,9 @@ def wrap_pbzb(inner, blocksize=4 * 1024 * 1024):
             framed.append((len(blk), comp))
         else:
             framed.append((len(blk), blk))
-    out = [struct.pack(">4sIIIIII", b"pbzb", 0, blocksize, 0,
-                       framed[0][0], 0, len(framed[0][1]))]
-    for i, (u, payload) in enumerate(framed):
-        out.append(payload)
-        if i + 1 < len(framed):
-            nu, npay = framed[i + 1][0], len(framed[i + 1][1])
-            out.append(struct.pack(">IIII", 0, nu, 0, npay))
-    return b"".join(out)
+    return frame_pbz(b"pbzb", blocksize, framed)
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, _HERE)
-    from rawenc import build_inner
-    inner = build_inner(os.fsencode(sys.argv[1]))
-    with open(sys.argv[2], "wb") as f:
-        f.write(wrap_pbzb(inner))
+    from rawenc import script_main
+    script_main(wrap_pbzb)

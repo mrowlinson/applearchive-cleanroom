@@ -12,9 +12,16 @@ backward = (idxlen-4)/4. Store iff 16c > 15u (razor-verified).
 """
 import lzma
 import os
+import re
+import shutil
 import struct
+import subprocess
 import sys
 import zlib
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+from rb2 import DEFAULT_BLOCK, frame_pbz
 
 _PIN_VERSION = "5.8.4"
 _PIN_PRESET = 6
@@ -31,9 +38,6 @@ def _check_pin():
     global _PIN_CHECKED
     if _PIN_CHECKED:
         return
-    import re
-    import shutil
-    import subprocess
     xz = shutil.which("xz")
     if xz is None:
         raise ValueError("liblzma version unreadable (no xz in PATH); "
@@ -76,6 +80,8 @@ def _read_vint(d, pos):
         if not b & 0x80:
             return n, pos
         sh += 7
+        if sh > 63:
+            raise ValueError("vint too long")
 
 
 def _lzma2_data_end(xz, data_start):
@@ -144,8 +150,6 @@ def oracle_xz(stock_xz, unc):
     if p + 2 + fsize > len(xz):
         raise ValueError("truncated filter props")
     dc = xz[p + 2:p + 2 + fsize]
-    if len(dc) != fsize:
-        raise ValueError("truncated filter props")
     data_start = pos + hlen
     eos_end, data_end = _lzma2_data_end(xz, data_start)
     if data_end % 4:
@@ -186,7 +190,7 @@ def xz_encode(chunk):
     return oracle_xz(std, len(chunk))
 
 
-def wrap_pbzx(inner, blocksize=4 * 1024 * 1024):
+def wrap_pbzx(inner, blocksize=DEFAULT_BLOCK):
     chunks = [inner[i:i + blocksize] for i in range(0, len(inner), blocksize)] or [b""]
     blocks = []
     for ch in chunks:
@@ -196,19 +200,9 @@ def wrap_pbzx(inner, blocksize=4 * 1024 * 1024):
             blocks.append((len(ch), fr))
         else:
             blocks.append((len(ch), ch))
-    out = [struct.pack(">4sIIIIII", b"pbzx", 0, blocksize, 0, blocks[0][0], 0, len(blocks[0][1]))]
-    for i, (u, payload) in enumerate(blocks):
-        out.append(payload)
-        if i + 1 < len(blocks):
-            nu, npay = blocks[i + 1][0], len(blocks[i + 1][1])
-            out.append(struct.pack(">IIII", 0, nu, 0, npay))
-    return b"".join(out)
+    return frame_pbz(b"pbzx", blocksize, blocks)
 
 
 if __name__ == "__main__":
-    _HERE = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, _HERE)
-    from rawenc import build_inner
-    inner = build_inner(os.fsencode(sys.argv[1]))
-    with open(sys.argv[2], "wb") as f:
-        f.write(wrap_pbzx(inner))
+    from rawenc import script_main
+    script_main(wrap_pbzx)

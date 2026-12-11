@@ -3,7 +3,8 @@
 
 Pure framing layer (own beds NOTE-w2s4-5/6/9): parses the raven byte
 stream (magic + F2 + frames + trailer) and verifies every structural
-rule. Codec payload bytes are OPAQUE to this module (format hunt open).
+rule of the known format. Payload bytes are not decoded here (the
+decoder lives in port/lzraven-dec); this module only checks framing.
 
 Stream (bedded): magic 2b00caec (4B) + F2 u32le (4B) + frames +
 trailer 00000000 (4B). Each frame = F3 u32le + payload bytes where
@@ -49,9 +50,8 @@ def thresholds(limit):
 def f2_expected(rawlen):
     """Closed-form F2 (NOTE-w2s4-9): U*2^26, U = thresholds below rawlen."""
     u = 0
-    for uu, t in thresholds(rawlen + 1):
-        if t < rawlen:
-            u = uu + 1
+    for uu, t in thresholds(rawlen):
+        u = uu + 1
     return (u << 26) & 0xFFFFFFFF
 
 
@@ -93,8 +93,6 @@ def parse(buf):
         first = False
     if off != end:
         raise ValueError("frames end at %d, want %d" % (off, end))
-    if not frames and len(buf) != 12:
-        raise ValueError("empty frame list with %d bytes" % len(buf))
     return f2, frames
 
 
@@ -105,9 +103,11 @@ def verify(buf, rawlen=None, raw=None):
             raise ValueError("empty input must be 12B magic+zeros")
         return "empty CLOSED"
     f2, frames = parse(buf)
-    if rawlen is not None and f2 != f2_expected(rawlen):
-        raise ValueError("F2 %08x != expected %08x for rawlen %d"
-                         % (f2, f2_expected(rawlen), rawlen))
+    if rawlen is not None:
+        want_f2 = f2_expected(rawlen)
+        if f2 != want_f2:
+            raise ValueError("F2 %08x != expected %08x for rawlen %d"
+                             % (f2, want_f2, rawlen))
     nstored = sum(1 for f in frames if f[1])
     paytotal = sum(f[3] for f in frames)
     matched = ""

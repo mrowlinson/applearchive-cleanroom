@@ -5,9 +5,10 @@
  * 2B 00 CA EC). Decode only. Buffer in, buffer out, no streaming.
  *
  * Independent implementation (see ../README.md for provenance). No Apple
- * code, no third-party code. Scalar only: builds for arm64, x86_64,
- * armv7 and wasm32 with any C11 compiler; no SIMD, no OS calls besides
- * malloc/free (and only when the caller passes no scratch).
+ * code, no third-party code. Scalar core plus an optional NEON candidate
+ * scan (ARM_NEON builds only): builds for arm64, x86_64, armv7 and
+ * wasm32 with any C11 compiler; no OS calls besides malloc/free (and
+ * only when the caller passes no scratch).
  *
  * Thread safety: no globals and no static mutable state. Each call owns its
  * scratch; concurrent calls with distinct scratch buffers are safe.
