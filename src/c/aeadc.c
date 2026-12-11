@@ -1430,6 +1430,10 @@ static const uint32_t SCRYPT_N[4] = {0x4000, 0x10000, 0x40000, 0x100000};
  * encrypt segmenting to 16384 (probe: oracle -b 1 emits 16384 segments;
  * ours -b 16383 oracle-rejected, 16384 accepted). Encrypt clamps UP. */
 static const uint64_t AEAD_MIN_SEG_SIZE = 16384;
+/* P4: format/profile segment sizes max out at 16MiB; decrypt
+ * validates the authenticated header seg size against this before
+ * any allocation sizing trusts it. */
+static const uint32_t AEAD_MAX_SEG_SIZE = 16u << 20;
 
 typedef struct { const uint8_t *p; size_t n, pos; } cur;
 static int cread(cur *c, size_t n, const uint8_t **o) {
@@ -1684,9 +1688,11 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
           ((uint64_t)rh[13] << 40) | ((uint64_t)rh[14] << 48) |
           ((uint64_t)rh[15] << 56);
     segper = get32le(rh + 20);
+    uint32_t segbs = get32le(rh + 16);
     char comp = (char)rh[24]; int ckalg = rh[25];
     free(rh);
     if (ckalg < 0 || ckalg > 2) return fail("bad checksum alg");
+    if (segbs > AEAD_MAX_SEG_SIZE) return fail("segment size wrong"); /* P4 */
     if (blen < arc) return fail("truncated archive");
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
@@ -4198,6 +4204,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
     char comp = (char)rh[24]; int ckalg = rh[25];
     free(rh);
     if (ckalg < 0 || ckalg > 2) { fail("bad checksum alg"); goto sdec_out; }
+    if (bs_dec > AEAD_MAX_SEG_SIZE) { fail("segment size wrong"); goto sdec_out; } /* P4 */
     if (blen < arc) { fail("truncated archive"); goto sdec_out; }
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
