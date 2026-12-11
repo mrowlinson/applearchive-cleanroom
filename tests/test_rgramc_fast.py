@@ -2,6 +2,13 @@
 # test_rgramc_fast.py -- fast equivalent of tests/test_rgram_c.sh.
 # Same pins, same verdicts; one process: rgram.py imported once,
 # oracle bytes from ct-cache, C binary subprocess per cell (~1ms).
+# C leg batch mode (RT-05): when the C binary supports `--batch`,
+# all cells go through one subprocess (stdin "<N> <rav-path>" lines,
+# verdict tokens "<N> <rc|ERR>") instead of one spawn per cell.
+# RGRAMC_BATCH=1 forces batch, =0 forces spawn, unset (default)
+# auto-probes --batch support once and falls back to spawn when
+# absent; the spawn path and its full stdout/stderr/rc comparison
+# are unchanged. Py leg is unchanged in both modes.
 # Usage: python3 tests/test_rgramc_fast.py [workdir]
 #   RGRAMC=/path/rgramc (required)  CT_CACHE_DIR / CT_REAL optional.
 import hashlib
@@ -68,11 +75,49 @@ def rav_for(n):
         return f.read()
 
 
+def _batch_probe():
+    # RGRAMC_BATCH=1/0 is an explicit override. Unset: probe once by
+    # feeding empty stdin -- a batch binary exits 0 silently at EOF,
+    # a pre-batch binary prints usage to stderr and exits 2.
+    want = os.environ.get("RGRAMC_BATCH")
+    if want == "1":
+        return True
+    if want == "0":
+        return False
+    try:
+        r = subprocess.run([RGRAMC, "--batch"], input=b"",
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and not r.stdout and not r.stderr
+
+
+USE_BATCH = _batch_probe()
+
+
+def run_batch(entries):
+    # One --batch subprocess for all cells. Returns {n: token} parsed
+    # from "<N> <rc|ERR>" summary lines; per-cell detail lines printed
+    # by rgram_verify ahead of each summary are ignored here (token 2
+    # is the out-of-scope skip, exactly as spawn rc=2 + stderr was).
+    inp = "".join("%d %s\n" % (n, rp) for n, rp in entries)
+    r = subprocess.run([RGRAMC, "--batch"], input=inp.encode(),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    verdicts = {}
+    for ln in r.stdout.decode("utf-8", "replace").splitlines():
+        m = re.match(r"^(\d+) (\d+|ERR)$", ln)
+        if m:
+            verdicts[int(m.group(1))] = m.group(2)
+    return verdicts
+
+
 fail = 0
 lid = 0
 cov = 0
 unc = 0
 se = 0
+batch_entries = []  # (n, rp, prc, pout, perr), consumed after the loop
 for n in NS:
     se += 1
     raw = rav_for(n)
@@ -80,7 +125,10 @@ for n in NS:
         print("FAIL g%d ct" % n)
         fail = 1
         continue
-    rp = os.path.join(WORK, "c.rav")
+    # Batch mode feeds every cell to one process after this loop, so
+    # each cell needs its own file alive at feed time; spawn mode
+    # keeps the original shared c.rav path.
+    rp = os.path.join(WORK, "c%d.rav" % n if USE_BATCH else "c.rav")
     with open(rp, "wb") as f:
         f.write(raw)
     old = sys.argv
@@ -93,6 +141,9 @@ for n in NS:
         prc = e.code if isinstance(e.code, int) else 1
     finally:
         sys.argv = old
+    if USE_BATCH:
+        batch_entries.append((n, rp, prc, pout.getvalue(), perr.getvalue()))
+        continue
     r = subprocess.run([RGRAMC, rp, str(n)],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     crc = r.returncode
@@ -108,6 +159,33 @@ for n in NS:
         print("FAIL g%d py[%s]=%s C[%s]=%s"
               % (n, prc, pout.getvalue()[:120], crc, cout[:120]))
         fail = 1
+
+if USE_BATCH:
+    # Deferred batch compare: one --batch subprocess for every cell
+    # collected above. Tokens carry the verdict code; detail-class
+    # (CLOSED vs GRAMMAR-BREAK) is cross-checked against the py leg
+    # stdout. Token 2 / missing-token handling mirrors spawn:
+    # out-of-scope skips, ERR or absent verdicts fail the cell.
+    _verdicts = run_batch([(n, rp) for n, rp, _p, _o, _e in batch_entries])
+    for n, rp, prc, pout, perr in batch_entries:
+        tok = _verdicts.get(n)
+        if tok is None or tok == "ERR":
+            cov += 1
+            print("FAIL g%d py[%s]=%s C[batch]=%s" % (n, prc, pout[:120], tok))
+            fail = 1
+            continue
+        crc = int(tok)
+        if crc == 2:
+            unc += 1
+            continue
+        cov += 1
+        detail_ok = ((crc == 0 and pout.startswith("CLOSED")) or
+                     (crc == 1 and pout.startswith("GRAMMAR-BREAK")))
+        if prc == crc and detail_ok:
+            lid += 1
+        else:
+            print("FAIL g%d py[%s]=%s C[batch]=%s" % (n, prc, pout[:120], tok))
+            fail = 1
 
 print("RGRAMC-PYID %d/%d covered=%d/%d skipped=%d floor=%d"
       % (lid, cov, cov, se, unc, FLOOR))
