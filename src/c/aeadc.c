@@ -1080,6 +1080,16 @@ static int decomp(char alg, const uint8_t *data, size_t dn, size_t osz,
     }
     return fail("codec '%c' unsupported", alg);
 }
+/* Ownership-taking decomp for decrypt: the dec_ver buffer moves through
+ * for '-' with no second malloc+memcpy; other codecs decode into a fresh
+ * buffer, then the input is released. On failure input is freed. */
+static int decomp_owned(char alg, uint8_t *data, size_t dn, size_t osz,
+                        uint8_t **out, size_t *ol) {
+    if (alg == '-') { *out = data; *ol = dn; return 0; }
+    int rc = decomp(alg, data, dn, osz, out, ol);
+    free(data);
+    return rc;
+}
 static int comp_enc(char alg, const uint8_t *data, size_t dn,
                     uint8_t **out, size_t *ol) {
     if (alg == '-') {
@@ -1344,14 +1354,12 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                              sms + 32 * (size_t)i, &seg, &segl);
             memset(sk, 0, 80);
             if (rc) { free(sh); bfree(&obuf); return -1; }
-            uint8_t *plain = seg; size_t plainl = segl;
-            uint8_t *dp = NULL; size_t dpl = 0;
-            if (osz > csz) {
-                if (decomp(comp, seg, segl, osz, &dp, &dpl)) {
-                    free(seg); free(sh); bfree(&obuf); return -1;
+            uint8_t *plain = NULL; size_t plainl = 0;
+            if (comp == '-' || osz > csz) {
+                if (decomp_owned(comp, seg, segl, osz, &plain, &plainl)) {
+                    free(sh); bfree(&obuf); return -1;
                 }
-                free(seg); plain = dp; plainl = dpl;
-            }
+            } else { plain = seg; plainl = segl; }
             if (plainl != osz) {
                 free(plain); free(sh); bfree(&obuf);
                 return fail("segment size wrong");
@@ -1513,6 +1521,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         }
         for (size_t gi = 0; gi < nseg; gi++) {
             size_t off = gi * bs, pl = data_len - off < bs ? data_len - off : bs;
+            if (comp == '-') { stored[gi] = NULL; storedl[gi] = pl; continue; }
             uint8_t *cd = NULL; size_t cdl = 0;
             if (comp_enc(comp, data + off, pl, &cd, &cdl)) {
                 for (size_t k = 0; k < gi; k++) free(stored[k]);
