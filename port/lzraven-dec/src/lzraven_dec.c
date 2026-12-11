@@ -30,6 +30,7 @@
 #define RAV_BLOCK 0x80000u          /* 512 KiB */
 #define RAV_MAX_OUT 0xFFFFFFFFu     /* 32-bit output positions */
 #define RAV_NFLAGS 8192u            /* one flags word per 512 KiB, 4 GiB */
+#define RAV_MIN_FILTER_BLOCK 64u    /* blocks below this skip x86/arm64 unfilter */
 
 /* Literal-run context per state (0 = literal right after a match). */
 static const uint8_t k_lam_ctx[14] = {4, 3, 3, 2, 1, 2, 1, 2, 1, 0, 0, 0, 0, 0};
@@ -113,7 +114,8 @@ static uint32_t bypass(rav_reader *r, unsigned n) {
     return bypass_on(r, &r->st[r->next++ & 7u], n);
 }
 
-/* Floor of d / 2^rate, branchless, unsigned ops only (no signed >>). Exact
+/* Floor of d / 2^rate, unsigned ops only (no signed >>); the final
+ * sign select is a data-dependent ternary on (ud>>31). Exact
  * for d in [-16384, 16384] (rates used here are 6 and 7). */
 static int floor_shift(int d, unsigned rate) {
     unsigned ud = (unsigned)d;
@@ -363,6 +365,24 @@ static unsigned neon_mask16(uint8x16_t bits01) {
 }
 #endif
 
+/* One scalar x86-filter step at p: not a candidate -> p+1; candidate
+ * with a bad rel32 high byte -> p+4; patched -> p+5. Returns p
+ * unchanged when fewer than 5 bytes remain (no read past end). */
+static size_t patch_one(uint8_t *buf, size_t p, size_t end) {
+    size_t q;
+    uint32_t a, rel;
+    if (p + 5 > end) return p;
+    if ((buf[p] & 0xFEu) != 0xE8u) return p + 1;
+    q = p + 1;
+    if (buf[q + 3] != 0x00 && buf[q + 3] != 0xFF) return p + 4;
+    a = ((uint32_t)buf[q] << 16) | ((uint32_t)buf[q + 1] << 8) | buf[q + 2] |
+        ((uint32_t)(buf[q + 3] & 1u) << 24);
+    rel = (a - (uint32_t)q) & 0x1FFFFFFu;
+    if (rel & 0x1000000u) rel |= 0xFE000000u;  /* sign-extend 25 bits */
+    wr_le32(buf + q, rel);
+    return p + 5;
+}
+
 /* x86 CALL/JMP rel32 filter, inverse. Absolute output offsets. */
 static void unfilter_x86(uint8_t *buf, size_t base, size_t end) {
     size_t p = base;
@@ -390,70 +410,27 @@ static void unfilter_x86(uint8_t *buf, size_t base, size_t end) {
                 continue;
             }
             if (cnt > 4) {
-                while (p < block + 16 && p + 5 <= end) {
-                    size_t q;
-                    uint32_t a, rel;
-                    if ((buf[p] & 0xFEu) != 0xE8u) {
-                        p++;
-                        continue;
-                    }
-                    q = p + 1;
-                    if (buf[q + 3] != 0x00 && buf[q + 3] != 0xFF) {
-                        p += 4;
-                        continue;
-                    }
-                    a = ((uint32_t)buf[q] << 16) | ((uint32_t)buf[q + 1] << 8) | buf[q + 2] |
-                        ((uint32_t)(buf[q + 3] & 1u) << 24);
-                    rel = (a - (uint32_t)q) & 0x1FFFFFFu;
-                    if (rel & 0x1000000u) rel |= 0xFE000000u;
-                    wr_le32(buf + q, rel);
-                    p += 5;
-                }
+                while (p < block + 16 && p + 5 <= end)
+                    p = patch_one(buf, p, end);
                 continue;
             }
             m = neon_mask16(bits01);
             while (m) {
                 unsigned bit = (unsigned)__builtin_ctz(m);
                 size_t cand = block + bit;
-                size_t q;
-                uint32_t a, rel;
                 m &= m - 1;
                 if (cand < p) continue;
-                q = cand + 1;
-                if (buf[q + 3] != 0x00 && buf[q + 3] != 0xFF) {
-                    p = cand + 4;
-                    continue;
-                }
-                a = ((uint32_t)buf[q] << 16) | ((uint32_t)buf[q + 1] << 8) | buf[q + 2] |
-                    ((uint32_t)(buf[q + 3] & 1u) << 24);
-                rel = (a - (uint32_t)q) & 0x1FFFFFFu;
-                if (rel & 0x1000000u) rel |= 0xFE000000u;
-                wr_le32(buf + q, rel);
-                p = cand + 5;
+                /* cand is a NEON-proven candidate: patch_one's E8 test
+                 * passes, so it returns cand+4 (bad high byte) or
+                 * cand+5 (patched) -- the mask branch's old advances. */
+                p = patch_one(buf, cand, end);
             }
             if (p < block + 16) p = block + 16;
         }
     }
 #endif
-    while (p + 5 <= end) {
-        size_t q;
-        uint32_t a, rel;
-        if ((buf[p] & 0xFEu) != 0xE8u) {
-            p++;
-            continue;
-        }
-        q = p + 1;
-        if (buf[q + 3] != 0x00 && buf[q + 3] != 0xFF) {
-            p += 4;
-            continue;
-        }
-        a = ((uint32_t)buf[q] << 16) | ((uint32_t)buf[q + 1] << 8) | buf[q + 2] |
-            ((uint32_t)(buf[q + 3] & 1u) << 24);
-        rel = (a - (uint32_t)q) & 0x1FFFFFFu;
-        if (rel & 0x1000000u) rel |= 0xFE000000u;  /* sign-extend 25 bits */
-        wr_le32(buf + q, rel);
-        p += 5;
-    }
+    while (p + 5 <= end)
+        p = patch_one(buf, p, end);
 }
 
 /* ARM64 BL / ADRP filter, inverse. Absolute output offsets. */
@@ -540,7 +517,7 @@ static int walk(rav_model *m, const uint8_t *src, size_t n, uint8_t *dst, size_t
             size_t b = k * RAV_BLOCK, e = b + RAV_BLOCK;
             unsigned f = m->flags[k];
             if (e > out) e = out;
-            if (e - b < 64) continue;
+            if (e - b < RAV_MIN_FILTER_BLOCK) continue;
             if (f & 4u) unfilter_x86(dst, b, e);
             if (f & 2u) unfilter_arm64(dst, b, e, (f >> 10) & 3u);
         }

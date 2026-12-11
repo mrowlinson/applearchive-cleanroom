@@ -20,6 +20,10 @@ import os
 import struct
 import sys
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+from rb2 import DEFAULT_BLOCK, frame_pbz
+
 K = 2654435761
 CHUNK = 65536
 NEVER_K = 127
@@ -51,12 +55,11 @@ def emit_seq(out, litbytes, ml, off):
             out.append(x)
 
 
-def lz4_encode(inner, buckets=2048, slots=5, hashmode="shift",
-              blocksize=4 * 1024 * 1024):
+def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
     """Full-inner V0+K+A33 encode -> list of (unc, block) per 64KB chunk.
-    Table (A-33): buckets x slots distinct-keyed LRU (re-insert refreshes,
-    no double-count); lookup validates 4B + window. hashmode: shift
-    (H12>>1), mod (H12%B), native11 (((v*K)>>(32-11))).
+    Table (A-33): 2048 buckets x 5 slots distinct-keyed LRU (re-insert
+    refreshes, no double-count); lookup validates 4B + window.
+    Bucket = H12>>1 (shift).
     Per-block independent streams (mb): table resets at each block
     start; rescan/finality are block-relative (block-first chunk
     behaves like ci=0: no rescan)."""
@@ -64,13 +67,7 @@ def lz4_encode(inner, buckets=2048, slots=5, hashmode="shift",
     nblk = (len(inner) + blocksize - 1) // blocksize or 1
 
     def BKT(b4):
-        h = H(b4)
-        if hashmode == "shift":
-            return h >> 1
-        if hashmode == "mod":
-            return h % buckets
-        v = int.from_bytes(bytes(b4), "little")
-        return ((v * K) & 0xFFFFFFFF) >> 21
+        return H(b4) >> 1
 
     def lookup(gpos):
         bkt = table.get(BKT(inner[gpos:gpos + 4]))
@@ -94,7 +91,7 @@ def lz4_encode(inner, buckets=2048, slots=5, hashmode="shift",
                 bkt.append((gram, gpos))
                 return
         bkt.append((gram, gpos))
-        if len(bkt) > slots:
+        if len(bkt) > 5:
             del bkt[0]
 
     for bi in range(nblk):
@@ -226,7 +223,7 @@ def lz4_encode(inner, buckets=2048, slots=5, hashmode="shift",
     return chunks
 
 
-def wrap_pbz4(inner, blocksize=4 * 1024 * 1024, chunks=None):
+def wrap_pbz4(inner, blocksize=DEFAULT_BLOCK, chunks=None):
     """pbz4 outer. Split inner by blocksize; per block frame (concat
     64KB-chunk bv41/bv4- + bv4$) iff c0*16 <= u*15 else raw store.
     Per chunk: bv41 iff blk < unc else bv4-. chunks: prebuilt [(n,blk)]
@@ -268,20 +265,9 @@ def wrap_pbz4(inner, blocksize=4 * 1024 * 1024, chunks=None):
         else:
             framed_blocks.append((u, bytes(inner[base:base + u])))
         base += u
-    out.append(struct.pack(">4sIIIIII", b"pbz4", 0, blocksize, 0,
-                           framed_blocks[0][0], 0, len(framed_blocks[0][1])))
-    for i, (u, payload) in enumerate(framed_blocks):
-        out.append(payload)
-        if i + 1 < len(framed_blocks):
-            nu, npay = framed_blocks[i + 1][0], len(framed_blocks[i + 1][1])
-            out.append(struct.pack(">IIII", 0, nu, 0, npay))
-    return b"".join(out)
+    return frame_pbz(b"pbz4", blocksize, framed_blocks)
 
 
 if __name__ == "__main__":
-    _HERE = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, _HERE)
-    from rawenc import build_inner
-    inner = build_inner(os.fsencode(sys.argv[1]))
-    with open(sys.argv[2], "wb") as f:
-        f.write(wrap_pbz4(inner))
+    from rawenc import script_main
+    script_main(wrap_pbz4)

@@ -3,11 +3,32 @@
 Usage: rawenc.py SRCDIR OUT.aar
 Emits -a raw equivalent bytes for dir/file/symlink trees.
 """
+import ctypes
 import os
+import stat
 import sys
 
 PROV_NAME = b"com.apple.provenance"
 PROV_VAL = bytes.fromhex("0102006697d07abb102c73")  # const 8/8 probes, this host
+
+_libc_obj = None
+
+
+def _libc():
+    """Module-level lazy libc singleton (argtypes set once)."""
+    global _libc_obj
+    if _libc_obj is None:
+        libc = ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
+        libc.listxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int]
+        libc.listxattr.restype = ctypes.c_ssize_t
+        libc.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+                                  ctypes.c_uint32, ctypes.c_int]
+        libc.getxattr.restype = ctypes.c_ssize_t
+        libc.getattrlist.argtypes = [ctypes.c_char_p, ctypes.c_void_p,
+                                     ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong]
+        libc.getattrlist.restype = ctypes.c_int
+        _libc_obj = libc
+    return _libc_obj
 
 
 def put_time(buf, key, sec, nsec):
@@ -19,18 +40,12 @@ def put_time(buf, key, sec, nsec):
 
 
 def xat_records(path, is_link):
-    import ctypes
     recs = [(PROV_NAME, PROV_VAL)]
     if is_link:
         return recs  # oracle emits provenance-only on links (p4-l, p6-sl, p8-sl)
     try:
-        libc = ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
+        libc = _libc()
         XATTR_NOFOLLOW = 0x1
-        libc.listxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int]
-        libc.listxattr.restype = ctypes.c_ssize_t
-        libc.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
-                                  ctypes.c_uint32, ctypes.c_int]
-        libc.getxattr.restype = ctypes.c_ssize_t
         n = libc.listxattr(path, None, 0, XATTR_NOFOLLOW)
         if n <= 0:
             return recs
@@ -55,9 +70,8 @@ def xat_records(path, is_link):
 
 
 def crtime_ns(pathb, nofollow):
-    import ctypes
     try:
-        libc = ctypes.CDLL("/usr/lib/libc.dylib", use_errno=True)
+        libc = _libc()
 
         class AttrList(ctypes.Structure):
             _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_ushort),
@@ -70,9 +84,6 @@ def crtime_ns(pathb, nofollow):
 
         al = AttrList(5, 0, 0x200, 0, 0, 0, 0)  # ATTR_CMN_CRTIME
         buf = ctypes.create_string_buffer(20)
-        libc.getattrlist.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p,
-                                     ctypes.c_size_t, ctypes.c_ulong]
-        libc.getattrlist.restype = ctypes.c_int
         if libc.getattrlist(pathb, ctypes.byref(al), buf, 20, 0x1 if nofollow else 0) != 0:
             return None
         ts = Ts.from_buffer_copy(buf, 4)
@@ -152,19 +163,18 @@ def walk(dirb, relb):
         fb = os.path.join(dirb, nm)
         rb = nm if not relb else relb + b"/" + nm
         st = os.lstat(fb)
-        import stat as _s
-        if _s.S_ISLNK(st.st_mode):
+        if stat.S_ISLNK(st.st_mode):
             out.append(encode_entry(rb, st, b"L"))
-        elif _s.S_ISDIR(st.st_mode):
+        elif stat.S_ISDIR(st.st_mode):
             out.append(encode_entry(rb, st, b"D"))
             out.extend(walk(fb, rb))
-        elif _s.S_ISREG(st.st_mode):
+        elif stat.S_ISREG(st.st_mode):
             out.append(encode_entry(rb, st, b"F"))
-        elif _s.S_ISBLK(st.st_mode):
+        elif stat.S_ISBLK(st.st_mode):
             out.append(encode_entry(rb, st, b"B"))
-        elif _s.S_ISCHR(st.st_mode):
+        elif stat.S_ISCHR(st.st_mode):
             out.append(encode_entry(rb, st, b"C"))
-        elif _s.S_ISSOCK(st.st_mode):
+        elif stat.S_ISSOCK(st.st_mode):
             out.append(encode_entry(rb, st, b"S"))
         # fifo: oracle HANGS reading it (ruling-grade negative); skipped.
     return out
@@ -178,6 +188,14 @@ def build_inner(rootb):
     ROOTB = rootb
     st0 = os.lstat(rootb)
     return b"".join([encode_entry(b"", st0, b"D")] + walk(rootb, b""))
+
+
+def script_main(wrap):
+    """Shared __main__ for the single-alg wrapper scripts (pbze/pbzx/
+    pbzb/pbz4): build_inner(SRCDIR) -> wrap(inner) -> OUTFILE."""
+    data = build_inner(os.fsencode(sys.argv[1]))
+    with open(sys.argv[2], "wb") as f:
+        f.write(wrap(data))
 
 
 if __name__ == "__main__":
