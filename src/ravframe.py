@@ -27,6 +27,7 @@ Usage:
 Exit: 0 ok; 1 bad input/structure (message on stderr).
 """
 
+import os
 import struct
 import sys
 
@@ -49,9 +50,13 @@ def thresholds(limit):
 
 def f2_expected(rawlen):
     """Closed-form F2 (NOTE-w2s4-9): U*2^26, U = thresholds below rawlen."""
+    if rawlen < 0:
+        raise ValueError("bad rawlen %r (want >=0)" % (rawlen,))
     u = 0
     for uu, t in thresholds(rawlen):
         u = uu + 1
+    if u > 63:
+        raise ValueError("rawlen %r too large for F2 (U=%d > 63)" % (rawlen, u))
     return (u << 26) & 0xFFFFFFFF
 
 
@@ -84,6 +89,8 @@ def parse(buf):
         plen = (f3 - store) // 4096
         if (f3 - store) % 4096:
             raise ValueError("F3 not multiple of 4096 at %d: %08x" % (off, f3))
+        if plen == 0:
+            raise ValueError("zero-length frame at %d" % off)
         if first and plen > FRAME_CAP:
             raise ValueError("first frame payload %d over cap" % plen)
         if off + 4 + plen > end:
@@ -101,6 +108,8 @@ def verify(buf, rawlen=None, raw=None):
     if rawlen == 0:
         if buf != MAGIC + bytes(8):
             raise ValueError("empty input must be 12B magic+zeros")
+        if raw is not None and raw != b"":
+            raise ValueError("stored payload != raw bytes (0 vs %d)" % len(raw))
         return "empty CLOSED"
     f2, frames = parse(buf)
     if rawlen is not None:
@@ -110,8 +119,14 @@ def verify(buf, rawlen=None, raw=None):
                              % (f2, want_f2, rawlen))
     nstored = sum(1 for f in frames if f[1])
     paytotal = sum(f[3] for f in frames)
+    if rawlen is not None:
+        if not frames:
+            raise ValueError("empty stream for rawlen %d" % rawlen)
+        if nstored == len(frames) and paytotal != rawlen:
+            raise ValueError("stored payload length %d != rawlen %d"
+                             % (paytotal, rawlen))
     matched = ""
-    if raw is not None and frames and nstored == len(frames):
+    if raw is not None and nstored == len(frames):
         cat = b"".join(buf[f[2]:f[2] + f[3]] for f in frames)
         if cat != raw:
             raise ValueError("stored payload != raw bytes (%d vs %d)"
@@ -121,9 +136,14 @@ def verify(buf, rawlen=None, raw=None):
         len(frames), nstored, paytotal, f2, matched)
 
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+from rb2 import die as _shared_die
+
+
 def die(msg):
-    sys.stderr.write("ravframe: %s\n" % msg)
-    return 1
+    return _shared_die(msg, "ravframe")
 
 
 def main(argv):
@@ -134,17 +154,33 @@ def main(argv):
             return die("bad length: %r" % argv[1])
         if n < 0:
             return die("bad length: %r" % argv[1])
-        print("%08x" % f2_expected(n))
+        try:
+            print("%08x" % f2_expected(n))
+        except ValueError:
+            return die("bad length: %r" % argv[1])
         return 0
     args = list(argv)
     rawpath = None
-    if "--raw" in args:
+    # "--" ends flag parsing: everything after it is positional
+    # (a FILE literally named --raw stays reachable that way).
+    posonly = False
+    if "--" in args:
+        i = args.index("--")
+        head, tail = args[:i], args[i + 1:]
+        posonly = True
+    else:
+        head, tail = args, []
+    args = head
+    while "--raw" in args:
+        if rawpath is not None:
+            return die("duplicate --raw")
         i = args.index("--raw")
         if i + 1 >= len(args):
             return die("--raw needs a file")
         rawpath = args[i + 1]
         del args[i:i + 2]
-    if len(args) not in (1, 2) or args[0].startswith("--"):
+    args = args + tail
+    if len(args) not in (1, 2) or (not posonly and args[0].startswith("--")):
         return die("usage: ravframe.py FILE [RAWLEN] [--raw RAWFILE] | "
                    "ravframe.py --f2 N")
     try:
@@ -157,6 +193,8 @@ def main(argv):
         try:
             rawlen = int(args[1])
         except ValueError:
+            return die("bad rawlen: %r" % args[1])
+        if rawlen < 0:
             return die("bad rawlen: %r" % args[1])
     raw = None
     if rawpath is not None:

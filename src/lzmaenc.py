@@ -10,12 +10,11 @@ iff unc,comp < 128 else 3,
 flags 0xC0, bcs/unpadded EXCLUDE lzma2 pad, footer crc covers back+flags,
 backward = (idxlen-4)/4. Store iff 16c > 15u (razor-verified).
 """
+import ctypes
+import ctypes.util
 import lzma
 import os
-import re
-import shutil
 import struct
-import subprocess
 import sys
 import zlib
 
@@ -25,38 +24,47 @@ from rb2 import DEFAULT_BLOCK, frame_pbz
 
 _PIN_VERSION = "5.8.4"
 _PIN_PRESET = 6
-_PIN_CHECKED = False
+_pin_lib = None
+
+
+def _pin_library():
+    """The liblzma the stdlib _lzma module actually links (cached handle)."""
+    global _pin_lib
+    if _pin_lib is None:
+        name = ctypes.util.find_library("lzma") or "liblzma.5.dylib"
+        lib = ctypes.CDLL(name)
+        lib.lzma_version_string.restype = ctypes.c_char_p
+        lib.lzma_version_string.argtypes = []
+        _pin_lib = lib
+    return _pin_lib
 
 
 def _check_pin():
     """Fail closed unless the encoding liblzma is the pinned 5.8.4.
 
-    Version is read from `xz --version` (brew xz bottle; the same
-    liblzma the stdlib links here). Any drift — or an unreadable
-    version — refuses to emit, since packet bytes are version-pinned.
+    Version is queried from the loaded liblzma itself
+    (lzma_version_string), i.e. the identical library stdlib
+    lzma.compress encodes with — never from an `xz` binary found
+    via PATH, which may be a different build. Queried on every
+    encode (cheap; no stale cached verdict, no subprocess).
     """
-    global _PIN_CHECKED
-    if _PIN_CHECKED:
-        return
-    xz = shutil.which("xz")
-    if xz is None:
-        raise ValueError("liblzma version unreadable (no xz in PATH); "
-                         "refusing lzma encode (pin %s)" % _PIN_VERSION)
     try:
-        out = subprocess.run([xz, "--version"], capture_output=True,
-                             text=True, timeout=30).stdout
-    except (OSError, subprocess.TimeoutExpired):
+        got = _pin_library().lzma_version_string()
+        got = got.decode("ascii", "replace") if got else None
+    except Exception:
         raise ValueError("liblzma version unreadable; refusing lzma "
-                         "encode (pin %s)" % _PIN_VERSION)
-    m = re.search(r"(\d+\.\d+\.\d+)", out or "")
-    if not m or m.group(1) != _PIN_VERSION:
+                         "encode (pin %s)" % _PIN_VERSION) from None
+    if got != _PIN_VERSION:
         raise ValueError("liblzma version drift: got %r, pin %s; "
-                         "refusing lzma encode" % (m.group(1) if m else None,
-                                                   _PIN_VERSION))
-    _PIN_CHECKED = True
+                         "refusing lzma encode" % (got, _PIN_VERSION))
 
 
 def _vint(n):
+    # writer bounds mirror _read_vint: negative would loop forever
+    # (arithmetic shift never reaches 0); >=2**64 emits a vint the
+    # reader rejects as too long.
+    if n < 0 or n >= (1 << 64):
+        raise ValueError("vint out of range: %r" % (n,))
     out = bytearray()
     while True:
         b = n & 0x7F
@@ -184,6 +192,8 @@ def oracle_xz(stock_xz, unc):
 
 
 def xz_encode(chunk):
+    if len(chunk) == 0:
+        raise ValueError("empty chunk has no LZMA2 block (store raw instead)")
     _check_pin()
     std = lzma.compress(bytes(chunk), format=lzma.FORMAT_XZ,
                         check=lzma.CHECK_NONE, preset=_PIN_PRESET)
@@ -191,9 +201,14 @@ def xz_encode(chunk):
 
 
 def wrap_pbzx(inner, blocksize=DEFAULT_BLOCK):
+    if blocksize < 1:
+        raise ValueError("bad blocksize %r (want >=1)" % (blocksize,))
     chunks = [inner[i:i + blocksize] for i in range(0, len(inner), blocksize)] or [b""]
     blocks = []
     for ch in chunks:
+        if len(ch) == 0:
+            blocks.append((0, b""))
+            continue
         fr = xz_encode(ch)
         # store-vs-compress: compressed iff comp*16 <= unc*15 (razor-verified)
         if len(fr) * 16 <= len(ch) * 15:

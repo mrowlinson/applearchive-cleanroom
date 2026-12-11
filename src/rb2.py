@@ -19,8 +19,11 @@ Exit: 0 ok; 1 bad input/flags (message on stderr).
 """
 
 import os
+import re
 import struct
 import sys
+
+_DIGITS = re.compile(r"\d+")
 
 MAGICS = {
     "lzraven": bytes.fromhex("70627a6d"),   # pbzm (own pin m-empty-lzraven-magic)
@@ -45,10 +48,11 @@ def suffix_value(s, strip=False, fold=False):
         s = s[:-1]
     else:
         mult = 1
-    try:
-        return int(s) * mult, s
-    except ValueError:
+    # CLI shape is digits only: int() alone would also accept signs,
+    # underscores and surrounding whitespace beyond the shape.
+    if not _DIGITS.fullmatch(s):
         return None, s
+    return int(s) * mult, s
 
 
 def parse_block(s):
@@ -62,8 +66,11 @@ def parse_block(s):
 def decide_store(unc, comp):
     """15/16 rule (NOTE-008): store iff comp > floor(15*unc/16).
 
-    16*comp > 15*unc is exactly that (equality stores: comp==unc
-    gives 16u > 15u). unc > 0 always (no empty blocks).
+    16*comp > 15*unc is exactly that. Two distinct equalities:
+    comp==unc stores (when unc>0: 16u > 15u), while the 15/16
+    boundary 16*comp == 15*unc does NOT store (compresses).
+    unc==0: stores iff comp>0; empty blocks are not produced by
+    the frame() path (zero payloads for zero-length raw).
     """
     return 16 * comp > 15 * unc
 
@@ -72,29 +79,42 @@ def frame_pbz(magic, blocksize, blocks):
     """Shared pbz wire layout: 12B BE prefix (magic,0,blocksize) then
     per block 16B BE header (0,unc,0,comp) + payload. blocks is
     [(unc_len, payload), ...]; store/compress choice stays in callers."""
+    if len(magic) != 4:
+        raise ValueError("bad magic length %d (want 4)" % len(magic))
+    if not 0 <= blocksize <= 0xFFFFFFFF:
+        raise ValueError("bad blocksize %r (want 0..4294967295)" % (blocksize,))
     out = [magic + struct.pack(">II", 0, blocksize)]
     for (u, payload) in blocks:
+        if not 0 <= u <= 0xFFFFFFFF:
+            raise ValueError("bad unc length %r" % (u,))
+        if not 0 <= len(payload) <= 0xFFFFFFFF:
+            raise ValueError("bad comp length %r" % (len(payload),))
         out.append(struct.pack(">IIII", 0, u, 0, len(payload)))
         out.append(payload)
     return b"".join(out)
 
 
 def frame(raw, magic, blocksize, payloads):
+    # Empty contract (one for frame+callers): zero-length raw wants
+    # zero payloads and emits the 12B prefix only.
+    if blocksize < 1:
+        raise ValueError("bad blocksize %r (want >=1)" % (blocksize,))
     nblocks = (len(raw) + blocksize - 1) // blocksize
     if len(payloads) != nblocks:
         raise ValueError("want %d payloads, got %d" % (nblocks, len(payloads)))
     blocks = []
     for i in range(nblocks):
-        blk = raw[i * blocksize:(i + 1) * blocksize]
+        blklen = min(blocksize, len(raw) - i * blocksize)
         comp = payloads[i]
-        if decide_store(len(blk), len(comp)):
-            comp = blk
-        blocks.append((len(blk), comp))
+        if decide_store(blklen, len(comp)):
+            comp = raw[i * blocksize:(i + 1) * blocksize]
+        blocks.append((blklen, comp))
     return frame_pbz(magic, blocksize, blocks)
 
 
-def die(msg):
-    sys.stderr.write("rb2: %s\n" % msg)
+def die(msg, prog="rb2"):
+    # shared CLI error helper (ravframe.die delegates here with its prog)
+    sys.stderr.write("%s: %s\n" % (prog, msg))
     return 1
 
 
@@ -103,15 +123,22 @@ def main(argv):
     block = DEFAULT_BLOCK
     paydir = None
     rest = []
+    seen = set()
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--alg":
+            if a in seen:
+                return die("duplicate flag: %s" % a)
+            seen.add(a)
             if i + 1 >= len(argv):
                 return die("missing value: %s" % a)
             alg = argv[i + 1]
             i += 2
         elif a == "--block":
+            if a in seen:
+                return die("duplicate flag: %s" % a)
+            seen.add(a)
             if i + 1 >= len(argv):
                 return die("missing value: %s" % a)
             block = parse_block(argv[i + 1])
@@ -119,6 +146,9 @@ def main(argv):
                 return die("invalid block size: %r" % argv[i + 1])
             i += 2
         elif a == "--payload-dir":
+            if a in seen:
+                return die("duplicate flag: %s" % a)
+            seen.add(a)
             if i + 1 >= len(argv):
                 return die("missing value: %s" % a)
             paydir = argv[i + 1]

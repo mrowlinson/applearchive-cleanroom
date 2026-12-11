@@ -29,10 +29,14 @@ import struct
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+_saved_path = sys.path[:]
 sys.path.insert(0, _HERE)
-from ravframe import MAGIC, MIN_COMPRESS, TRAILER, f2_expected
-from rb2 import DEFAULT_BLOCK, MAGICS, frame
-from rgram import _T2SCRAM, _T2W32, _T2W240, _T3CASC, _T3P245
+try:
+    from ravframe import MAGIC, MIN_COMPRESS, TRAILER, f2_expected
+    from rb2 import DEFAULT_BLOCK, MAGICS, MAX_BLOCK, frame
+    from rgram import _T2SCRAM, _T2W32, _T2W240, _T3CASC, _T3P245
+finally:
+    sys.path[:] = _saved_path  # import-time path mutation must not persist
 
 RAV_SCOPE_MAX = 820  # zeros synthesis cap: T0..T3 (sibling lanes own T4+)
 
@@ -43,6 +47,9 @@ class LzRavenUnclosed(Exception):
 
 def _bits_set(buf, positions, value):
     """Clear then set the listed bit positions (LSB-first) to value."""
+    if not 0 <= value < (1 << len(positions)):
+        raise ValueError("bits_set value %r does not fit %d positions"
+                         % (value, len(positions)))
     for j, p in enumerate(positions):
         if (value >> j) & 1:
             buf[p >> 3] |= (1 << (p & 7))
@@ -50,12 +57,34 @@ def _bits_set(buf, positions, value):
             buf[p >> 3] &= ~(1 << (p & 7))
 
 
+_TPL0 = bytes.fromhex("400000000100000007000000000000000800000001000f0006000000002800000400180004000000e0000000")
+_TPL1 = bytes.fromhex("000400007b00000007000000000000000800000001000f000600c001040000000000000004000000040e0000")
+_TPL2 = bytes.fromhex("000800000100000008000000000000000800000001000f000600c00104000000000000000400180004100000")
+_TPL3 = bytes.fromhex("001000000100000009000000000000000800000001000f000600c00104000000000002000400180004120000")
+_TPL4 = bytes.fromhex("10000000fb00000009000000000000000800000001000f000600000000000f00040000000000000020010000")
+_TPL5 = bytes.fromhex("00080000fd00000009000000000000000800000001000f0006000000003c00000400000001c00d0006480000")
+_TPL6 = bytes.fromhex("00800000ff00000009000000080000000000000001000f000600e001040000000000000001000e0006480000")
+_TPL7 = bytes.fromhex("008000001f01000009000000080000000000000001000f000600e001040082200000000001000f0006480001")
+_TPL8 = bytes.fromhex("008000002101000009000000080000000000000001000f000600e0010400721e0000000001000f0006486f45")
+_TPL9 = bytes.fromhex("00000800330100000d000000080000000000000001000f000600e001040082200000000001000f0006486528")
+_TPL11 = bytes.fromhex("10008000b50100000d0000000c0000000000000001000f000600e001040082200000000001000f0006482738")
+_TPL12 = bytes.fromhex("e0000001010020000e0000000c0000000000000001000f000600e001040082200000000001000f0006502738")
+_TPL13 = bytes.fromhex("00800000b30100000a000000080000800000000001000f000600e001048060840000000001000f000650b8fd")
+_TPL14 = bytes.fromhex("37006000b50100000b0000000e0000000000000001000f000600e001048060840000000001000f000650b8fd")
+_TPL15 = bytes.fromhex("38000006b70100000b0000000e000000000000000500f0000600e001048060840000000001000f000650b8fd")
+_TPL16 = bytes.fromhex("3c000006d70100000b0000000e000000800042082500f0000600e001048060840000000001000f000650b8fd")
+_TPL17 = bytes.fromhex("3c000060eb0100000b0000000e000000d046beff0500f0000a00001e048060840000000001000f000650b8fd")
+
+
+def _tmpl(tpl, off):
+    p = bytearray(tpl)
+    p[4] = ((off << 1) | 1) & 0xFF
+    return p
+
+
 def _t0(off):
     if off <= 60:  # n 64..124
-        p = bytearray(bytes.fromhex(
-            "400000000100000007000000000000000800000001000f000600000000"
-            "2800000400180004000000e0000000"))
-        p[4] = ((off << 1) | 1) & 0xFF
+        p = _tmpl(_TPL0, off)
         op3 = off + 3
         _bits_set(p, (234, 235, 236, 237),
                   ((op3 >> 4) & 1) | ((1 - ((op3 >> 5) & 1)) << 1) |
@@ -63,20 +92,14 @@ def _t0(off):
         _bits_set(p, (275, 276, 277, 278), op3 & 15)
         return bytes(p)
     # n 125..127: form flip
-    p = bytearray(bytes.fromhex(
-        "000400007b00000007000000000000000800000001000f000600c0010400"
-        "00000000000004000000040e0000"))
-    p[4] = ((off << 1) | 1) & 0xFF
+    p = _tmpl(_TPL1, off)
     n = off + 64
     _bits_set(p, (307, 308), n - 125)
     return bytes(p)
 
 
 def _t1(off):
-    p = bytearray(bytes.fromhex(
-        "000800000100000008000000000000000800000001000f000600c0010400"
-        "0000000000000400180004100000"))
-    p[4] = ((off << 1) | 1) & 0xFF
+    p = _tmpl(_TPL2, off)
     op3 = off + 3
     _bits_set(p, (307, 308, 309, 310), op3 & 15)
     _bits_set(p, (270, 271, 272, 273), (op3 >> 4) & 15)
@@ -94,6 +117,8 @@ def _t2_set_w332(p, e32):
 
 def _t2_set_window(p, off):
     """Window bytes 30/31: byte30 full, byte31 = field bits 249-253."""
+    if not 143 <= off <= 255:
+        raise ValueError("window off out of range: %r" % (off,))
     if 143 <= off <= 152:
         ew = (0x82, 0x10) if off & 1 else (0x72, 0x0f)
     else:
@@ -103,29 +128,18 @@ def _t2_set_window(p, off):
 
 
 def _t2(off):
-    n = off + 256
     if off <= 124:
-        p = bytearray(bytes.fromhex(
-            "001000000100000009000000000000000800000001000f000600c00104"
-            "000000000002000400180004120000"))
-        p[4] = ((off << 1) | 1) & 0xFF
+        p = _tmpl(_TPL3, off)
         op3 = off + 3
         _bits_set(p, (307, 308, 309, 310), op3 & 15)
         _bits_set(p, (270, 271, 272, 273), ((op3 >> 4) | 8) & 15)
         return bytes(p)
     if off == 125:
-        return bytes.fromhex(
-            "10000000fb00000009000000000000000800000001000f000600000000"
-            "000f00040000000000000020010000")
+        return _TPL4
     if off == 126:
-        return bytes.fromhex(
-            "00080000fd00000009000000000000000800000001000f000600000000"
-            "3c00000400000001c00d0006480000")
+        return _TPL5
     if off <= 142:
-        p = bytearray(bytes.fromhex(
-            "00800000ff00000009000000080000000000000001000f000600e00104"
-            "0000000000000001000e0006480000"))
-        p[4] = ((off << 1) | 1) & 0xFF
+        p = _tmpl(_TPL6, off)
         if off >= 128:
             p[5] |= 0x01
         else:
@@ -133,48 +147,26 @@ def _t2(off):
         _bits_set(p, _W332POS, (((off - 127) & 15) << 11) | 2)
         return bytes(p)
     if off == 143:
-        return bytes.fromhex(
-            "008000001f01000009000000080000000000000001000f000600e00104"
-            "0082200000000001000f0006480001")
+        return _TPL7
     if off <= 152:
-        p = bytearray(bytes.fromhex(
-            "008000002101000009000000080000000000000001000f000600e00104"
-            "00721e0000000001000f0006486f45"))
-        p[4] = ((off << 1) | 1) & 0xFF
+        p = _tmpl(_TPL8, off)
         p[5] |= 0x01
         _t2_set_window(p, off)
         _t2_set_w332(p, _T2SCRAM[off - 144])
         return bytes(p)
-    if off <= 216:
-        p = bytearray(bytes.fromhex(
-            "00000800330100000d000000080000000000000001000f000600e00104"
-            "0082200000000001000f0006486528"))
-        p[4] = ((off << 1) | 1) & 0xFF
+    if off <= 217:
+        p = _tmpl(_TPL9, off)
         p[5] |= 0x01
+        if off == 217:
+            p[2] = 0x80
+            p[12] = 0x0c
         _bits_set(p, (51, 52, 53, 54), (off - 153) & 15)
         _t2_set_window(p, off)
         _t2_set_w332(p, _T2W32[min((off - 153) >> 4, 4)])
         return bytes(p)
-    if off == 217:
-        p = bytearray(bytes.fromhex(
-            "00000800330100000d000000080000000000000001000f000600e00104"
-            "0082200000000001000f0006486528"))
-        p[0] = 0x00
-        p[1] = 0x00
-        p[2] = 0x80
-        p[4] = ((off << 1) | 1) & 0xFF
-        p[5] |= 0x01
-        p[12] = 0x0c
-        _bits_set(p, (51, 52, 53, 54), 0)
-        _t2_set_window(p, off)
-        _t2_set_w332(p, _T2W32[min((off - 153) >> 4, 4)])
-        return bytes(p)
     # regC 218..255
-    p = bytearray(bytes.fromhex(
-        "10008000b50100000d0000000c0000000000000001000f000600e0010400"
-        "82200000000001000f0006482738"))
+    p = _tmpl(_TPL11, off)
     p[0] = (((off - 217) & 15) << 4) & 0xFF
-    p[4] = ((off << 1) | 1) & 0xFF
     p[6] = 0x00 if off < 233 else (0x08 if off < 249 else 0x10)
     _t2_set_window(p, off)
     _t2_set_w332(p, _T2W32[min((off - 153) >> 4, 4)])
@@ -184,44 +176,28 @@ def _t2(off):
 def _t3(off):
     if off <= 216:
         c = off + 7
-        p = bytearray(bytes.fromhex(
-            "e0000001010020000e0000000c0000000000000001000f000600e00104"
-            "0082200000000001000f0006502738"))
-        p[0] = (((c & 7) << 5) | 0x00) & 0xFF
-        p[1] = (((c >> 3) & 1) | ((1 if c == 224 else 0) << 7)) & 0xFF
-        p[4] = ((off << 1) | 1) & 0xFF
+        p = _tmpl(_TPL12, off)
+        p[0] = ((c & 7) << 5) & 0xFF
+        p[1] = ((c >> 3) & 1) & 0xFF
         p[5] = (off >> 7) & 0xFF
         p[6] = ((((c >> 4) + 2) & 15) << 4) & 0xFF
         return bytes(p)
     if off == 217:
-        return bytes.fromhex(
-            "00800000b30100000a000000080000800000000001000f000600e00104"
-            "8060840000000001000f000650b8fd")
+        return _TPL13
     if off == 218:
-        return bytes.fromhex(
-            "37006000b50100000b0000000e0000000000000001000f000600e00104"
-            "8060840000000001000f000650b8fd")
+        return _TPL14
     if off <= 234:
         cc = off - 219
-        p = bytearray(bytes.fromhex(
-            "38000006b70100000b0000000e000000000000000500f0000600e00104"
-            "8060840000000001000f000650b8fd"))
-        p[4] = ((off << 1) | 1) & 0xFF
+        p = _tmpl(_TPL15, off)
         p[17] = (((cc & 7) << 2) | ((cc & 8) << 3)) & 0xFF
         return bytes(p)
     if off <= 244:
-        p = bytearray(bytes.fromhex(
-            "3c000006d70100000b0000000e000000800042082500f0000600e00104"
-            "8060840000000001000f000650b8fd"))
-        p[4] = ((off << 1) | 1) & 0xFF
+        p = _tmpl(_TPL16, off)
         p[16:20] = bytes.fromhex(_T3CASC[off - 235])
         p[20] = 0x25 if off == 235 else 0x05
         return bytes(p)
     # 245..308 settled states
-    p = bytearray(bytes.fromhex(
-        "3c000060eb0100000b0000000e000000d046beff0500f0000a00001e0480"
-        "60840000000001000f000650b8fd"))
-    p[4] = ((off << 1) | 1) & 0xFF
+    p = _tmpl(_TPL17, off)
     p[5] = (off >> 7) & 0xFF
     p[16:20] = bytes.fromhex(_T3P245[min((off - 245) >> 4, 3)])
     p[23] = (((off - 245) & 15) << 2) & 0xFF
@@ -230,6 +206,8 @@ def _t3(off):
 
 def zeros_payload(n):
     """Synthesize the compressed payload for n zeros. Raises if out of scope."""
+    if n < 64:
+        raise ValueError("zeros N=%d below MIN_COMPRESS scope (want >=64)" % n)
     if n <= 127:
         return _t0(n - 64)
     if n <= 255:
@@ -249,12 +227,16 @@ def encode_stream(data):
         return MAGIC + bytes(8)
     if n < MIN_COMPRESS:
         pay, store = data, 1
-    elif data == bytes(n):  # all zeros, >= MIN_COMPRESS
+    elif not any(data):  # all zeros, >= MIN_COMPRESS
         pay, store = zeros_payload(n), 0
     else:
         # PROTO GAP (stored-guess): general grammar unknown; byte-identical
         # iff oracle stores this input. Battery proves pinned cells.
         pay, store = data, 1
+    if len(pay) >= (1 << 20):
+        # f3 = plen*4096+store would overflow the u32 F3 field
+        raise ValueError("lzraven payload too large for single frame: "
+                         "%d bytes (want < 1048576)" % len(pay))
     f3 = len(pay) * 4096 + store
     return (MAGIC + struct.pack("<I", f2_expected(n))
             + struct.pack("<I", f3) + pay + TRAILER)
@@ -262,8 +244,11 @@ def encode_stream(data):
 
 def wrap_pbzm(inner, blocksize=DEFAULT_BLOCK):
     """Outer pbzm framing: per-block rav stream + 15/16 store rule."""
+    if not 1 <= blocksize <= MAX_BLOCK:
+        raise ValueError("bad blocksize %r (want 1..%d)" % (blocksize, MAX_BLOCK))
     inner = bytes(inner)
-    nblocks = (len(inner) + blocksize - 1) // blocksize or 1
+    # empty contract matches rb2.frame: zero payloads for empty raw
+    nblocks = (len(inner) + blocksize - 1) // blocksize
     payloads = [encode_stream(inner[i * blocksize:(i + 1) * blocksize])
                 for i in range(nblocks)]
     return frame(inner, MAGICS["lzraven"], blocksize, payloads)
@@ -281,7 +266,7 @@ def main(argv):
         return 1
     try:
         out = encode_stream(data)
-    except LzRavenUnclosed as e:
+    except (LzRavenUnclosed, ValueError, struct.error) as e:
         sys.stderr.write("lzraven: unclosed: %s\n" % e)
         return 1
     try:

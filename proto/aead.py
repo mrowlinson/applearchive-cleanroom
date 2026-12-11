@@ -3,32 +3,37 @@
 
 Clean-room decode + encode of Apple Encrypted Archives from behavior beds
 (APROBE-01) + allow-listed OSS craft (kinnay/AEA row A-006/5). Validates
-against the oracle only. v2 scope: profiles 0-5, checksums none+murmur64+
+against the oracle only. v1 scope: profiles 0-5, checksums none+murmur64+
 sha256, segment codecs none+zlib+lzma+lz4+lzfse+lzbitmap+lzraven,
 range-decrypt, id. Encrypt: sealed profiles only (sign-priv required for
 0/2/4); scrypt strength 0; padding none/0/numeric (adaptive unsupported);
-lzbitmap/lzraven have no encoder in v2.
+lzbitmap/lzraven have no encoder in v1.
 """
 
 import argparse
 import base64
+import ctypes
 import hashlib
 import hmac
+import importlib.util
 import io
 import lzma
 import os
 import struct
-import subprocess
 import sys
 import tempfile
 import zlib
 
 try:
     from rb2 import suffix_value
-except ImportError:  # proto/ standalone: shared core lives in ../src
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                    "..", "src"))
-    from rb2 import suffix_value
+except ImportError:  # proto/ standalone: shared core lives in ../src.
+    # Load by explicit path; never mutate the host process sys.path.
+    _rb2_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "..", "src", "rb2.py")
+    _spec = importlib.util.spec_from_file_location("_aead_rb2", _rb2_path)
+    _mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    suffix_value = _mod.suffix_value
 
 import lz4.block
 from cryptography.exceptions import InvalidSignature
@@ -43,24 +48,64 @@ class FmtErr(Exception):
     pass
 
 
-def _scratch_dir(workdir=None):
-    """TMPDIR-respecting scratch dir for tool temp files (never /tmp).
-
-    Precedence: explicit workdir arg, $TMPDIR, else a cwd-adjacent
-    workdir (created on demand).
-    """
-    td = workdir or os.environ.get("TMPDIR")
-    if td:
-        return td
-    td = os.path.join(os.getcwd(), ".aead-tmp")
-    os.makedirs(td, exist_ok=True)
-    return td
+_comp_lib_obj = None
+_comp_scr = {}
 
 
-def _mkstemp(prefix):
-    fd, path = tempfile.mkstemp(prefix=prefix, dir=_scratch_dir())
-    os.close(fd)
-    return path
+def _comp_lib():
+    """libcompression buffer-API handle (C cap_decode/cap_encode
+    mirror): segment codecs e/b/m decode+encode in-process, no
+    env-gated external tools and no scratch temp files."""
+    global _comp_lib_obj
+    if _comp_lib_obj is None:
+        try:
+            lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
+            lib.compression_decode_buffer.argtypes = [ctypes.c_void_p,
+                                                      ctypes.c_size_t,
+                                                      ctypes.c_void_p,
+                                                      ctypes.c_size_t,
+                                                      ctypes.c_void_p,
+                                                      ctypes.c_int]
+            lib.compression_decode_buffer.restype = ctypes.c_size_t
+            lib.compression_decode_scratch_buffer_size.argtypes = [ctypes.c_int]
+            lib.compression_decode_scratch_buffer_size.restype = ctypes.c_size_t
+            lib.compression_encode_buffer.argtypes = [ctypes.c_void_p,
+                                                      ctypes.c_size_t,
+                                                      ctypes.c_void_p,
+                                                      ctypes.c_size_t,
+                                                      ctypes.c_void_p,
+                                                      ctypes.c_int]
+            lib.compression_encode_buffer.restype = ctypes.c_size_t
+        except (OSError, AttributeError) as e:
+            raise FmtErr("compression backend unavailable: %s" % e) from None
+        _comp_lib_obj = lib
+    return _comp_lib_obj
+
+
+def _cap_decode(alg, data, size, fail_msg):
+    lib = _comp_lib()
+    scr = _comp_scr.get(alg)
+    if scr is None:
+        sz = lib.compression_decode_scratch_buffer_size(alg)
+        scr = ctypes.create_string_buffer(sz if sz else 1)
+        _comp_scr[alg] = scr
+    dst = ctypes.create_string_buffer(size + 1)
+    got = lib.compression_decode_buffer(dst, size + 1, bytes(data),
+                                        len(data), scr, alg)
+    if got != size:
+        raise FmtErr(fail_msg)
+    return bytes(dst.raw[:got])
+
+
+def _cap_encode(alg, data, fail_msg):
+    lib = _comp_lib()
+    data = bytes(data)
+    cap = len(data) + len(data) // 16 + 1024 or 64
+    dst = ctypes.create_string_buffer(cap)
+    got = lib.compression_encode_buffer(dst, cap, data, len(data), None, alg)
+    if got == 0:
+        raise FmtErr(fail_msg)
+    return bytes(dst.raw[:got])
 
 
 SCRYPT_N = {0: 0x4000, 1: 0x10000, 2: 0x40000, 3: 0x100000}
@@ -78,17 +123,31 @@ def mac(key32, data, salt):
     return hmac.digest(key32, salt + data + struct.pack("<Q", len(salt)), "sha256")
 
 
-def dec_ver(key, data, salt, want):
-    if mac(key[:32], data, salt) != want:
-        raise FmtErr("HMAC mismatch")
+def _crypt(key, data, encrypt):
+    """Shared AES-CTR key split (key[32:64] AES, key[64:] CTR IV)
+    for 80B keys; 32B keys pass data through."""
     if len(key) == 80:
-        d = Cipher(algorithms.AES(key[32:64]), modes.CTR(key[64:])).decryptor()
-        return d.update(data) + d.finalize()
+        c = Cipher(algorithms.AES(key[32:64]), modes.CTR(key[64:]))
+        ctx = c.encryptor() if encrypt else c.decryptor()
+        return ctx.update(data) + ctx.finalize()
     return data
 
 
+def dec_ver(key, data, salt, want):
+    if len(key) not in (32, 80):
+        raise FmtErr("bad key length")
+    if not hmac.compare_digest(mac(key[:32], data, salt), want):
+        raise FmtErr("HMAC mismatch")
+    return _crypt(key, data, False)
+
+
+def _pw_bytes(password):
+    # surrogateescape round-trips raw pwfile bytes (no text gate)
+    return password.encode("utf-8", "surrogateescape")
+
+
 def scrypt_key(pw, salt, n):
-    return Scrypt(salt, 32, n, 8, 1).derive(pw.encode())
+    return Scrypt(salt, 32, n, 8, 1).derive(_pw_bytes(pw))
 
 
 # Oracle bed APROBE-pw: profile-5 passwords must be >= 20 UTF-8 bytes on
@@ -100,7 +159,7 @@ MIN_PASSWORD_BYTES = 20
 def check_password(password):
     if password is None:
         raise FmtErr("password required")
-    if len(password.encode()) < MIN_PASSWORD_BYTES:
+    if len(_pw_bytes(password)) < MIN_PASSWORD_BYTES:
         raise FmtErr("Password is too short")
     return password
 
@@ -130,110 +189,91 @@ class KD:
         return hkdf(self.ks, ck, b"AEA_SK" + struct.pack("<I", i))
 
 
-def load_priv(pem, name):
+def _parse_prof(b3):
+    return b3[0] | (b3[1] << 8) | (b3[2] << 16)
+
+
+def _prof4(profile, sstr):
+    return bytes([profile & 0xFF, (profile >> 8) & 0xFF,
+                  (profile >> 16) & 0xFF, sstr])
+
+
+def _hdr12(profile, sstr, auth_sz):
+    return b"AEA1" + _prof4(profile, sstr) + struct.pack("<I", auth_sz)
+
+
+def _amk_info(prof4, sender, recip, spub):
+    info = b"AEA_AMK" + prof4
+    for k in (sender, recip, spub):
+        if k is not None:
+            info += x962(k)
+    return info
+
+
+def _prologue_len(prof, auth_sz):
+    return 12 + auth_sz + SIG_SIZE[prof] + PUB_SIZE[prof] + 32 + 32 + 48 + 32
+
+
+def _load_key(pem, name, loader, typ):
     try:
-        k = serialization.load_pem_private_key(pem, None)
+        k = loader(pem)
     except Exception:
-        raise FmtErr("%s invalid" % name)
-    if not isinstance(k, ec.EllipticCurvePrivateKey):
+        raise FmtErr("%s invalid" % name) from None
+    # P-256 only (C OID_P256 gate): other curves break the fixed
+    # 65B X962 pub field and ECDH/signature lengths downstream.
+    if not isinstance(k, typ) or k.curve.name != "secp256r1":
         raise FmtErr("%s invalid" % name)
     return k
+
+
+def load_priv(pem, name):
+    return _load_key(pem, name,
+                     lambda p: serialization.load_pem_private_key(p, None),
+                     ec.EllipticCurvePrivateKey)
 
 
 def load_pub(pem, name):
-    try:
-        k = serialization.load_pem_public_key(pem)
-    except Exception:
-        raise FmtErr("%s invalid" % name)
-    if not isinstance(k, ec.EllipticCurvePublicKey):
-        raise FmtErr("%s invalid" % name)
-    return k
-
-
-def _tool_decode(argv, data, size, needs_msg, tool_msg, fail_msg):
-    """Shared stdin/stdout tool-decode branch (lzfse/lzbitmap)."""
-    tool = os.environ.get(argv[0], "")
-    if not tool:
-        raise FmtErr(needs_msg)
-    try:
-        p = subprocess.run([tool] + argv[1:], input=data, capture_output=True,
-                           timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        raise FmtErr(tool_msg)
-    if p.returncode != 0 or len(p.stdout) != size:
-        raise FmtErr(fail_msg)
-    return p.stdout
-
-
-def _tool_file_run(argv_template, data, tool_msg, prefix):
-    """Shared temp-file tool pattern (lzfse encode / lzraven decode):
-    write data to a scratch input, run argv with {in}/{out}, read the
-    output file when rc==0. -> (returncode, out|None). The tool is
-    argv_template[0] already resolved by the caller."""
-
-    def subst(tok, ip, op):
-        return tok.replace("{in}", ip if ip else "").replace("{out}", op if op else "")
-
-    ip = op = None
-    try:
-        ip = _mkstemp(prefix)
-        with open(ip, "wb") as fi:
-            fi.write(data)
-        op = ip + ".out"
-        p = subprocess.run([subst(t, ip, op) for t in argv_template],
-                           capture_output=True, timeout=120)
-        out = None
-        if p.returncode == 0:
-            with open(op, "rb") as fo:
-                out = fo.read()
-        return p.returncode, out
-    except (OSError, subprocess.TimeoutExpired):
-        raise FmtErr(tool_msg)
-    finally:
-        for q in (ip, op):
-            if q is None:
-                continue
-            try:
-                os.unlink(q)
-            except OSError:
-                pass
+    return _load_key(pem, name, serialization.load_pem_public_key,
+                     ec.EllipticCurvePublicKey)
 
 
 def decomp(alg, data, size):
+    """Segment decode, output bounded at size+1 before any size
+    check: zlib/lzma streaming decompressors with max_length, lz4
+    native bound, e/b/m in-process libcompression (C cap_decode)."""
     if alg == "-":
         return data
     if alg == "z":
         try:
-            return zlib.decompress(data)
+            d = zlib.decompressobj()
+            out = d.decompress(bytes(data), size + 1)
         except zlib.error:
+            raise FmtErr("zlib failed") from None
+        if len(out) > size or d.unconsumed_tail or not d.eof:
             raise FmtErr("zlib failed")
+        return out
     if alg == "x":
         try:
-            return lzma.decompress(data)
+            d = lzma.LZMADecompressor(format=lzma.FORMAT_AUTO)
+            out = d.decompress(bytes(data), size + 1)
         except lzma.LZMAError:
+            raise FmtErr("lzma failed") from None
+        if len(out) > size or not d.eof or d.unused_data:
             raise FmtErr("lzma failed")
+        return out
     if alg == "4":
         try:
-            return lz4.block.decompress(data, uncompressed_size=size)
+            return lz4.block.decompress(bytes(data), uncompressed_size=size)
+        except MemoryError:
+            raise
         except Exception:
-            raise FmtErr("lz4 failed")
+            raise FmtErr("lz4 failed") from None
     if alg == "e":
-        return _tool_decode(["LZFSE_BIN", "-decode"], data, size,
-                              "lzfse needs LZFSE_BIN (own-built lzfse CLI)",
-                              "lzfse tool failed", "lzfse failed")
+        return _cap_decode(0x801, data, size, "lzfse failed")
     if alg == "b":
-        return _tool_decode(["ZBM_BIN"], data, size,
-                              "lzbitmap needs ZBM_BIN (own-built zbmcat)",
-                              "lzbitmap tool failed", "lzbitmap failed")
+        return _cap_decode(0x702, data, size, "lzbitmap failed")
     if alg == "m":
-        tool = os.environ.get("LZR_BIN", "")
-        if not tool:
-            raise FmtErr("lzraven needs LZR_BIN (own-built lzraven_dec)")
-        rc, out = _tool_file_run([tool, "{in}", "{out}"], data,
-                                   "lzraven tool failed", "lzr-in-")
-        if out is None or len(out) != size:
-            raise FmtErr("lzraven failed")
-        return out
+        return _cap_decode(0xD05, data, size, "lzraven failed")
     raise FmtErr("codec %r unsupported" % alg)
 
 
@@ -274,13 +314,12 @@ def cksum(alg, data):
     raise FmtErr("checksum %d unsupported" % alg)
 
 
-def decrypt_aea(blob, symkey=None, recip_priv=None, password=None, sign_pub=None,
-                range_off=None, range_size=None):
+def _decrypt_prologue(blob):
     f = io.BytesIO(blob)
     hdr = f.read(12)
     if len(hdr) < 12 or hdr[:4] != b"AEA1":
         raise FmtErr("bad magic")
-    prof = hdr[4] | (hdr[5] << 8) | (hdr[6] << 16)
+    prof = _parse_prof(hdr[4:7])
     sstr = hdr[7]
     if prof not in KEY_SIZE:
         raise FmtErr("bad profile")
@@ -301,7 +340,12 @@ def decrypt_aea(blob, symkey=None, recip_priv=None, password=None, sign_pub=None
     if len(cmac) < 32:
         raise FmtErr("truncated prologue")
     prologue_end = f.tell()
+    return (f, hdr, prof, sstr, auth, sig_start, sig, sig_end, pub,
+            salt, rmac, rdata, cmac, prologue_end)
 
+
+def _resolve_symkey(prof, sstr, pub, salt, symkey, recip_priv,
+                    password, sign_pub):
     sender = recip = spub = None
     if prof == 0:
         symkey = pub
@@ -313,44 +357,55 @@ def decrypt_aea(blob, symkey=None, recip_priv=None, password=None, sign_pub=None
             raise FmtErr("recipient_priv required")
         rp = load_priv(recip_priv, "recipient_priv")
         recip = rp.public_key()
-        sender = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), pub)
-        symkey = rp.exchange(ec.ECDH(), sender)
+        try:
+            sender = ec.EllipticCurvePublicKey.from_encoded_point(
+                ec.SECP256R1(), pub)
+            symkey = rp.exchange(ec.ECDH(), sender)
+        except (ValueError, IndexError):
+            raise FmtErr("bad sender point") from None
     elif prof == 5:
         check_password(password)
         ext = hkdf(64, salt, b"AEA_SCRYPT")
         salt = ext[32:]
         symkey = scrypt_key(password, ext[:32], SCRYPT_N[sstr])
-
     if prof in (0, 2, 4):
         if sign_pub is None:
             raise FmtErr("sign_pub required")
         spub = load_pub(sign_pub, "sign_pub")
+    return sender, recip, spub, symkey, salt
 
-    info = b"AEA_AMK" + bytes([hdr[4], hdr[5], hdr[6], hdr[7]])
-    for k in (sender, recip, spub):
-        if k is not None:
-            info += x962(k)
-    kd = KD(hkdf(32, symkey, info, salt), KEY_SIZE[prof])
 
-    if prof in (0, 2, 4):
-        s = sig
-        if prof != 0:
-            s = dec_ver(kd.sigkey(), sig[:128], b"", sig[128:])
-        try:
-            der = s[:s[1] + 2]
-            pro = blob[:sig_start] + bytes(sig_end - sig_start) + blob[sig_end:prologue_end]
-            spub.verify(der, pro, ec.ECDSA(hashes.SHA256()))
-        except (InvalidSignature, IndexError, ValueError):
-            raise FmtErr("signature invalid")
+def _verify_signature(prof, blob, sig, sig_start, sig_end,
+                      prologue_end, kd, spub):
+    if prof not in (0, 2, 4):
+        return
+    s = sig
+    if prof != 0:
+        s = dec_ver(kd.sigkey(), sig[:128], b"", sig[128:])
+    try:
+        der = s[:s[1] + 2]
+        pro = blob[:sig_start] + bytes(sig_end - sig_start) + blob[sig_end:prologue_end]
+        spub.verify(der, pro, ec.ECDSA(hashes.SHA256()))
+    except (InvalidSignature, IndexError, ValueError):
+        raise FmtErr("signature invalid") from None
 
+
+def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
+                      prologue_end, range_off, range_size):
     rh = dec_ver(kd.rootkey(), rdata, cmac + auth, rmac)
     orig, arc, segsz, segper, comp, ckalg = struct.unpack("<QQIIcB", rh[:26])
     try:
         comp = comp.decode("ascii")
     except UnicodeDecodeError:
-        raise FmtErr("bad codec")
+        raise FmtErr("bad codec") from None
     if ckalg not in CKSUM_SIZE:
         raise FmtErr("bad checksum alg")
+    if segsz > (256 << 20):
+        raise FmtErr("segment size wrong")
+    if range_off is not None and not 0 <= range_off <= orig:
+        raise FmtErr("bad range offset")
+    if range_size is not None and range_size < 0:
+        raise FmtErr("bad range size")
     shsz = 8 + CKSUM_SIZE[ckalg]
     if orig != 0 and len(blob) < prologue_end + shsz * segper + 32 + 32 * segper:
         raise FmtErr("truncated cluster header")
@@ -364,6 +419,8 @@ def decrypt_aea(blob, symkey=None, recip_priv=None, password=None, sign_pub=None
         return b""
     out = io.BytesIO()
     ci = 0
+    plain_pos = 0
+    written_origin = None
     while True:
         ck = kd.clustkey(ci)
         chk = kd.chek(ck)
@@ -381,26 +438,50 @@ def decrypt_aea(blob, symkey=None, recip_priv=None, password=None, sign_pub=None
             if len(data) < csz:
                 raise FmtErr("truncated segment")
             data = dec_ver(kd.segkey(ck, i), data, b"", smacs[32 * i:32 * (i + 1)])
-            if osz > csz:
-                data = decomp(comp, data, osz)
-            if len(data) != osz:
-                raise FmtErr("segment size wrong")
-            if cksum(ckalg, data) != want_ck:
-                raise FmtErr("checksum wrong")
-            out.write(data)
-            if out.tell() >= orig:
+            seg_start = plain_pos
+            plain_pos += osz
+            # Segments fully before range_off: segment MAC already
+            # verified above; skip decomp/checksum/write entirely.
+            if not (range_off is not None and plain_pos <= range_off):
+                if written_origin is None:
+                    written_origin = seg_start
+                if osz > csz:
+                    data = decomp(comp, data, osz)
+                if len(data) != osz:
+                    raise FmtErr("segment size wrong")
+                if cksum(ckalg, data) != want_ck:
+                    raise FmtErr("checksum wrong")
+                out.write(data)
+            if plain_pos >= orig:
                 padstart = f.tell()
                 if arc > padstart and not hmac.compare_digest(
                         hmac.digest(padkey, blob[padstart:arc], "sha256"), nmac):
                     raise FmtErr("padding auth failed")
-                full = out.getvalue()[:orig]
-                if range_off is not None:
-                    if range_size is None:
-                        return full[range_off:]
-                    return full[range_off:range_off + range_size]
-                return full
+                if written_origin is None:
+                    return b""
+                written = bytes(out.getbuffer())
+                if range_off is None:
+                    return written[:orig - written_origin]
+                lo = range_off - written_origin
+                if range_size is None:
+                    return written[lo:]
+                return written[lo:lo + range_size]
         cmac = nmac
         ci += 1
+
+
+def decrypt_aea(blob, symkey=None, recip_priv=None, password=None, sign_pub=None,
+                range_off=None, range_size=None):
+    (f, hdr, prof, sstr, auth, sig_start, sig, sig_end, pub,
+     salt, rmac, rdata, cmac, prologue_end) = _decrypt_prologue(blob)
+    sender, recip, spub, symkey, salt = _resolve_symkey(
+        prof, sstr, pub, salt, symkey, recip_priv, password, sign_pub)
+    info = _amk_info(bytes(hdr[4:8]), sender, recip, spub)
+    kd = KD(hkdf(32, symkey, info, salt), KEY_SIZE[prof])
+    _verify_signature(prof, blob, sig, sig_start, sig_end,
+                      prologue_end, kd, spub)
+    return _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
+                             prologue_end, range_off, range_size)
 
 
 COMP_ENC = {"none": "-", "zlib": "z", "lzma": "x", "lz4": "4",
@@ -412,31 +493,27 @@ def comp_enc(alg, data):
     if alg == "-":
         return data
     if alg == "z":
-        return zlib.compress(data)
+        return zlib.compress(bytes(data))
     if alg == "x":
-        return lzma.compress(data)
+        return lzma.compress(bytes(data))
     if alg == "4":
         # binding prepends u32LE uncompressed size; oracle stores raw block
-        return lz4.block.compress(data)[4:]
+        if len(data) == 0:
+            return b""
+        compd = lz4.block.compress(bytes(data))
+        if len(compd) < 4:
+            raise FmtErr("lz4 encode failed")
+        return compd[4:]
     if alg == "e":
-        tool = os.environ.get("LZFSE_BIN", "")
-        if not tool:
-            raise FmtErr("lzfse needs LZFSE_BIN (own-built lzfse CLI)")
-        rc, out = _tool_file_run([tool, "-encode", "-i", "{in}", "-o", "{out}"],
-                                   data, "lzfse tool failed", "lzfse-in-")
-        if rc != 0:
-            raise FmtErr("lzfse encode failed")
-        return out
+        if len(data) == 0:
+            return b""
+        return _cap_encode(0x801, data, "lzfse encode failed")
     raise FmtErr("codec %r has no encoder in v1" % alg)
 
 
 def enc_ver(key, data, salt):
     # mirror of dec_ver: MAC covers stored bytes (ciphertext when ks == 80)
-    if len(key) == 80:
-        e = Cipher(algorithms.AES(key[32:64]), modes.CTR(key[64:])).encryptor()
-        stored = e.update(data) + e.finalize()
-    else:
-        stored = data
+    stored = _crypt(key, data, True)
     return stored, mac(key[:32], stored, salt)
 
 
@@ -449,8 +526,14 @@ def _encrypt_validate(profile, alg, checksum, block_size, padding):
         raise FmtErr("bad checksum")
     comp = COMP_ENC[alg]
     ckalg = CKSUM_ENC[checksum]
-    if block_size <= 0:
+    if comp in ("b", "m"):
+        # advertised in COMP_ENC but no encoder: fail upfront at
+        # validation, not deep inside segment compression.
+        raise FmtErr("codec %r has no encoder in v1" % alg)
+    if block_size <= 0 or block_size > 0xFFFFFFFF:
         raise FmtErr("bad block size")
+    # oracle/C clamp segment size up to AEAD_MIN_SEG_SIZE (16384)
+    block_size = max(block_size, 16384)
     if isinstance(padding, str):
         if padding not in ("none", "0"):
             raise FmtErr("bad padding (adaptive unsupported in v1)")
@@ -463,19 +546,23 @@ def _encrypt_validate(profile, alg, checksum, block_size, padding):
         raise FmtErr("bad padding")
     sstr = 0
     ks = KEY_SIZE[profile]
-    return comp, ckalg, padq, sstr, ks
+    return comp, ckalg, padq, sstr, ks, block_size
 
 
 def _encrypt_profile_keys(profile, sign_priv, recip_pub, eph_priv,
                             symkey, password):
     sender = recip = spub = None
+    sp = None
     pub = b""
     if profile == 0:
         if sign_priv is None:
             raise FmtErr("sign_priv required")
         sp = load_priv(sign_priv, "sign_priv")
         spub = sp.public_key()
-        symkey = os.urandom(32)
+        if symkey is None:
+            symkey = os.urandom(32)
+        elif len(symkey) != 32:
+            raise FmtErr("symmetric key required (32B)")
         pub = symkey
     elif profile in (1, 2):
         if symkey is None or len(symkey) != 32:
@@ -483,7 +570,8 @@ def _encrypt_profile_keys(profile, sign_priv, recip_pub, eph_priv,
         if profile == 2:
             if sign_priv is None:
                 raise FmtErr("sign_priv required")
-            spub = load_priv(sign_priv, "sign_priv").public_key()
+            sp = load_priv(sign_priv, "sign_priv")
+            spub = sp.public_key()
     elif profile in (3, 4):
         if recip_pub is None:
             raise FmtErr("recipient_pub required")
@@ -498,12 +586,13 @@ def _encrypt_profile_keys(profile, sign_priv, recip_pub, eph_priv,
         if profile == 4:
             if sign_priv is None:
                 raise FmtErr("sign_priv required")
-            spub = load_priv(sign_priv, "sign_priv").public_key()
+            sp = load_priv(sign_priv, "sign_priv")
+            spub = sp.public_key()
     elif profile == 5:
         check_password(password)
     else:
         raise FmtErr("bad profile")  # unreachable (KEY_SIZE gate)
-    return sender, recip, spub, pub, symkey
+    return sender, recip, spub, pub, symkey, sp
 
 
 def _encrypt_salt_kd(profile, salt, password, sstr, sender, recip,
@@ -518,11 +607,7 @@ def _encrypt_salt_kd(profile, salt, password, sstr, sender, recip,
         symkey = scrypt_key(password, ext[:32], SCRYPT_N[sstr])
         kdsalt = ext[32:]
 
-    info = b"AEA_AMK" + bytes([profile & 0xFF, (profile >> 8) & 0xFF,
-                               (profile >> 16) & 0xFF, sstr])
-    for k in (sender, recip, spub):
-        if k is not None:
-            info += x962(k)
+    info = _amk_info(_prof4(profile, sstr), sender, recip, spub)
     main = hkdf(32, symkey, info, kdsalt)
     kd = KD(main, ks)
     return salt, main, kd
@@ -536,12 +621,15 @@ def _encrypt_check_macs(nmacs, smacs):
 
 
 def _encrypt_precompress(data, block_size, comp, ckalg):
-    # segment pre-compress (sizes fix padstart before nmac chain)
-    segs = [data[i:i + block_size] for i in range(0, len(data), block_size)] \
+    # segment pre-compress (sizes fix padstart before nmac chain);
+    # segper defined first so ncl derives from it (no magic 256 dup).
+    # Segments are memoryview slices: no per-segment data copies.
+    segper = 256
+    mv = memoryview(data)
+    segs = [mv[i:i + block_size] for i in range(0, len(data), block_size)] \
         if data else []
     nseg = len(segs)
-    ncl = (nseg + 255) // 256 if nseg else 0
-    segper = 256
+    ncl = (nseg + segper - 1) // segper if nseg else 0
     shsz = 8 + CKSUM_SIZE[ckalg]
     stored_segs = []
     for plain in segs:
@@ -554,8 +642,7 @@ def _encrypt_pad(auth, profile, pub, shsz, segper, ncl, stored_segs,
                padq, main, fixed_pad):
     auth_sz = len(auth)
     siglen = SIG_SIZE[profile]
-    publen = len(pub)
-    prologue_end = 12 + auth_sz + siglen + publen + 32 + 32 + 48 + 32
+    prologue_end = _prologue_len(profile, auth_sz)
     hdrlen = shsz * segper + 32 + 32 * segper
     padstart = prologue_end + ncl * hdrlen + sum(len(s) for s in stored_segs)
     if padq:
@@ -604,12 +691,14 @@ def _encrypt_forward(kd, ncl, shsz, segper, smacs, nmacs, segs,
                 encd, tagm = enc_ver(sk, stored, b"")
                 if smacs is None:
                     sms[32 * i:32 * (i + 1)] = tagm
+                elif tagm != bytes(sms[32 * i:32 * (i + 1)]):
+                    raise FmtErr("smacs mismatch")
                 segblobs.append(encd)
             else:
                 tab[shsz * i:shsz * (i + 1)] = struct.pack("<II", 0, 0) + \
                     bytes(CKSUM_SIZE[ckalg])
-                if smacs is None:
-                    sms[32 * i:32 * (i + 1)] = os.urandom(32)
+                # dummy sms slots stay zero-filled (bytearray init):
+                # stored verbatim and read back as header-MAC salt.
         if nmacs is not None:
             if len(nmacs) < 32 * (ci + 1):
                 raise FmtErr("nmacs too short")
@@ -646,7 +735,13 @@ def _encrypt_reverse(fwd, ncl, padlen, pad, padkey):
         clusters.append((sh_stored, nmac, sms_b, segblobs))
     clusters.reverse()
     if cmac is None:
-        cmac = os.urandom(32)
+        # ncl==0 (empty input): cmac must be the pad-auth value the
+        # decrypt side recomputes, else empty+padding output is
+        # self-incompatible (pad hmac check fails on own decrypt).
+        if padlen:
+            cmac = hmac.digest(padkey, pad, "sha256")
+        else:
+            cmac = os.urandom(32)
     return clusters, cmac
 
 
@@ -658,16 +753,14 @@ def _encrypt_root(kd, data, arc, block_size, segper, comp, ckalg,
     return rdata_stored, rmac
 
 
-def _encrypt_sign(profile, sign_priv, sstr, auth_sz, auth, siglen, pub,
+def _encrypt_sign(profile, sp, sstr, auth_sz, auth, siglen, pub,
                   salt, rmac, rdata_stored, cmac, kd):
-    # signature over prologue with zeroed sig field
+    # signature over prologue with zeroed sig field; sp is the
+    # private key already loaded in _encrypt_profile_keys (no reload)
     if profile in (0, 2, 4):
-        if sign_priv is None:
+        if sp is None:
             raise FmtErr("sign_priv required")
-        sp = load_priv(sign_priv, "sign_priv")
-        pro = b"AEA1" + bytes([profile & 0xFF, (profile >> 8) & 0xFF,
-                               (profile >> 16) & 0xFF, sstr]) + \
-            struct.pack("<I", auth_sz) + auth + bytes(siglen) + pub + \
+        pro = _hdr12(profile, sstr, auth_sz) + auth + bytes(siglen) + pub + \
             salt + rmac + rdata_stored + cmac
         der = sp.sign(pro, ec.ECDSA(hashes.SHA256()))
         if len(der) > siglen - (32 if profile != 0 else 0):
@@ -687,21 +780,22 @@ def _encrypt_assemble(profile, sstr, auth_sz, auth, sig, pub, salt, rmac,
                       rdata_stored, cmac, prologue_end, clusters,
                       padstart, padlen, pad, arc):
     out = io.BytesIO()
-    out.write(b"AEA1" + bytes([profile & 0xFF, (profile >> 8) & 0xFF,
-                               (profile >> 16) & 0xFF, sstr]) +
-              struct.pack("<I", auth_sz) + auth + sig + pub + salt +
+    out.write(_hdr12(profile, sstr, auth_sz) + auth + sig + pub + salt +
               rmac + rdata_stored + cmac)
-    assert out.tell() == prologue_end
+    if out.tell() != prologue_end:
+        raise FmtErr("internal layout")
     for (sh_stored, nmac, sms, segblobs) in clusters:
         out.write(sh_stored)
         out.write(nmac)
         out.write(sms)
         for s in segblobs:
             out.write(s)
-    assert out.tell() == padstart
+    if out.tell() != padstart:
+        raise FmtErr("internal layout")
     if padlen:
         out.write(pad)
-    assert out.tell() == arc
+    if out.tell() != arc:
+        raise FmtErr("internal layout")
     return out.getvalue()
 
 
@@ -709,15 +803,19 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
                 sign_priv=None, alg="none", block_size=1 << 20,
                 checksum="sha256", padding="none", auth=b"", salt=None,
                 nmacs=None, smacs=None, eph_priv=None, fixed_pad=None):
-    comp, ckalg, padq, sstr, ks = _encrypt_validate(
+    comp, ckalg, padq, sstr, ks, block_size = _encrypt_validate(
         profile, alg, checksum, block_size, padding)
-    sender, recip, spub, pub, symkey = _encrypt_profile_keys(
+    sender, recip, spub, pub, symkey, sp = _encrypt_profile_keys(
         profile, sign_priv, recip_pub, eph_priv, symkey, password)
     salt, main, kd = _encrypt_salt_kd(
         profile, salt, password, sstr, sender, recip, spub, symkey, ks)
     _encrypt_check_macs(nmacs, smacs)
     segs, nseg, ncl, segper, shsz, stored_segs = _encrypt_precompress(
         data, block_size, comp, ckalg)
+    if smacs is not None and len(smacs) < 32 * segper * ncl:
+        raise FmtErr("smacs too short")
+    if nmacs is not None and len(nmacs) < 32 * ncl:
+        raise FmtErr("nmacs too short")
     (auth_sz, siglen, prologue_end, padstart, padlen, arc, padkey,
      pad) = _encrypt_pad(
         auth, profile, pub, shsz, segper, ncl, stored_segs, padq, main,
@@ -729,7 +827,7 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
     rdata_stored, rmac = _encrypt_root(
         kd, data, arc, block_size, segper, comp, ckalg, cmac, auth)
     sig = _encrypt_sign(
-        profile, sign_priv, sstr, auth_sz, auth, siglen, pub, salt, rmac,
+        profile, sp, sstr, auth_sz, auth, siglen, pub, salt, rmac,
         rdata_stored, cmac, kd)
     return _encrypt_assemble(
         profile, sstr, auth_sz, auth, sig, pub, salt, rmac, rdata_stored,
@@ -739,14 +837,27 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
 def archive_id(blob):
     if len(blob) < 12 or blob[:4] != b"AEA1":
         raise FmtErr("bad magic")
-    prof = blob[4] | (blob[5] << 8) | (blob[6] << 16)
+    prof = _parse_prof(blob[4:7])
     if prof not in KEY_SIZE:
         raise FmtErr("bad profile")
     (auth_sz,) = struct.unpack("<I", blob[8:12])
-    n = 12 + auth_sz + SIG_SIZE[prof] + PUB_SIZE[prof] + 32 + 32 + 48 + 32
+    n = _prologue_len(prof, auth_sz)
     if len(blob) < n:  # oracle id requires FULL prologue (156+authsize; trunc FAILs)
         raise FmtErr("truncated prologue")
     return hashlib.sha256(blob[:n]).digest()
+
+
+def _decode_prefixed(payload, kind):
+    # empty payloads and malformed hex/base64 are FmtErr ("key invalid",
+    # C mirror), never raw ValueError/binascii escapes (bed6b Jaead Q1).
+    if not payload:
+        raise FmtErr("key invalid")
+    try:
+        if kind == "hex":
+            return bytes.fromhex(payload)
+        return base64.b64decode(payload, validate=True)
+    except (ValueError, base64.binascii.Error):
+        raise FmtErr("key invalid") from None
 
 
 def read_key_file(path):
@@ -758,17 +869,17 @@ def read_key_file(path):
         return raw
     c = t.rstrip("\r\n")
     if c.startswith("hex:"):
-        return bytes.fromhex(c[4:])
+        return _decode_prefixed(c[4:], "hex")
     if c.startswith("base64:"):
-        return base64.b64decode(c[7:])
+        return _decode_prefixed(c[7:], "base64")
     return raw
 
 
 def parse_key_value(val):
     if val.startswith("hex:"):
-        return bytes.fromhex(val[4:])
+        return _decode_prefixed(val[4:], "hex")
     if val.startswith("base64:"):
-        return base64.b64decode(val[7:])
+        return _decode_prefixed(val[7:], "base64")
     raise FmtErr("key-value must be hex:... or base64:... (oracle rejects bare)")
 
 
@@ -783,32 +894,169 @@ def parse_size(s):
     return n
 
 
+def _strip_one_eol(raw):
+    if raw.endswith(b"\r\n"):
+        return raw[:-2]
+    if raw.endswith(b"\n") or raw.endswith(b"\r"):
+        return raw[:-1]
+    return raw
+
+
 def load_key_args(a, recip_name, sign_name):
     """Shared encrypt/decrypt key loading -> (symkey, pw, recip, sign).
-    key-file then key-value (later wins), password then password-file."""
+    key-file then key-value (later wins), password then password-file.
+    Empty-string flag values are errors at the flag, not silently
+    ignored (is-not-None checks)."""
     symkey = recip = pw = sign = None
-    if a.key:
+    if a.key is not None:
+        if not a.key:
+            raise FmtErr("empty key path")
         symkey = read_key_file(a.key)
-    if a.key_value:
+    if a.key_value is not None:
         symkey = parse_key_value(a.key_value)
-    if a.password:
+    if a.password is not None:
         pw = a.password
-    if a.password_file:
+    if a.password_file is not None:
+        if not a.password_file:
+            raise FmtErr("empty password-file path")
         with open(a.password_file, "rb") as fh:
-            praw = fh.read()
-        try:
-            pw = praw.decode().rstrip("\r\n")
-        except UnicodeDecodeError:
-            raise FmtErr("password file not text")
+            praw = _strip_one_eol(fh.read())
+        # Raw bytes, no text gate (C load_password_file mirror);
+        # empty file -> pw stays None -> "password required" downstream.
+        if praw:
+            pw = praw.decode("utf-8", "surrogateescape")
     recip_path = getattr(a, recip_name, None)
-    if recip_path:
+    if recip_path is not None:
+        if not recip_path:
+            raise FmtErr("empty key path")
         with open(recip_path, "rb") as fh:
             recip = fh.read()
     sign_path = getattr(a, sign_name, None)
-    if sign_path:
+    if sign_path is not None:
+        if not sign_path:
+            raise FmtErr("empty key path")
         with open(sign_path, "rb") as fh:
             sign = fh.read()
     return symkey, pw, recip, sign
+
+
+
+class _AuthTok(argparse.Action):
+    """Record auth-data tokens in argv order (single ordered list):
+    argparse append lists would lose key/value interleaving."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        toks = getattr(namespace, "auth_toks", None)
+        if toks is None:
+            toks = []
+            namespace.auth_toks = toks
+        kind = {"--auth-data": "file", "--auth-data-key": "key",
+                "--auth-data-value": "value"}[option_string]
+        toks.append((kind, values))
+
+
+def _auth_from_tokens(tokens):
+    auth = b""
+    pending_key = None
+    held_value = None
+
+    def kv(k, v):
+        kb = k.encode() + b"\x00"
+        return struct.pack("<I", 4 + len(kb) + len(v)) + kb + v
+
+    for kind, payload in tokens:
+        if kind == "value":
+            v = parse_key_value(payload)
+            if pending_key is not None:
+                auth += kv(pending_key, v)
+                pending_key = None
+            elif held_value is None:
+                held_value = v
+            else:
+                auth += held_value
+                held_value = v
+        elif kind == "key":
+            if held_value is not None and pending_key is None:
+                # value-before-key (aae-cli forwarding order): pair them
+                auth += kv(payload, held_value)
+                held_value = None
+            else:
+                if pending_key is not None:
+                    raise FmtErr("auth-data-key without following value")
+                if held_value is not None:
+                    auth += held_value
+                    held_value = None
+                pending_key = payload
+        else:  # file
+            if held_value is not None:
+                auth += held_value
+                held_value = None
+            with open(payload, "rb") as fh:
+                auth += fh.read()
+    if pending_key is not None:
+        raise FmtErr("auth-data-key without following value")
+    if held_value is not None:
+        auth += held_value
+    return auth
+
+
+def _write_output(path, out):
+    # temp in same dir + os.replace: a failed/partial write never
+    # leaves a truncated file at the target path.
+    if path is None:
+        sys.stdout.buffer.write(out)
+        return
+    d = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".aead-out-", dir=d)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(out)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _read_input(a):
+    if a.cmd == "id":
+        with open(a.i, "rb") as fh:
+            return fh.read(), None
+    if a.i is None:  # absent = stdin (oracle); "-" = literal file
+        content = sys.stdin.buffer.read()
+        return content, content
+    with open(a.i, "rb") as fh:
+        content = fh.read()
+    return content, content
+
+
+def _encrypt_cmd(a, data):
+    symkey, pw, recip_pub, sign_priv = load_key_args(
+        a, "recipient_pub", "sign_priv")
+    auth = _auth_from_tokens(a.auth_toks or [])
+    out = encrypt_aea(
+        data, a.profile, symkey, pw, recip_pub, sign_priv, a.a,
+        parse_size(a.b), a.checksum, parse_size(a.padding)
+        if a.padding not in ("none", "adaptive") else a.padding,
+        auth,
+        parse_key_value(a.fixed_salt) if a.fixed_salt else None,
+        parse_key_value(a.fixed_nmac) if a.fixed_nmac else None,
+        parse_key_value(a.fixed_smacs) if a.fixed_smacs else None,
+        parse_key_value(a.fixed_eph) if a.fixed_eph else None,
+        parse_key_value(a.fixed_pad) if a.fixed_pad else None)
+    _write_output(a.o, out)
+    return 0
+
+
+def _decrypt_cmd(a, blob):
+    symkey, pw, recip, spub = load_key_args(
+        a, "recipient_priv", "sign_pub")
+    out = decrypt_aea(blob, symkey, recip, pw, spub,
+                      a.range_offset, a.range_size)
+    _write_output(a.o, out)
+    return 0
 
 
 def main(argv):
@@ -841,9 +1089,9 @@ def main(argv):
     e.add_argument("-b", default="1m")
     e.add_argument("--checksum", default="sha256")
     e.add_argument("--padding", default="none")
-    e.add_argument("--auth-data", action="append", default=[])
-    e.add_argument("--auth-data-value", action="append", default=[])
-    e.add_argument("--auth-data-key", action="append", default=[])
+    e.add_argument("--auth-data", action=_AuthTok, dest="auth_toks", default=None)
+    e.add_argument("--auth-data-value", action=_AuthTok, dest="auth_toks", default=None)
+    e.add_argument("--auth-data-key", action=_AuthTok, dest="auth_toks", default=None)
     e.add_argument("--fixed-salt", default=None)  # hex: (test-only determinism)
     e.add_argument("--fixed-nmac", default=None)  # hex: (test-only)
     e.add_argument("--fixed-smacs", default=None)  # hex: (test-only)
@@ -852,68 +1100,15 @@ def main(argv):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "id":
-            with open(a.i, "rb") as fh:
-                blob = fh.read()
+            blob, _data = _read_input(a)
             sys.stdout.write(archive_id(blob).hex() + "\n")
             return 0
-        if a.i is None and a.cmd == "decrypt":
-            blob = sys.stdin.buffer.read()
-        elif a.i is None and a.cmd == "encrypt":
-            data = sys.stdin.buffer.read()
-        else:
-            with open(a.i, "rb") as fh:
-                blob = fh.read()
-            if a.cmd == "encrypt":
-                data = blob
+        blob, data = _read_input(a)
         if a.cmd == "encrypt":
-            symkey, pw, recip_pub, sign_priv = load_key_args(
-                a, "recipient_pub", "sign_priv")
-            auth = b""
-            for f in a.auth_data:
-                with open(f, "rb") as fh:
-                    auth += fh.read()
-            # kv entries pair positionally: each --auth-data-key applies to
-            # the next --auth-data-value (oracle: key must precede value).
-            vi = 0
-            for k in a.auth_data_key:
-                if vi >= len(a.auth_data_value):
-                    raise FmtErr("auth-data-key without following value")
-                v = parse_key_value(a.auth_data_value[vi])
-                kb = k.encode() + b"\x00"
-                auth += struct.pack("<I", 4 + len(kb) + len(v)) + kb + v
-                vi += 1
-            for v in a.auth_data_value[vi:]:
-                auth += parse_key_value(v)
-            out = encrypt_aea(
-                data, a.profile, symkey, pw, recip_pub, sign_priv, a.a,
-                parse_size(a.b), a.checksum, parse_size(a.padding)
-                if a.padding not in ("none", "adaptive") else a.padding,
-                auth,
-                parse_key_value(a.fixed_salt) if a.fixed_salt else None,
-                parse_key_value(a.fixed_nmac) if a.fixed_nmac else None,
-                parse_key_value(a.fixed_smacs) if a.fixed_smacs else None,
-                parse_key_value(a.fixed_eph) if a.fixed_eph else None,
-                parse_key_value(a.fixed_pad) if a.fixed_pad else None)
-            if a.o is None:
-                sys.stdout.buffer.write(out)
-            else:
-                with open(a.o, "wb") as fh:
-                    fh.write(out)
-            return 0
-        symkey, pw, recip, spub = load_key_args(
-            a, "recipient_priv", "sign_pub")
-        out = decrypt_aea(blob, symkey, recip, pw, spub,
-                           a.range_offset, a.range_size)
-        if a.o is None:
-            sys.stdout.buffer.write(out)
-        else:
-            with open(a.o, "wb") as fh:
-                fh.write(out)
-        return 0
-    except FmtErr as e:
-        sys.stderr.write("aead: %s\n" % e)
-        return 1
-    except OSError as e:
+            return _encrypt_cmd(a, data)
+        return _decrypt_cmd(a, blob)
+    except (FmtErr, OSError, ValueError, struct.error,
+            AssertionError) as e:
         sys.stderr.write("aead: %s\n" % e)
         return 1
 

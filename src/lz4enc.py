@@ -63,21 +63,29 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
     Per-block independent streams (mb): table resets at each block
     start; rescan/finality are block-relative (block-first chunk
     behaves like ci=0: no rescan)."""
+    if blocksize < 1:
+        raise ValueError("bad blocksize %r (want >=1)" % (blocksize,))
     chunks = []
     nblk = (len(inner) + blocksize - 1) // blocksize or 1
 
     def BKT(b4):
         return H(b4) >> 1
 
-    def lookup(gpos):
-        bkt = table.get(BKT(inner[gpos:gpos + 4]))
+    def lookup2(gpos, g=None):
+        # -> (occ|None, bucket, gram4); gram sliced once per call.
+        if g is None:
+            g = inner[gpos:gpos + 4]
+        bkt_h = BKT(g)
+        bkt = table.get(bkt_h)
         if not bkt:
-            return None
-        g = inner[gpos:gpos + 4]
+            return None, bkt_h, g
         for (gram, occ) in bkt:
             if gram == g and 0 < gpos - occ <= 65535:
-                return occ
-        return None
+                return occ, bkt_h, g
+        return None, bkt_h, g
+
+    def lookup(gpos):
+        return lookup2(gpos)[0]
 
     def tput(gpos, gram):
         b = BKT(gram)
@@ -85,7 +93,7 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
         if bkt is None:
             table[b] = [(gram, gpos)]
             return
-        for i, (gr, oc) in enumerate(bkt):
+        for i, (gr, _oc) in enumerate(bkt):
             if gr == gram:
                 del bkt[i]
                 bkt.append((gram, gpos))
@@ -115,6 +123,7 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
             #   prior universal-126): s1 ABC-repeat refused at rem44.
             FBOUND = base + n - 125
             BBOUND = base + n - 122
+            LIM = base + n - 121
             out = bytearray()
             anchor = 0
             ip = 0
@@ -140,7 +149,8 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
                     rseed = occ is None and ip == 0 and bci >= 1
                     # chunk-start tail rescan (miss-only): at ip==0 of
                     # chunk bci>=1 with table miss, scan prev tail
-                    # [gpos-8,gpos-5] nearest-first for 4B match.
+                    # offsets 4..8 nearest-first (range gpos-4..gpos-8)
+                    # for 4B match; offset-4 candidate included.
                     # bed-derived (bis c2-pos0 needs c1-end-8; +1/-0).
                     # block-relative: no rescan at block starts (mb).
                     if rseed:
@@ -150,7 +160,6 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
                                     bytes(inner[_o:_o + 4]) == _g:
                                 occ = _o
                                 break
-                LIM = base + n - 121
                 if occ is not None:
                     # u64 extension: 1st u64 unconditional; rest iff
                     # dst+8 <= LIM (C=121 proven 4836/4836 single).
@@ -168,8 +177,8 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
                                     inner[gpos + ml] == inner[occ + ml]:
                                 ml += 1
                             break
-                        if inner[dst:dst + 8] == \
-                                inner[dst - off:dst - off + 8]:
+                        if struct.unpack_from("<Q", inner, dst)[0] == \
+                                struct.unpack_from("<Q", inner, dst - off)[0]:
                             ml += 8
                             dst += 8
                             first = False
@@ -198,14 +207,14 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
                         put(gpos + 8)
                     # ends iff next has literals (self-consistent lookahead)
                     if mend - base < n - 12:
-                        if lookup(mend) is None:
+                        _occ_m, s, _gm = lookup2(mend)
+                        if _occ_m is None:
                             e2, e1 = mend - 2, mend - 1
                             # would ends-insertion flip mend to a hit?
-                            s = BKT(inner[mend:mend + 4])
                             flip = False
                             for e in (e2, e1):
                                 if e > gpos + 1 and BKT(inner[e:e + 4]) == s and \
-                                        inner[e:e + 4] == inner[mend:mend + 4]:
+                                        inner[e:e + 4] == _gm:
                                     flip = True
                             if not flip:
                                 if e2 > gpos + 1:
@@ -228,8 +237,14 @@ def wrap_pbz4(inner, blocksize=DEFAULT_BLOCK, chunks=None):
     64KB-chunk bv41/bv4- + bv4$) iff c0*16 <= u*15 else raw store.
     Per chunk: bv41 iff blk < unc else bv4-. chunks: prebuilt [(n,blk)]
     (else lz4_encode(inner, blocksize=blocksize))."""
+    if blocksize < 1:
+        raise ValueError("bad blocksize %r (want >=1)" % (blocksize,))
     if chunks is None:
         chunks = lz4_encode(inner, blocksize=blocksize)
+    elif any(n < 0 for n, _ in chunks) or \
+            sum(n for n, _ in chunks) != len(inner):
+        raise ValueError("chunks sum mismatch: want sum(n)==len(inner)=%d"
+                         % len(inner))
     # regroup 64KB chunks into bs blocks (last block = rest)
     blocks = []
     cur = []
@@ -246,7 +261,6 @@ def wrap_pbz4(inner, blocksize=DEFAULT_BLOCK, chunks=None):
     if not blocks:
         blocks = [[(0, b"")]]
     # per block: framed payload (chunk frames + bv4$) vs raw store
-    out = []
     base = 0
     framed_blocks = []
     for chs in blocks:
