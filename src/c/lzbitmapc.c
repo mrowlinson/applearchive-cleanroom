@@ -424,56 +424,44 @@ static void be32(uint8_t **pp, uint32_t v) {
 
 static const uint8_t kTrailer[6] = {0x06, 0x00, 0x00, 0x00, 0x00, 0x00};
 
-uint8_t *zbm_encode_literal(const uint8_t *d, size_t n, size_t *on,
-                            char *err, size_t errcap) {
-    char rsn[256];
-    if (lzbitmap_refuse(d, n, rsn, sizeof rsn)) {
-        snprintf(err, errcap, "%s", rsn);
-        return NULL;
-    }
-    uint8_t *o;
-    if (n == 0) {
-        o = malloc(10);
-        if (!o) {
-            fprintf(stderr, "lzbitmap: out of memory\n");
-            exit(1);
-        }
-        memcpy(o, "ZBM\x09", 4);
-        u16le(o + 4, 6);
-        o[6] = 0x00;
-        u16le(o + 7, 0);
-        o[9] = 0x00;
-        *on = 10;
-        return o;
-    }
-    if (n <= ZBM_CHUNK) {
-        o = malloc(16 + n);
-        if (!o) {
-            fprintf(stderr, "lzbitmap: out of memory\n");
-            exit(1);
-        }
-        memcpy(o, "ZBM\x09", 4);
-        u16le(o + 4, (unsigned)(n + 6));
-        o[6] = 0x00;
-        u16le(o + 7, (unsigned)n);
-        o[9] = 0x00;
-        memcpy(o + 10, d, n);
-        memcpy(o + 10 + n, kTrailer, 6);
-        *on = 16 + n;
-        return o;
-    }
-    /* chunked: 10 + (n+6 trailer) */
+/* literal-stream size for n (EN-07): matches the emit layout. */
+static size_t zbm_literal_size(size_t n) {
+    if (n == 0) return 10;
+    if (n <= ZBM_CHUNK) return 16 + n;
     size_t total = 10 + n;
     for (size_t i = ZBM_CHUNK; i < n; i += ZBM_CHUNK) total += 6;
     total += 6;
-    o = malloc(total);
-    if (!o) {
-        fprintf(stderr, "lzbitmap: out of memory\n");
-        exit(1);
-    }
-    uint8_t *p = o;
+    return total;
+}
+
+/* write the literal stream for d[0..n) into out (must hold
+ * zbm_literal_size(n) bytes); returns bytes written. */
+static size_t zbm_emit_literal(const uint8_t *d, size_t n, uint8_t *out) {
+    uint8_t *p = out;
     memcpy(p, "ZBM\x09", 4);
     p += 4;
+    if (n == 0) {
+        u16le(p, 6);
+        p += 2;
+        *p++ = 0x00;
+        u16le(p, 0);
+        p += 2;
+        *p++ = 0x00;
+        return (size_t)(p - out);
+    }
+    if (n <= ZBM_CHUNK) {
+        u16le(p, (unsigned)(n + 6));
+        p += 2;
+        *p++ = 0x00;
+        u16le(p, (unsigned)n);
+        p += 2;
+        *p++ = 0x00;
+        memcpy(p, d, n);
+        p += n;
+        memcpy(p, kTrailer, 6);
+        p += 6;
+        return (size_t)(p - out);
+    }
     u16le(p, ZBM_CHUNK + 6);
     p += 2;
     *p++ = 0x00;
@@ -495,7 +483,22 @@ uint8_t *zbm_encode_literal(const uint8_t *d, size_t n, size_t *on,
     }
     memcpy(p, kTrailer, 6);
     p += 6;
-    *on = (size_t)(p - o);
+    return (size_t)(p - out);
+}
+
+uint8_t *zbm_encode_literal(const uint8_t *d, size_t n, size_t *on,
+                            char *err, size_t errcap) {
+    char rsn[256];
+    if (lzbitmap_refuse(d, n, rsn, sizeof rsn)) {
+        snprintf(err, errcap, "%s", rsn);
+        return NULL;
+    }
+    uint8_t *o = malloc(zbm_literal_size(n));
+    if (!o) {
+        fprintf(stderr, "lzbitmap: out of memory\n");
+        exit(1);
+    }
+    *on = zbm_emit_literal(d, n, o);
     return o;
 }
 
@@ -504,51 +507,38 @@ uint8_t *lzbitmap_wrap_pbzb(const uint8_t *inner, size_t ilen,
                             char *err, size_t errcap) {
     size_t nb = (ilen + blocksize - 1) / blocksize;
     if (nb == 0) nb = 1;
-    uint8_t **pay = calloc(nb, sizeof *pay);
-    size_t *ul = calloc(nb, sizeof *ul);
-    size_t *cl = calloc(nb, sizeof *cl);
-    if (!pay || !ul || !cl) {
+    size_t *ul = malloc(nb * sizeof *ul);
+    size_t *cl = malloc(nb * sizeof *cl);
+    if (!ul || !cl) {
         fprintf(stderr, "lzbitmap: out of memory\n");
         exit(1);
     }
     size_t total = 12 + 16 * nb; /* prefix + one 16B header per block */
+    /* Pass 1 (EN-07): refusal verdict + 15/16 store decision per
+     * block from sizes only; no payload is materialized. The store
+     * rule is unchanged: stored wins iff cn*16 > m*15. */
     for (size_t i = 0; i < nb; i++) {
         size_t off = i * blocksize;
         size_t m = (ilen > off) ? ilen - off : 0;
         if (m > blocksize) m = blocksize;
         ul[i] = m;
-        size_t cn = 0;
-        uint8_t *cf =
-            zbm_encode_literal(inner + off, m, &cn, err, errcap);
-        if (!cf) {
-            for (size_t k = 0; k < i; k++) free(pay[k]);
-            free(pay);
+        if (lzbitmap_refuse(inner + off, m, err, errcap)) {
             free(ul);
             free(cl);
             return NULL;
         }
-        if ((uint64_t)cn * 16 > (uint64_t)m * 15) {
-            /* 15/16 store rule: stored form wins ties */
-            free(cf);
-            cf = malloc(m ? m : 1);
-            if (!cf) {
-                fprintf(stderr, "lzbitmap: out of memory\n");
-                exit(1);
-            }
-            if (m) memcpy(cf, inner + off, m);
-            cn = m;
-        } else {
-            /* keep literal stream */
-        }
-        pay[i] = cf;
-        cl[i] = cn;
-        total += cn;
+        size_t cn = zbm_literal_size(m);
+        cl[i] = ((uint64_t)cn * 16 > (uint64_t)m * 15) ? m : cn;
+        total += cl[i];
     }
     uint8_t *o = malloc(total ? total : 1);
     if (!o) {
         fprintf(stderr, "lzbitmap: out of memory\n");
         exit(1);
     }
+    /* Pass 2: emit framing and payloads direct into out. Stored
+     * blocks copy the inner slice once; literal blocks emit their
+     * stream in place. No per-block payload buffers. */
     uint8_t *p = o;
     memcpy(p, "pbzb", 4);
     p += 4;
@@ -559,7 +549,14 @@ uint8_t *lzbitmap_wrap_pbzb(const uint8_t *inner, size_t ilen,
     be32(&p, 0);
     be32(&p, (uint32_t)cl[0]);
     for (size_t i = 0; i < nb; i++) {
-        memcpy(p, pay[i], cl[i]);
+        size_t off = i * blocksize;
+        size_t m = ul[i];
+        size_t cn = zbm_literal_size(m);
+        if ((uint64_t)cn * 16 > (uint64_t)m * 15) {
+            if (m) memcpy(p, inner + off, m);
+        } else {
+            zbm_emit_literal(inner + off, m, p);
+        }
         p += cl[i];
         if (i + 1 < nb) {
             be32(&p, 0);
@@ -567,9 +564,7 @@ uint8_t *lzbitmap_wrap_pbzb(const uint8_t *inner, size_t ilen,
             be32(&p, 0);
             be32(&p, (uint32_t)cl[i + 1]);
         }
-        free(pay[i]);
     }
-    free(pay);
     free(ul);
     free(cl);
     *on = total;
