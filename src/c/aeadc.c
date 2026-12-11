@@ -3174,11 +3174,13 @@ static size_t segwin_slots_for(size_t bs, int nnt, size_t *slotbytes) {
 
 /* ================= streaming pipeline (AE-10) =================
  * CLI-layer file->file fast paths only; the library whole-buffer API
- * above is unchanged (selftest/other callers). Encrypt spools
- * encrypted segments and per-cluster header material (ck+tab+sms)
- * to temp files in the OUTPUT directory, runs the reverse nmac pass
- * by seeking the meta spool backwards, then streams final assembly
- * into an output-dir temp and renames on success. Decrypt streams
+ * above is unchanged (selftest/other callers). Encrypt (P2
+ * spool-free) pwrites encrypted segments directly into the output
+ * temp at final archive offsets during the forward pass, spools
+ * only per-cluster meta (ck+tab+sms) in the OUTPUT directory, runs
+ * the reverse nmac pass by seeking the meta spool backwards and
+ * pwrites cluster headers, then pwrites prologue/pad and renames
+ * on success. Decrypt streams
  * cluster by cluster into the same temp+rename shape. The output
  * file therefore appears/replaces only on the success path, exactly
  * as when write_all ran only after a whole-buffer success (an
@@ -3342,19 +3344,15 @@ static int fread_exact(FILE *f, uint8_t *d, size_t n) {
 static int write_exact(FILE *f, const uint8_t *d, size_t n) {
     return n == 0 || fwrite(d, 1, n, f) == n;
 }
-static int wr_count(FILE *f, const void *p, size_t n, uint64_t *total) {
-    if (!write_exact(f, p, n)) return -1;
-    *total += n; return 0;
-}
-/* 0 ok, -1 short read, -2 short write. */
-static int copy_n(FILE *in, FILE *out, uint64_t n) {
-    uint8_t tmp[65536];
-    while (n) {
-        size_t want = n < sizeof tmp ? (size_t)n : sizeof tmp;
-        size_t got = fread(tmp, 1, want, in);
-        if (got != want) return -1;
-        if (fwrite(tmp, 1, got, out) != got) return -2;
-        n -= got;
+/* Positioned write for the spool-free encrypt assembly (P2): segment
+ * and header bytes land directly in the output temp at their final
+ * archive offsets. 0 ok, -1 short/failed write. */
+static int pwrite_exact(FILE *f, const uint8_t *d, size_t n, uint64_t off) {
+    size_t done = 0;
+    while (done < n) {
+        ssize_t w = pwrite(fileno(f), d + done, n - done, (off_t)(off + done));
+        if (w <= 0) return -1;
+        done += (size_t)w;
     }
     return 0;
 }
@@ -3588,20 +3586,31 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
     size_t siglen = SSZ[profile];
     char *odir = dir_of(outp);
     if (!odir) return fail("out of memory");
-    char *segpath = NULL, *metapath = NULL, *shpath = NULL;
-    FILE *segsp = mk_temp(odir, ".aae-seg-", &segpath, 0);
+    /* P2 spool-free layout: pass 1 pwrites encrypted segments into
+     * the output temp at final offsets (prologue + per-cluster
+     * headers interleaved); only the small per-cluster meta spool
+     * (ck/tab/sms, read backwards in the nmac pass) remains. */
+    size_t prologue_end0 = 12 + asz + siglen + publen + 32 + 32 + 48 + 32;
+    size_t hdrlen0 = shsz * segper + 32 + 32 * segper;
+    char *metapath = NULL, *outpath_t = NULL;
     FILE *metasp = mk_temp(odir, ".aae-meta-", &metapath, 0);
-    if (!segsp || !metasp) {
-        temp_close_unlink(segsp, segpath);
+    FILE *outf = mk_temp(odir, ".aae-out-", &outpath_t, 1);
+    if (!metasp || !outf) {
         temp_close_unlink(metasp, metapath);
+        if (outf) temp_close_unlink(outf, outpath_t);
+        else if (outpath_t) { unlink(outpath_t); free(outpath_t); }
         free(odir); return fail("cannot open %s", outp);
     }
+    uint64_t *cl_bytes = calloc(ncl ? ncl : 1, sizeof *cl_bytes);
+    uint64_t *cl_off = calloc(ncl ? ncl : 1, sizeof *cl_off);
     uint8_t *plainbuf = malloc(bs);
-    if (!plainbuf) {
-        temp_close_unlink(segsp, segpath);
+    if (!plainbuf || !cl_bytes || !cl_off) {
+        free(cl_bytes); free(cl_off); free(plainbuf);
         temp_close_unlink(metasp, metapath);
+        temp_close_unlink(outf, outpath_t);
         free(odir); return fail("out of memory");
     }
+    uint64_t outseg_off = prologue_end0;
     /* P4: windowed segment pool for the forward pass when threads>1;
      * threads==1 (and pool-alloc failure) keeps the serial loop. */
     int nnt = thr_resolve(o->threads);
@@ -3650,6 +3659,8 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
         size_t base_seg = cix * segper;
         size_t nsegc = nseg - base_seg < segper ? nseg - base_seg : segper;
         uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
+        outseg_off += hdrlen0; /* skip this cluster's header hole */
+        uint64_t cl_segsum0 = segsum;
         if (win) {
             /* P4 window: main reads in order into ring slots, workers
              * compute, main writes spool strictly in index order.
@@ -3686,11 +3697,11 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
                     memcpy(winerr, s->err, 256);
                     failed = 1; break;
                 }
-                if (!write_exact(segsp, s->encd, s->el)) {
+                if (pwrite_exact(outf, s->encd, s->el, outseg_off)) {
                     snprintf(winerr, sizeof winerr, "cannot write %s", outp);
                     failed = 1; break;
                 }
-                segsum += s->stdl;
+                segsum += s->stdl; outseg_off += s->stdl;
                 free(s->cd); free(s->encd); s->cd = NULL; s->encd = NULL;
                 segwin_release(win, i_w % nw_slots);
                 i_w++;
@@ -3737,13 +3748,14 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
                 memcpy(sms + 32 * i, o->smacs + 32 * gi, 32);
             else
                 memcpy(sms + 32 * i, tag, 32);
-            if (!write_exact(segsp, encd, el)) {
+            if (pwrite_exact(outf, encd, el, outseg_off)) {
                 free(cd); free(encd);
                 fail("cannot write %s", outp); failed = 1; break;
             }
             free(cd); free(encd);
-            segsum += stdl;
+            segsum += stdl; outseg_off += stdl;
         }
+        cl_bytes[cix] = segsum - cl_segsum0;
         if (failed) { free(tab); free(sms); break; }
         for (size_t i = nsegc; i < segper; i++) {
             uint8_t *e = tab + shsz * i;
@@ -3763,10 +3775,8 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
         if (werr) { fail("cannot write %s", outp); failed = 1; }
     }
     int senc_rc = -1;
-    FILE *shsp = NULL;
-    uint8_t *pad = NULL, *tabbuf = NULL, *smsbuf = NULL, *shbuf = NULL;
+    uint8_t *pad = NULL, *tabbuf = NULL, *smsbuf = NULL;
     uint8_t *rdata_stored = NULL;
-    FILE *outf = NULL; char *outpath_t = NULL;
     if (!failed && o->smacs && o->smacs_len < 32 * segper * ncl) {
         fail("smacs too short"); failed = 1;
     }
@@ -3774,6 +3784,20 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
         fail("nmacs too short"); failed = 1;
     }
     if (failed) goto senc_out;
+    /* TOCTOU recheck (P2): the input must still match the size/mtime
+     * snapshot taken before pass 1; a changed file fails with the
+     * existing cannot-read class instead of mixing snapshot and live
+     * bytes. Divergence from legacy whole-buffer snapshot semantics
+     * is documented in the lane summary. */
+    {
+        struct stat ist3;
+        if (fstat(fileno(inf), &ist3) != 0 ||
+            (uint64_t)ist3.st_size != data_len ||
+            ist3.st_mtimespec.tv_sec != ist.st_mtimespec.tv_sec ||
+            ist3.st_mtimespec.tv_nsec != ist.st_mtimespec.tv_nsec) {
+            fail("cannot read %s", inname); goto senc_out;
+        }
+    }
     size_t prologue_end = 12 + asz + siglen + publen + 32 + 32 + 48 + 32;
     size_t hdrlen = shsz * segper + 32 + 32 * segper;
     uint64_t padstart = (uint64_t)prologue_end +
@@ -3787,12 +3811,13 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
         if (!pad) { fail("out of memory"); goto senc_out; }
         randbytes(pad, padlen);
     }
-    shsp = mk_temp(odir, ".aae-sh-", &shpath, 0);
-    if (!shsp) { fail("cannot open %s", outp); goto senc_out; }
+    { /* per-cluster header offsets in the output temp layout */
+        uint64_t o_ = prologue_end;
+        for (size_t k = 0; k < ncl; k++) { cl_off[k] = o_; o_ += hdrlen + cl_bytes[k]; }
+    }
     tabbuf = malloc(shsz * segper);
     smsbuf = malloc(32 * segper);
-    shbuf = malloc(shsz * segper);
-    if (!tabbuf || !smsbuf || !shbuf) { fail("out of memory"); goto senc_out; }
+    if (!tabbuf || !smsbuf) { fail("out of memory"); goto senc_out; }
     uint8_t cmacA[32]; int have_cmac = 0;
     if (ncl) {
         uint8_t next[32];
@@ -3825,8 +3850,10 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
                               32 + 32 * segper, &shs, &shsl, want);
             free(nss); memset(chk, 0, 80);
             if (evr) { free(shs); goto senc_out; }
-            int werr = !write_exact(shsp, shs, shsz * segper) ||
-                       !write_exact(shsp, nmac, 32);
+            int werr = pwrite_exact(outf, shs, shsz * segper, cl_off[r]) ||
+                       pwrite_exact(outf, nmac, 32, cl_off[r] + shsz * segper) ||
+                       pwrite_exact(outf, smsbuf, 32 * segper,
+                                    cl_off[r] + shsz * segper + 32);
             free(shs);
             if (werr) { fail("cannot write %s", outp); goto senc_out; }
             if (r == 0) { memcpy(cmacA, want, 32); have_cmac = 1; }
@@ -3893,53 +3920,37 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
             sigBlen = el2 + 32; free(encs);
         }
     }
-    outf = mk_temp(odir, ".aae-out-", &outpath_t, 1);
-    if (!outf) { fail("cannot open %s", outp); goto senc_out; }
+    /* Prologue and pad land at their final offsets; segments and
+     * cluster headers are already in place from pass 1 and the
+     * reverse nmac pass. Verify total size, then rename. */
     {
         uint8_t ph2[12];
         memcpy(ph2, "AEA1", 4);
         ph2[4] = profile & 0xFF; ph2[5] = (profile >> 8) & 0xFF;
         ph2[6] = (profile >> 16) & 0xFF; ph2[7] = (uint8_t)sstr;
         put32le(ph2 + 8, asz);
-        uint64_t written = 0;
+        uint64_t woff = 0;
         int awr = 0;
-        size_t shrec = shsz * segper + 32;
-        if (fseeko(segsp, 0, SEEK_SET)) awr = 1;
-        awr |= wr_count(outf, ph2, 12, &written);
-        awr |= wr_count(outf, o->auth ? o->auth : (uint8_t *)"", o->auth_len, &written);
-        awr |= wr_count(outf, sigB, sigBlen, &written);
-        awr |= wr_count(outf, pub, publen, &written);
-        awr |= wr_count(outf, salt, 32, &written);
-        awr |= wr_count(outf, rmac, 32, &written);
-        awr |= wr_count(outf, rdata_stored, 48, &written);
-        awr |= wr_count(outf, cmacA, 32, &written);
-        for (size_t k = 0; k < ncl && !awr; k++) {
-            uint8_t nmacb[32], ckbuf[32];
-            if (fseeko(shsp, (off_t)((ncl - 1 - k) * shrec), SEEK_SET) ||
-                !fread_exact(shsp, shbuf, shsz * segper) ||
-                !fread_exact(shsp, nmacb, 32) ||
-                fseeko(metasp, (off_t)(k * metarec), SEEK_SET) ||
-                !fread_exact(metasp, ckbuf, 32) ||
-                !fread_exact(metasp, tabbuf, shsz * segper) ||
-                !fread_exact(metasp, smsbuf, 32 * segper)) {
-                awr = 1; break;
-            }
-            awr |= wr_count(outf, shbuf, shsz * segper, &written);
-            awr |= wr_count(outf, nmacb, 32, &written);
-            awr |= wr_count(outf, smsbuf, 32 * segper, &written);
-            size_t base_seg = k * segper;
-            size_t nsegc = nseg - base_seg < segper ? nseg - base_seg : segper;
-            for (size_t i = 0; i < nsegc && !awr; i++) {
-                uint64_t csz = get32le(tabbuf + shsz * i + 4);
-                if (copy_n(segsp, outf, csz) != 0) awr = 1;
-                else written += csz;
-            }
-        }
+        awr |= pwrite_exact(outf, ph2, 12, woff); woff += 12;
+        awr |= pwrite_exact(outf, o->auth ? o->auth : (uint8_t *)"",
+                            o->auth_len, woff); woff += o->auth_len;
+        awr |= pwrite_exact(outf, sigB, sigBlen, woff); woff += sigBlen;
+        awr |= pwrite_exact(outf, pub, publen, woff); woff += publen;
+        awr |= pwrite_exact(outf, salt, 32, woff); woff += 32;
+        awr |= pwrite_exact(outf, rmac, 32, woff); woff += 32;
+        awr |= pwrite_exact(outf, rdata_stored, 48, woff); woff += 48;
+        awr |= pwrite_exact(outf, cmacA, 32, woff); woff += 32;
         if (padlen && !awr)
-            awr |= wr_count(outf, pad, padlen, &written);
+            awr |= pwrite_exact(outf, pad, padlen, padstart);
         free(rdata_stored); rdata_stored = NULL;
         if (awr) { fail("cannot write %s", outp); goto senc_out; }
-        if (written != arc) { fail("internal error"); goto senc_out; }
+        {
+            struct stat ost;
+            if (fstat(fileno(outf), &ost) != 0 ||
+                (uint64_t)ost.st_size != arc) {
+                fail("internal error"); goto senc_out;
+            }
+        }
     }
     if (fflush(outf) || fclose(outf)) {
         outf = NULL; fail("cannot write %s", outp); goto senc_out;
@@ -3959,12 +3970,11 @@ senc_out:
         }
         free(wjob);
     }
-    temp_close_unlink(segsp, segpath);
     temp_close_unlink(metasp, metapath);
-    temp_close_unlink(shsp, shpath);
     if (outf) temp_close_unlink(outf, outpath_t);
     else if (outpath_t) { unlink(outpath_t); free(outpath_t); }
-    free(pad); free(plainbuf); free(tabbuf); free(smsbuf); free(shbuf);
+    free(cl_bytes); free(cl_off);
+    free(pad); free(plainbuf); free(tabbuf); free(smsbuf);
     free(rdata_stored); free(odir);
     return senc_rc;
 }
@@ -4583,7 +4593,8 @@ static int do_decrypt(int argc, char **argv) {
         if (arc2 < 0) { fprintf(stderr, "aead: cannot read stdin\n"); return 1; }
         if (arc2 == 1) { force_stream = 1; inname = "stdin"; }
     }
-    (void)force_stream; /* P1: streaming whenever inf; P2 aligns engage */
+    /* P2: decrypt streams at >=8MiB seekable input (aligned with
+     * encrypt); below that the legacy whole-buffer path runs. */
     aead_dec_opt o; memset(&o, 0, sizeof o);
     uint8_t *sk = NULL; size_t skl = 0;
     uint8_t *rpl = NULL; size_t rpln = 0;
@@ -4619,11 +4630,23 @@ static int do_decrypt(int argc, char **argv) {
     if (thr) o.threads = thr_sanitize(thr);
     int done_stream = 0;
     if (inf) {
-        int v = outp ? (s_decrypt(inf, inname, outp, &o) ? -1 : 0)
-                     : sdec_stdout(inf, inname, &o);
-        if (v == -1) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
-        done_stream = (v == 0);
-        if (v == -2) { /* stdout temp failed before reading: legacy */
+        int use_stream = force_stream;
+        if (!use_stream) {
+            struct stat sti;
+            use_stream = fstat(fileno(inf), &sti) == 0 &&
+                         sti.st_size >= AEAD_RAM_THRESH;
+        }
+        if (use_stream) {
+            int v = outp ? (s_decrypt(inf, inname, outp, &o) ? -1 : 0)
+                         : sdec_stdout(inf, inname, &o);
+            if (v == -1) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+            done_stream = (v == 0);
+            if (v == -2) { /* stdout temp failed before reading: legacy */
+                blob = read_stream_all(inf, &bl);
+                close_input_stream(inf, inspool); inf = NULL; inspool = NULL;
+                if (!blob) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+            }
+        } else { /* seekable but <8MiB: legacy whole-buffer */
             blob = read_stream_all(inf, &bl);
             close_input_stream(inf, inspool); inf = NULL; inspool = NULL;
             if (!blob) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
@@ -4826,16 +4849,15 @@ static int do_encrypt(int argc, char **argv) {
     if (fnb) { o.nmacs = fnb; o.nmacs_len = fnn; }
     if (fsmacs && parse_key_value(fsmacs, &fmb, &fmn)) goto efin;
     if (fmb) { o.smacs = fmb; o.smacs_len = fmn; }
-    /* Streaming encrypt engages at >=64MiB input: below that the
-     * spool write+read passes cost more wall than the RAM they save
-     * (measured +21..41% at 10MiB), and the whole-buffer path keeps
-     * the parallel segment pool. Bytes identical either way. */
+    /* Streaming encrypt engages at >=8MiB seekable input (P2; was
+     * 64MiB when pass 1 also spooled segments write+read). Legacy
+     * whole-buffer only below 8MiB. Bytes identical either way. */
     int use_stream = 0;
     if (inf && o.block_size <= 0xFFFFFFFFull) {
         struct stat ist2;
         use_stream = force_stream ||
                      (fstat(fileno(inf), &ist2) == 0 &&
-                      ist2.st_size >= (64 << 20));
+                      ist2.st_size >= AEAD_RAM_THRESH);
     }
     int streamed = 0;
     if (use_stream) {
