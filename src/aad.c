@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/attr.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
@@ -41,12 +42,59 @@ static uint64_t rd64be(const unsigned char *p) {
     for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
     return v;
 }
+/* R15: fixed-width LE load for w in {1,2,4,8} */
+static uint64_t rdle_w(const unsigned char *p, size_t w) {
+    if (w == 1) return p[0];
+    if (w == 2) return rd16le(p);
+    if (w == 4) return rd32le(p);
+    return rd64le(p);
+}
+/* R06: key masks (low 3 bytes of key+st tag) */
+#define KM(a, b, c) ((uint32_t)(unsigned char)(a) | \
+    ((uint32_t)(unsigned char)(b) << 8) | ((uint32_t)(unsigned char)(c) << 16))
+#define K_TYP KM('T', 'Y', 'P')
+#define K_PAT KM('P', 'A', 'T')
+#define K_DAT KM('D', 'A', 'T')
+#define K_XAT KM('X', 'A', 'T')
+#define K_LNK KM('L', 'N', 'K')
+#define K_HLC KM('H', 'L', 'C')
 
-typedef struct { unsigned char *data; size_t len; } Buf;
+typedef struct { unsigned char *data; size_t len; int borrowed; } Buf;
+
+/* magic as u32le constants (R13: one load, switch dispatch) */
+#define M32(a, b, c, d) ((uint32_t)(unsigned char)(a) | \
+    ((uint32_t)(unsigned char)(b) << 8) | ((uint32_t)(unsigned char)(c) << 16) | \
+    ((uint32_t)(unsigned char)(d) << 24))
+#define MG_AA01 M32('A', 'A', '0', '1')
+#define MG_YAA1 M32('Y', 'A', 'A', '1')
+#define MG_PBZE M32('p', 'b', 'z', 'e')
+#define MG_PBZ4 M32('p', 'b', 'z', '4')
+#define MG_PBZM M32('p', 'b', 'z', 'm')
+#define MG_PBZB M32('p', 'b', 'z', 'b')
+#define MG_PBZX M32('p', 'b', 'z', 'x')
+#define MG_PBZZ M32('p', 'b', 'z', 'z')
+enum { PBZ_UNKNOWN = 0, PBZ_LZFSE, PBZ_LZ4, PBZ_LZRAVEN, PBZ_LZBITMAP,
+       PBZ_LZMA, PBZ_ZLIB };
 
 static int read_file(const char *path, Buf *out) {
     FILE *f = fopen(path, "rb");
     if (!f) { FAIL("open %s: %s\n", path, strerror(errno)); return -1; }
+    /* R10: mmap regular files (read-only view, borrowed=1: never
+     * free()); all other kinds + mmap failure keep malloc+fread. */
+    {
+        struct stat st;
+        if (!fstat(fileno(f), &st) && S_ISREG(st.st_mode) &&
+            st.st_size > 0) {
+            void *p = mmap(NULL, (size_t)st.st_size, PROT_READ,
+                           MAP_PRIVATE, fileno(f), 0);
+            if (p != MAP_FAILED) {
+                fclose(f);
+                out->data = p; out->len = (size_t)st.st_size;
+                out->borrowed = 1;
+                return 0;
+            }
+        }
+    }
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -57,33 +105,57 @@ static int read_file(const char *path, Buf *out) {
         fclose(f); free(d); FAIL("read %s\n", path); return -1;
     }
     fclose(f);
-    out->data = d; out->len = (size_t)n;
+    out->data = d; out->len = (size_t)n; out->borrowed = 0;
     return 0;
 }
 
-/* ---- block payload decode (one outer block) ----
- * Tri-state: 0 ok (got==unc, out set); 1 size-mismatch (0<got<unc,
- * out discarded, *got = actual); -1 undecodable (*got = 0). */
-static int decode_block(const unsigned char magic[4],
-                        const unsigned char *pay, size_t comp,
-                        uint32_t unc, Buf *out, size_t *got) {
+/* ---- block payload decode (one outer block, R01/R05/R13) ----
+ * Decodes directly into the geometrically-grown acc tail (no per-block
+ * temp malloc/memcpy/exact realloc). Stored blocks copy pay -> tail
+ * once (zero-copy view source, no temp). Compression scratch is
+ * allocated once per parse_chain (*scr_p lazy) and freed by caller.
+ * Tri-state: 0 ok (acc.len += unc); 1 size-mismatch (*got = actual,
+ * acc unchanged); -1 undecodable (*got = 0 unless over-decode). */
+static int acc_reserve(Buf *acc, size_t *cap, size_t extra) {
+    if (extra > (size_t)-1 - acc->len) return -1;
+    size_t need = acc->len + extra;
+    if (need <= *cap) return 0;
+    size_t nc = *cap ? *cap : 8192;
+    while (nc < need) {
+        if (nc > ((size_t)-1) / 2) { nc = need; break; }
+        nc *= 2;
+    }
+    unsigned char *nd = realloc(acc->data, nc);
+    if (!nd) return -1;
+    acc->data = nd;
+    *cap = nc;
+    return 0;
+}
+
+static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
+                           uint32_t unc, Buf *acc, size_t *cap,
+                           void **scr_p, size_t *got) {
     *got = 0;
-    if (comp == unc) { /* stored */
-        unsigned char *d = malloc(comp ? comp : 1);
-        if (!d) return -1;
-        memcpy(d, pay, comp);
-        out->data = d; out->len = comp;
+    if (comp == unc) { /* stored: single tail copy, no temp */
+        if (acc_reserve(acc, cap, comp)) return -1;
+        if (comp) memcpy(acc->data + acc->len, pay, comp);
+        acc->len += comp;
         *got = comp;
         return 0;
     }
-    if (!memcmp(magic, "pbzz", 4)) {
-        unsigned char *d = malloc(unc ? unc : 1);
-        if (!d) return -1;
+    if (kind == PBZ_ZLIB) {
+        if (acc_reserve(acc, cap, unc)) return -1;
+        unsigned char *d = acc->data ? acc->data + acc->len : NULL;
+        if (!d && unc) return -1;
+        /* reserve(0) with empty acc may leave data NULL; unc>0 ensures
+         * need>0 so data non-NULL above unless unc==0. */
         uLongf dl = unc;
+        unsigned char dummy = 0;
+        if (!d) d = &dummy;
         if (uncompress(d, &dl, pay, comp) == Z_OK) {
             *got = dl;
-            if (dl == unc) { out->data = d; out->len = dl; return 0; }
-            free(d); return 1;
+            if (dl == unc) { acc->len += dl; return 0; }
+            return 1;
         }
         /* oracle decodes adler-broken streams (case188): raw fallback */
         if (comp > 2) {
@@ -99,35 +171,39 @@ static int decode_block(const unsigned char magic[4],
                 inflateEnd(&zs);
                 if (r == Z_STREAM_END) {
                     *got = tot;
-                    if (tot == unc) { out->data = d; out->len = unc; return 0; }
-                    free(d); return 1;
+                    if (tot == unc) { acc->len += unc; return 0; }
+                    return 1;
                 }
             }
         }
-        free(d); return -1;
+        return -1;
     }
     /* Whole-frame decode via public <compression.h> buffer API (v0.2).
      * Verified black-box per codec: output == oracle inner, byte-exact. */
     compression_algorithm alg = 0;
-    if (!memcmp(magic, "pbze", 4)) alg = COMPRESSION_LZFSE;
-    else if (!memcmp(magic, "pbz4", 4)) alg = COMPRESSION_LZ4;
-    else if (!memcmp(magic, "pbzm", 4)) alg = COMPRESSION_LZRAVEN;
-    else if (!memcmp(magic, "pbzb", 4)) alg = COMPRESSION_LZBITMAP;
-    else if (!memcmp(magic, "pbzx", 4)) alg = COMPRESSION_LZMA;
-    else { return -1; } /* unreachable: known_pbz gated */
+    switch (kind) {
+    case PBZ_LZFSE: alg = COMPRESSION_LZFSE; break;
+    case PBZ_LZ4: alg = COMPRESSION_LZ4; break;
+    case PBZ_LZRAVEN: alg = COMPRESSION_LZRAVEN; break;
+    case PBZ_LZBITMAP: alg = COMPRESSION_LZBITMAP; break;
+    case PBZ_LZMA: alg = COMPRESSION_LZMA; break;
+    default: return -1; /* unreachable: known_pbz gated */
+    }
     /* +1 dst detects over-decode (got>unc, unclo): the API caps
      * at dst_size, so unc+1 returns unc+1 iff true output
      * exceeds unc. -t-1 oracle hard-fails unclo (94039800,
      * no extraction); silent truncation was default-t-only. */
-    unsigned char *d = malloc((size_t)unc + 1);
-    void *scr = malloc(compression_decode_scratch_buffer_size(alg));
-    if (!d || !scr) { free(d); free(scr); return -1; }
-    size_t g = compression_decode_buffer(d, (size_t)unc + 1, pay, comp,
-                                         scr, alg);
-    free(scr);
+    if (acc_reserve(acc, cap, (size_t)unc + 1)) return -1;
+    if (!*scr_p) {
+        size_t ssz = compression_decode_scratch_buffer_size(alg);
+        *scr_p = malloc(ssz ? ssz : 1);
+        if (!*scr_p) return -1;
+    }
+    size_t g = compression_decode_buffer(acc->data + acc->len,
+                                         (size_t)unc + 1, pay, comp,
+                                         *scr_p, alg);
     *got = g;
-    if (g == unc && unc) { out->data = d; out->len = g; return 0; }
-    free(d);
+    if (g == unc && unc) { acc->len += g; return 0; }
     return g ? 1 : -1;
 }
 
@@ -209,10 +285,16 @@ static void emit_midblob(const MidFail *mf) {
     }
 }
 
-static int known_pbz(const unsigned char *d) {
-    return !memcmp(d, "pbze", 4) || !memcmp(d, "pbz4", 4) ||
-           !memcmp(d, "pbzm", 4) || !memcmp(d, "pbzb", 4) ||
-           !memcmp(d, "pbzx", 4) || !memcmp(d, "pbzz", 4);
+static int pbz_kind(uint32_t m) {
+    switch (m) {
+    case MG_PBZE: return PBZ_LZFSE;
+    case MG_PBZ4: return PBZ_LZ4;
+    case MG_PBZM: return PBZ_LZRAVEN;
+    case MG_PBZB: return PBZ_LZBITMAP;
+    case MG_PBZX: return PBZ_LZMA;
+    case MG_PBZZ: return PBZ_ZLIB;
+    default: return PBZ_UNKNOWN;
+    }
 }
 
 /* parse_chain: 0 ok, -1 hard fail (cascade printed), 1 midchain soft
@@ -231,18 +313,16 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
         return inner->data ? 0 : -1;
     }
     if (n < 6) { emit_stream_tail(); fails = 1; return -1; }
-    if (!memcmp(d, "AA01", 4) || !memcmp(d, "YAA1", 4)) {
-        unsigned char *c = malloc(n);
-        if (!c) return -1;
-        memcpy(c, d, n);
-        inner->data = c; inner->len = n;
+    uint32_t mg = rd32le(d);
+    if (mg == MG_AA01 || mg == MG_YAA1) {
+        /* R07: alias file bytes; borrowed=1, freed once via file. */
+        inner->data = file->data; inner->len = n; inner->borrowed = 1;
         *nblocks = 1;
         return 0;
     }
     if (n < 12) { emit_nonsupp(); fails = 1; return -1; }
-    if (!known_pbz(d)) { emit_nonsupp(); fails = 1; return -1; }
-    unsigned char magic[4];
-    memcpy(magic, d, 4);
+    int kind = pbz_kind(mg);
+    if (kind == PBZ_UNKNOWN) { emit_nonsupp(); fails = 1; return -1; }
     /* prefix = magic(4) + bsize u64be; no zero fields (DPROBE-08). */
     uint64_t bsize = rd64be(d + 4);
     *bsize_out = (unsigned long long)bsize;
@@ -254,7 +334,9 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
         fails = 1;
         return -1;
     }
-    Buf acc = { NULL, 0 };
+    Buf acc = { NULL, 0, 0 };
+    size_t acc_cap = 0;
+    void *scr = NULL; /* R05: once per parse_chain, lazy */
     size_t off = 12;
     unsigned long long k = 0;
     while (off < n) {
@@ -269,6 +351,7 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
             mf->b = 16ULL; mf->c = 0; mf->whole = (unsigned long long)acc.len;
             mf->kcut = k;
             *inner = acc;
+            free(scr);
             return 1;
         }
         uint64_t raw = rd64be(d + off), pay = rd64be(d + off + 8);
@@ -284,6 +367,7 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = k;
             *inner = acc;
+            free(scr);
             return 1;
         }
         uint32_t unc = (uint32_t)raw, comp = (uint32_t)pay;
@@ -298,11 +382,12 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = k;
             *inner = acc;
+            free(scr);
             return 1;
         }
-        Buf blk = { NULL, 0 };
         size_t got = 0;
-        int dr = decode_block(magic, d + off + 16, comp, unc, &blk, &got);
+        int dr = decode_into_acc(kind, d + off + 16, comp, unc, &acc,
+                                 &acc_cap, &scr, &got);
         if (dr) {
             long long out = dr > 0 ? (long long)got : -1;
             unsigned long long have2 =
@@ -322,23 +407,20 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
             mf->pend = (unsigned long long)(off + 16 + comp);
             mf->bsize = (unsigned long long)bsize;
             *inner = acc;
+            free(scr);
             return 1;
         }
-        unsigned char *nd = realloc(acc.data, acc.len + blk.len);
-        if (!nd && acc.len + blk.len) { free(blk.data); goto err; }
-        acc.data = nd;
-        memcpy(acc.data + acc.len, blk.data, blk.len);
-        acc.len += blk.len;
-        free(blk.data);
         off += 16 + comp;
         k++;
     }
     if (off != n) { FAIL("chain overrun\n"); goto err; }
     *inner = acc;
     *nblocks = (size_t)k;
+    free(scr);
     return 0;
 err:
     free(acc.data);
+    free(scr);
     return -1;
 }
 
@@ -346,16 +428,23 @@ err:
 typedef struct {
     char key[3];
     unsigned char st;
+    uint32_t tag;              /* key+st packed LE (R06) */
     uint64_t num;              /* uint value or blob size */
     const unsigned char *raw;  /* hash/timespec/string bytes */
     size_t rawlen;
 } Entry;
 
 typedef struct {
-    Entry *ents;
+    const Entry *ents;         /* into single Entry arena (R09) */
     size_t nents;
     const unsigned char *blobs; /* concatenated blob data */
     size_t bloblen;
+    /* resolved-once at parse, first-match (R06) */
+    const Entry *e_typ, *e_pat, *e_dat, *e_xat, *e_lnk, *e_hlc;
+    size_t dat_off, xat_off;
+    /* parse-time only (offsets into arena; fixed up at end) */
+    size_t eoff;
+    size_t r_typ, r_pat, r_dat, r_xat, r_lnk, r_hlc;
 } Item;
 
 static int entry_val_len(unsigned char st, const unsigned char *p,
@@ -366,16 +455,12 @@ static int entry_val_len(unsigned char st, const unsigned char *p,
     case '1': case '2': case '4': case '8': {
         size_t w = st == '1' ? 1 : st == '2' ? 2 : st == '4' ? 4 : 8;
         if (avail < w) return -1;
-        uint64_t v = 0;
-        for (size_t i = 0; i < w; i++) v |= (uint64_t)p[i] << (8 * i);
-        *num = v; *raw = NULL; *rawlen = 0; return (int)w;
+        *num = rdle_w(p, w); *raw = NULL; *rawlen = 0; return (int)w;
     }
     case 'A': case 'B': case 'C': {
         size_t w = st == 'A' ? 2 : st == 'B' ? 4 : 8;
         if (avail < w) return -1;
-        uint64_t v = 0;
-        for (size_t i = 0; i < w; i++) v |= (uint64_t)p[i] << (8 * i);
-        *num = v; *raw = NULL; *rawlen = 0; return (int)w;
+        *num = rdle_w(p, w); *raw = NULL; *rawlen = 0; return (int)w;
     }
     case 'F': case 'G': case 'H': case 'I': case 'J': {
         size_t w = st == 'F' ? 4 : st == 'G' ? 20 : st == 'H' ? 32 :
@@ -405,9 +490,12 @@ enum { PF_OK = 0, PF_TAIL, PF_BADMAGIC, PF_HDRCUT, PF_ENDMISMATCH,
 
 static int parse_inner(const Buf *inner, Item **items, size_t *nitems,
                        int *fcls, int *fsub, size_t *shortidx,
-                       size_t *shortavail, size_t *shortend) {
+                       size_t *shortavail, size_t *shortend,
+                       Entry **arena_out) {
     const unsigned char *d = inner->data;
     size_t n = inner->len, pos = 0, cap = 0, cnt = 0;
+    Entry *arena = NULL;
+    size_t arena_len = 0, arena_cap = 0;
     Item *arr = NULL;
     int cls = PF_OK, sub = 0;
     *shortidx = (size_t)-1;
@@ -415,19 +503,26 @@ static int parse_inner(const Buf *inner, Item **items, size_t *nitems,
     *shortend = 0;
     while (pos < n) {
         if (pos + 6 > n) { cls = PF_TAIL; break; }
-        if (memcmp(d + pos, "AA01", 4) && memcmp(d + pos, "YAA1", 4)) {
+        uint32_t im = rd32le(d + pos);
+        if (im != MG_AA01 && im != MG_YAA1) {
             cls = pos == 0 ? PF_STREAMMAGIC : PF_BADMAGIC; break;
         }
         size_t hsize = rd16le(d + pos + 4);
         if (hsize < 6) { cls = PF_HSIZEMISMATCH; sub = (int)hsize; break; }
         size_t end = pos + hsize, p = pos + 6;
         if (end > n) { cls = PF_HDRTAIL; break; }
-        Item it = { NULL, 0, NULL, 0 };
-        size_t ecap = 0;
+        Item it;
+        memset(&it, 0, sizeof it);
+        it.eoff = arena_len;
+        it.r_typ = it.r_pat = it.r_dat = it.r_xat = it.r_lnk = it.r_hlc =
+            (size_t)-1;
+        size_t blen = 0;
+        int wrap = 0;
         while (p < end) {
             if (p + 4 > end) { cls = PF_HDRCUT; goto itfail; }
             Entry e;
-            memcpy(e.key, d + p, 3); e.st = d[p + 3]; p += 4;
+            memcpy(e.key, d + p, 3); e.st = d[p + 3];
+            e.tag = rd32le(d + p); p += 4;
             int w = entry_val_len(e.st, d + p, end - p, &e.num, &e.raw,
                                   &e.rawlen);
             if (w < 0) {
@@ -443,29 +538,51 @@ static int parse_inner(const Buf *inner, Item **items, size_t *nitems,
                 goto itfail;
             }
             p += (size_t)w;
-            if (it.nents == ecap) {
-                ecap = ecap ? ecap * 2 : 8;
-                Entry *ne = realloc(it.ents, ecap * sizeof *ne);
-                if (!ne) { free(it.ents); goto fatal; }
-                it.ents = ne;
+            /* R06/R15 fold: resolve first-match + accumulate blen in
+             * the parse loop. Wrap is DEFERRED (flag only): header
+             * error classes later in this header keep precedence over
+             * PF_BLOBOVERRUN, exactly as the post-loop sum did. */
+            {
+                uint32_t km = e.tag & 0xFFFFFFu;
+                int isblob = (e.st == 'A' || e.st == 'B' || e.st == 'C') &&
+                             km != K_TYP;
+                if (it.r_typ == (size_t)-1 && km == K_TYP)
+                    it.r_typ = arena_len;
+                if (it.r_pat == (size_t)-1 && km == K_PAT)
+                    it.r_pat = arena_len;
+                if (it.r_lnk == (size_t)-1 && km == K_LNK)
+                    it.r_lnk = arena_len;
+                if (it.r_hlc == (size_t)-1 && km == K_HLC)
+                    it.r_hlc = arena_len;
+                if (isblob) {
+                    if (it.r_dat == (size_t)-1 && km == K_DAT) {
+                        it.r_dat = arena_len;
+                        it.dat_off = blen;
+                    }
+                    if (it.r_xat == (size_t)-1 && km == K_XAT) {
+                        it.r_xat = arena_len;
+                        it.xat_off = blen;
+                    }
+                    /* checked accumulation: a wrapped sum must never
+                     * become a small blen (OOB read + pos wrap). */
+                    if (!wrap) {
+                        if (e.num > (uint64_t)((size_t)-1 - blen))
+                            wrap = 1;
+                        else
+                            blen += (size_t)e.num;
+                    }
+                }
             }
-            it.ents[it.nents++] = e;
+            if (arena_len == arena_cap) {
+                arena_cap = arena_cap ? arena_cap * 2 : 64;
+                Entry *na = realloc(arena, arena_cap * sizeof *na);
+                if (!na) goto fatal;
+                arena = na;
+            }
+            arena[arena_len++] = e;
+            it.nents++;
         }
         if (p != end) { cls = PF_ENDMISMATCH; goto itfail; }
-        size_t blen = 0;
-        int wrap = 0;
-        for (size_t i = 0; i < it.nents; i++)
-            if ((it.ents[i].st == 'A' || it.ents[i].st == 'B' ||
-                 it.ents[i].st == 'C') &&
-                memcmp(it.ents[i].key, "TYP", 3)) {
-                /* checked accumulation: a wrapped sum must never
-                 * become a small blen (OOB read + pos wrap). */
-                if (it.ents[i].num > (uint64_t)((size_t)-1 - blen)) {
-                    wrap = 1;
-                    break;
-                }
-                blen += (size_t)it.ents[i].num;
-            }
         if (wrap || blen > (size_t)-1 - end) {
             /* fail closed: corrupt blob table, never a short item
              * and never a wrapped pos (hang). */
@@ -483,7 +600,7 @@ static int parse_inner(const Buf *inner, Item **items, size_t *nitems,
             if (cnt == cap) {
                 cap = cap ? cap * 2 : 16;
                 Item *na = realloc(arr, cap * sizeof *na);
-                if (!na) { free(it.ents); goto fatal; }
+                if (!na) goto fatal;
                 arr = na;
             }
             arr[cnt++] = it;
@@ -493,45 +610,59 @@ static int parse_inner(const Buf *inner, Item **items, size_t *nitems,
         if (cnt == cap) {
             cap = cap ? cap * 2 : 16;
             Item *na = realloc(arr, cap * sizeof *na);
-            if (!na) { free(it.ents); goto fatal; }
+            if (!na) goto fatal;
             arr = na;
         }
         arr[cnt++] = it;
         pos = end + blen;
         continue;
 itfail:
-        free(it.ents);
         break;
+    }
+    /* R09 fixup: arena-relative offsets -> pointers, once. */
+    if (arr) {
+        for (size_t i = 0; i < cnt; i++) {
+            Item *it = &arr[i];
+            it->ents = arena ? arena + it->eoff : NULL;
+            it->e_typ = it->r_typ == (size_t)-1 ? NULL : arena + it->r_typ;
+            it->e_pat = it->r_pat == (size_t)-1 ? NULL : arena + it->r_pat;
+            it->e_dat = it->r_dat == (size_t)-1 ? NULL : arena + it->r_dat;
+            it->e_xat = it->r_xat == (size_t)-1 ? NULL : arena + it->r_xat;
+            it->e_lnk = it->r_lnk == (size_t)-1 ? NULL : arena + it->r_lnk;
+            it->e_hlc = it->r_hlc == (size_t)-1 ? NULL : arena + it->r_hlc;
+        }
     }
     *items = arr; *nitems = cnt;
     *fcls = cls; *fsub = sub;
+    *arena_out = arena;
     return 0;
 fatal:
-    if (arr) for (size_t i = 0; i < cnt; i++) free(arr[i].ents);
+    free(arena);
     free(arr);
+    *arena_out = NULL;
     return -1;
 }
 
+/* R06: u32-tag compare, no memcmp; first-match order unchanged. */
 static const Entry *find_ent(const Item *it, const char key[3]) {
+    uint32_t km = (uint32_t)(unsigned char)key[0] |
+                  ((uint32_t)(unsigned char)key[1] << 8) |
+                  ((uint32_t)(unsigned char)key[2] << 16);
     for (size_t i = 0; i < it->nents; i++)
-        if (!memcmp(it->ents[i].key, key, 3)) return &it->ents[i];
+        if ((it->ents[i].tag & 0xFFFFFFu) == km) return &it->ents[i];
     return NULL;
 }
 
-static const unsigned char *blob_for(const Item *it, const char key[3],
-                                     size_t *len) {
-    size_t off = 0;
-    for (size_t i = 0; i < it->nents; i++) {
-        const Entry *e = &it->ents[i];
-        if (e->st != 'A' && e->st != 'B' && e->st != 'C') continue;
-        if (!memcmp(e->key, "TYP", 3)) continue; /* CR-053: bare, no blob */
-        if (!memcmp(e->key, key, 3)) {
-            *len = (size_t)e->num;
-            return it->blobs + off;
-        }
-        off += (size_t)e->num;
-    }
-    return NULL;
+/* resolved DAT/XAT blobs (R06): first A/B/C non-TYP match, as blob_for. */
+static const unsigned char *item_dat(const Item *it, size_t *len) {
+    if (!it->e_dat) return NULL;
+    *len = (size_t)it->e_dat->num;
+    return it->blobs + it->dat_off;
+}
+static const unsigned char *item_xat(const Item *it, size_t *len) {
+    if (!it->e_xat) return NULL;
+    *len = (size_t)it->e_xat->num;
+    return it->blobs + it->xat_off;
 }
 
 /* ---- metadata ---- */
@@ -551,6 +682,20 @@ static int set_one_time(const char *path, unsigned dirattr_unused,
     al.bitmapcount = ATTR_BIT_MAP_COUNT;
     al.commonattr = which;
     return setattrlist(path, &al, (void *)ts, sizeof *ts,
+                       nofollow ? FSOPT_NOFOLLOW : 0);
+}
+
+/* R11: MTM+ACTIME in one setattrlist (same ts twice; order-free). */
+static int set_time_pair(const char *path, const struct timespec *ts,
+                         int nofollow) {
+    struct attrlist al;
+    struct timespec both[2];
+    memset(&al, 0, sizeof al);
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_MODTIME | ATTR_CMN_ACCTIME;
+    both[0] = *ts;
+    both[1] = *ts;
+    return setattrlist(path, &al, both, sizeof both,
                        nofollow ? FSOPT_NOFOLLOW : 0);
 }
 
@@ -605,7 +750,7 @@ static void eisdir_err(int *done, const char *path) {
 /* xattr step, strict. 0 ok / -1 fail (caller prints + classifies). */
 static int apply_xattr_only(const char *target, const Item *it, int islink) {
     size_t xl = 0;
-    const unsigned char *xb = blob_for(it, "XAT", &xl);
+    const unsigned char *xb = item_xat(it, &xl);
     if (xb && xl && apply_xattr_blob(target, xb, xl, islink)) return -1;
     return 0;
 }
@@ -636,8 +781,7 @@ static void apply_rest(const char *target, const Item *it, int islink) {
     if (e && (e->rawlen == 8 || e->rawlen == 12)) {
         struct timespec ts;
         ts_from_raw(e->raw, e->rawlen, &ts);
-        set_one_time(target, 0, ATTR_CMN_MODTIME, &ts, islink);
-        set_one_time(target, 0, ATTR_CMN_ACCTIME, &ts, islink);
+        set_time_pair(target, &ts, islink);
     }
     e = find_ent(it, "CTM");
     if (e && (e->rawlen == 8 || e->rawlen == 12)) {
@@ -660,30 +804,87 @@ static void apply_rest(const char *target, const Item *it, int islink) {
  * covers TARGET-side only). Head/count shared with other classes
  * (first-failure head, one joint count, A-027#3). */
 #define REPLC 64
-static int repl_add(char repl[][4096], size_t *nrepl, const char *prefix) {
-    for (size_t i = 0; i < *nrepl; i++)
-        if (!strcmp(repl[i], prefix)) return 0;
-    if (*nrepl >= REPLC) return 0; /* cap: replaced but untracked */
-    strcpy(repl[*nrepl], prefix);
-    (*nrepl)++;
+/* R17: repl lens precomputed alongside entries. */
+typedef struct { char (*s)[4096]; size_t ln[REPLC]; size_t n; } Repl;
+static int repl_contains(const Repl *r, const char *prefix, size_t plen) {
+    if (!r) return 0;
+    for (size_t i = 0; i < r->n; i++)
+        if (r->ln[i] == plen && !memcmp(r->s[i], prefix, plen)) return 1;
     return 0;
 }
-static int mkone(char *prefix, char repl[][4096], size_t *nrepl) {
+static int repl_add(Repl *repl, const char *prefix, size_t plen) {
+    if (repl_contains(repl, prefix, plen)) return 0;
+    if (repl->n >= REPLC) return 0; /* cap: replaced but untracked */
+    memcpy(repl->s[repl->n], prefix, plen);
+    repl->s[repl->n][plen] = 0;
+    repl->ln[repl->n] = plen;
+    repl->n++;
+    return 0;
+}
+/* R03: verified-dir prefix cache (never a replaced prefix). */
+typedef struct {
+    char *arena; size_t alen, acap;
+    uint32_t *off; uint32_t *plen;
+    size_t n, cap;
+} PCache;
+static int pc_lookup(const PCache *c, const char *prefix, size_t plen) {
+    for (size_t i = 0; i < c->n; i++)
+        if (c->plen[i] == plen &&
+            !memcmp(c->arena + c->off[i], prefix, plen)) return 1;
+    return 0;
+}
+static void pc_insert(PCache *c, const char *prefix, size_t plen,
+                      const Repl *repl) {
+    if (repl_contains(repl, prefix, plen)) return; /* never replaced */
+    if (pc_lookup(c, prefix, plen)) return;
+    if (c->n == c->cap) {
+        size_t nc = c->cap ? c->cap * 2 : 32;
+        uint32_t *no = realloc(c->off, nc * sizeof *no);
+        if (!no) return;
+        c->off = no;
+        uint32_t *np = realloc(c->plen, nc * sizeof *np);
+        if (!np) return;
+        c->plen = np;
+        c->cap = nc;
+    }
+    if (c->alen + plen > c->acap) {
+        size_t nc = c->acap ? c->acap : 8192;
+        while (nc < c->alen + plen) nc *= 2;
+        char *na = realloc(c->arena, nc);
+        if (!na) return;
+        c->arena = na;
+        c->acap = nc;
+    }
+    if (c->alen > 0xFFFFFFFFu) return;
+    memcpy(c->arena + c->alen, prefix, plen);
+    c->off[c->n] = (uint32_t)c->alen;
+    c->plen[c->n] = (uint32_t)plen;
+    c->n++;
+    c->alen += plen;
+}
+static int mkone(char *prefix, size_t plen, Repl *repl, PCache *cache) {
     struct stat st;
+    if (pc_lookup(cache, prefix, plen)) return 0;
     if (!lstat(prefix, &st)) {
-        if (S_ISDIR(st.st_mode)) return 0;
+        if (S_ISDIR(st.st_mode)) {
+            pc_insert(cache, prefix, plen, repl);
+            return 0;
+        }
         if (unlink(prefix)) return -1;
         if (mkdir(prefix, 0755)) return -1;
-        return repl_add(repl, nrepl, prefix);
+        return repl_add(repl, prefix, plen); /* replaced: never cached */
     }
     if (mkdir(prefix, 0755)) {
-        if (errno == EEXIST && !lstat(prefix, &st) && S_ISDIR(st.st_mode))
+        if (errno == EEXIST && !lstat(prefix, &st) && S_ISDIR(st.st_mode)) {
+            pc_insert(cache, prefix, plen, repl);
             return 0;
+        }
         return -1;
     }
+    pc_insert(cache, prefix, plen, repl);
     return 0;
 }
-static int mkdirs(const char *path, char repl[][4096], size_t *nrepl) {
+static int mkdirs(const char *path, Repl *repl, PCache *cache) {
     char tmp[4096];
     size_t i, n = strlen(path);
     if (n >= sizeof tmp) return -1;
@@ -691,20 +892,53 @@ static int mkdirs(const char *path, char repl[][4096], size_t *nrepl) {
     for (i = 1; i < n; i++) {
         if (tmp[i] == '/') {
             tmp[i] = 0;
-            int r = mkone(tmp, repl, nrepl);
+            int r = mkone(tmp, i, repl, cache);
             tmp[i] = '/';
             if (r) return -1;
         }
     }
-    return mkone(tmp, repl, nrepl);
+    return mkone(tmp, n, repl, cache);
 }
 /* true if any strict parent-prefix of target was replaced */
-static int under_replaced(const char *target, char repl[][4096],
-                          size_t nrepl) {
-    for (size_t i = 0; i < nrepl; i++) {
-        size_t n = strlen(repl[i]);
-        if (!strncmp(target, repl[i], n) && target[n] == '/') return 1;
+static int under_replaced(const char *target, const Repl *repl) {
+    for (size_t i = 0; i < repl->n; i++) {
+        size_t n = repl->ln[i];
+        if (n && !strncmp(target, repl->s[i], n) && target[n] == '/')
+            return 1;
     }
+    return 0;
+}
+/* R02: path arena records (off+len, ~16-24B vs 4104B inline paths). */
+typedef struct { uint32_t off; uint32_t plen; size_t idx; int islink; } Rec;
+typedef struct { unsigned long long grp; uint32_t off; uint32_t plen; } Hlc;
+typedef struct { uint32_t off; uint32_t plen; size_t idx; } Hln;
+static int pa_push(char **arena, size_t *len, size_t *cap,
+                   const unsigned char *src, size_t n, uint32_t *off_out) {
+    if (*len > 0xFFFFFFFFu || n + 1 > (size_t)-1 - *len) return -1;
+    size_t need = *len + n + 1;
+    if (need > *cap) {
+        size_t nc = *cap ? *cap : 8192;
+        while (nc < need) {
+            if (nc > ((size_t)-1) / 2) { nc = need; break; }
+            nc *= 2;
+        }
+        char *na = realloc(*arena, nc);
+        if (!na) return -1;
+        *arena = na;
+        *cap = nc;
+    }
+    memcpy(*arena + *len, src, n);
+    (*arena)[*len + n] = 0;
+    *off_out = (uint32_t)*len;
+    *len += n + 1;
+    return 0;
+}
+static int rec_put(Rec *r, char **arena, size_t *len, size_t *cap,
+                   const unsigned char *src, size_t n, size_t idx,
+                   int islink) {
+    uint32_t off;
+    if (pa_push(arena, len, cap, src, n, &off)) return -1;
+    r->off = off; r->plen = (uint32_t)n; r->idx = idx; r->islink = islink;
     return 0;
 }
 /* H-target PAT (A-027#2: an F under a replaced parent that is an H
@@ -718,26 +952,30 @@ static int is_htarget(Hp *hts, size_t nhts,
     return 0;
 }
 /* one G9 modal child fail; rel = archive-rel PAT bytes (may be non-UTF8) */
-typedef struct { char rel[4096]; int islink; } Cf;
+typedef struct { uint32_t off; uint32_t plen; int islink; } Cf;
 static void rec_cf(Cf *cfs, size_t *ncfs, size_t cap,
+                   char **arena, size_t *alen, size_t *acap,
                    const unsigned char *raw, size_t rawlen, int islink,
                    unsigned *fails, unsigned *sfails) {
     if (*ncfs < cap) {
-        size_t rl = rawlen < sizeof cfs[0].rel - 1 ? rawlen :
-                    sizeof cfs[0].rel - 1;
-        memcpy(cfs[*ncfs].rel, raw, rl);
-        cfs[*ncfs].rel[rl] = 0;
-        cfs[*ncfs].islink = islink;
-        (*ncfs)++;
+        size_t rl = rawlen < 4095 ? rawlen : 4095;
+        uint32_t off;
+        if (!pa_push(arena, alen, acap, raw, rl, &off)) {
+            cfs[*ncfs].off = off;
+            cfs[*ncfs].plen = (uint32_t)rl;
+            cfs[*ncfs].islink = islink;
+            (*ncfs)++;
+        }
     }
     (*fails)++; (*sfails)++;
 }
 
 /* join root + rel (no absolute, no ..); out must hold 4096 */
-static int safe_join(const char *root, const unsigned char *rel, size_t rlen,
+static int safe_join(const char *root, size_t rootlen,
+                     const unsigned char *rel, size_t rlen,
                      char *out) {
     if (!rlen || rel[0] == '/') return -1;
-    size_t o = strlen(root);
+    size_t o = rootlen;
     if (o + 1 + rlen + 1 > 4096) return -1;
     memcpy(out, root, o);
     out[o++] = '/';
@@ -753,7 +991,7 @@ static int safe_join(const char *root, const unsigned char *rel, size_t rlen,
         }
         i = j + 1;
     }
-    if (o > strlen(root) + 1) o--; /* drop trailing slash */
+    if (o > rootlen + 1) o--; /* drop trailing slash */
     out[o] = 0;
     return 0;
 }
@@ -764,33 +1002,46 @@ static int extract(const Item *items, size_t nitems, const char *root,
                      size_t shortend, unsigned long long obs, int mfkind) {
     (void)obs;
     (void)mfkind;
-    char (*repl)[4096] = malloc(REPLC * sizeof *repl);
-    size_t nrepl = 0;
-    { /* root gated on scratch repl (a replaced root must not taint all) */
-        char (*rr)[4096] = malloc(REPLC * sizeof *rr);
-        size_t nr = 0;
-        if (!rr) { FAIL("out of memory\n"); free(repl); return -1; }
-        int ror = mkdirs(root, rr, &nr);
-        free(rr);
-        if (ror) { FAIL("mkdir %s\n", root); free(repl); return -1; }
+    size_t rootlen = strlen(root);
+    Repl *repl = malloc(sizeof *repl);
+    if (!repl) { FAIL("out of memory\n"); return -1; }
+    repl->s = malloc(REPLC * sizeof *repl->s);
+    repl->n = 0;
+    PCache cache;
+    memset(&cache, 0, sizeof cache);
+    char *parena = NULL;
+    size_t pa_len = 0, pa_cap = 0;
+    if (!repl->s) {
+        FAIL("out of memory\n");
+        free(repl->s); free(repl);
+        return -1;
+    }
+    { /* R17: root gated on main repl, then reset (replaced root
+       * must not taint all; contents discarded as scratch before) */
+        int ror = mkdirs(root, repl, &cache);
+        repl->n = 0;
+        if (ror) {
+            FAIL("mkdir %s\n", root);
+            free(repl->s); free(repl);
+            free(cache.arena); free(cache.off); free(cache.plen);
+            return -1;
+        }
     }
     /* deferred dir metadata (children bump dir mtime; apply last) */
-    typedef struct { char path[4096]; size_t idx; int islink; } Rec;
-    Rec *files = malloc(nitems * sizeof *files);
-    Rec *dirs = malloc(nitems * sizeof *dirs);
+    size_t nalloc = nitems ? nitems : 1;
+    Rec *files = malloc(nalloc * sizeof *files);
+    Rec *dirs = malloc(nalloc * sizeof *dirs);
     size_t nfiles = 0, ndirs = 0;
-    size_t *scols = malloc(nitems * sizeof *scols);
+    size_t *scols = malloc(nalloc * sizeof *scols);
     size_t nscols = 0;
-    size_t *fsts = malloc(nitems * sizeof *fsts);
+    size_t *fsts = malloc(nalloc * sizeof *fsts);
     size_t nfsts = 0;
-    Rec *eis = malloc(nitems * sizeof *eis);
+    Rec *eis = malloc(nalloc * sizeof *eis);
     size_t neis = 0;
     /* HLC group -> first member path (hardlink restore) */
-    typedef struct { unsigned long long grp; char path[4096]; } Hlc;
-    Hlc *hlcs = malloc(nitems * sizeof *hlcs);
+    Hlc *hlcs = malloc(nalloc * sizeof *hlcs);
     size_t nhlcs = 0;
-    typedef struct { char path[4096]; size_t idx; } Hln;
-    Hln *hlns = malloc(nitems * sizeof *hlns);
+    Hln *hlns = malloc(nalloc * sizeof *hlns);
     size_t nhlns = 0;
     /* G9 modal child fails (Cf array); archive-order flush post phase-1 */
     size_t cfcap = nitems ? nitems : 1;
@@ -800,15 +1051,17 @@ static int extract(const Item *items, size_t nitems, const char *root,
     Hp *hts = malloc(cfcap * sizeof *hts);
     size_t nhts = 0;
     if (!files || !dirs || !scols || !fsts || !eis || !hlcs || !hlns ||
-        !cfs || !hts || !repl) {
+        !cfs || !hts) {
         free(files); free(dirs); free(scols); free(fsts); free(eis);
-        free(hlcs); free(hlns); free(cfs); free(hts); free(repl);
+        free(hlcs); free(hlns); free(cfs); free(hts);
+        free(parena); free(cache.arena); free(cache.off); free(cache.plen);
+        free(repl->s); free(repl);
         FAIL("out of memory\n");
         return -1;
     }
     for (size_t k = 0; k < nitems; k++) {
-        const Entry *tt = find_ent(&items[k], "TYP");
-        const Entry *ll = find_ent(&items[k], "LNK");
+        const Entry *tt = items[k].e_typ;
+        const Entry *ll = items[k].e_lnk;
         if (tt && tt->num == 'H' && ll && ll->st == 'P' && ll->rawlen) {
             hts[nhts].raw = ll->raw; hts[nhts].len = ll->rawlen; nhts++;
         }
@@ -818,7 +1071,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
     /* phase 1: create everything, forward. aborts stop creation only. */
     for (size_t k = 0; k < nitems && !aborted && !shortstop; k++) {
         const Item *it = &items[k];
-        const Entry *t = find_ent(it, "TYP"), *p = find_ent(it, "PAT");
+        const Entry *t = it->e_typ, *p = it->e_pat;
         /* oracle requires TYP on EVERY item (case175, notyp probes) */
         if (!t) {
             fprintf(stderr, "Extraction failed\n"
@@ -855,19 +1108,28 @@ static int extract(const Item *items, size_t nitems, const char *root,
         if (!p->rawlen) {
             /* PAT-empty: D=root meta target; F=EISDIR counted; else skip */
             if (t->num == 'D') {
-                memcpy(dirs[ndirs].path, root, strlen(root) + 1);
-                dirs[ndirs].idx = k; dirs[ndirs].islink = 0; ndirs++;
+                if (rec_put(&dirs[ndirs], &parena, &pa_len, &pa_cap,
+                            (const unsigned char *)root, rootlen, k, 0)) {
+                    FAIL("out of memory\n");
+                    fails++; hdr = 1; aborted = 1; break;
+                }
+                ndirs++;
             } else if (t->num == 'F') {
-                memcpy(eis[neis].path, root, strlen(root) + 1);
-                eis[neis].idx = k; eis[neis].islink = 0; neis++;
+                if (rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
+                            (const unsigned char *)root, rootlen, k, 0)) {
+                    FAIL("out of memory\n");
+                    fails++; hdr = 1; aborted = 1; break;
+                }
+                neis++;
                 fails++; sfails++;
             }
             continue;
         }
         char target[4096];
-        if (safe_join(root, p->raw, p->rawlen, target)) {
+        if (safe_join(root, rootlen, p->raw, p->rawlen, target)) {
             FAIL("bad path\n"); fails++; hdr = 1; aborted = 1; break;
         }
+        size_t tlen = strlen(target);
         if (midchain && shortidx == (size_t)-1 && nitems > 0 &&
             k == nitems - 1)
             continue; /* midchain clean parse: last item dropped (E4) */
@@ -875,7 +1137,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
         int shortfull = 0;
         if (k == shortidx && !midchain && t->num == 'F') {
             size_t sdl = 0;
-            const unsigned char *sdd = blob_for(it, "DAT", &sdl);
+            const unsigned char *sdd = item_dat(it, &sdl);
             if (!sdd) { fsts[nfsts++] = k; fails++; continue; }
             size_t sdoff = (size_t)(sdd - it->blobs);
             size_t sdav = sdoff <= it->bloblen ? it->bloblen - sdoff : 0;
@@ -891,7 +1153,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                  * absent unless present-rule or DAT-complete; FULL
                  * DAT if complete else 256K chunks; want-0 absent. */
                 size_t dl = 0;
-                const unsigned char *dd = blob_for(it, "DAT", &dl);
+                const unsigned char *dd = item_dat(it, &dl);
                 size_t doff = 0, dav = 0;
                 if (dd) {
                     doff = (size_t)(dd - it->blobs);
@@ -934,24 +1196,29 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 char *sl = strrchr(target, '/');
                 if (sl) {
                     *sl = 0;
-                    if (mkdirs(target, repl, &nrepl)) {
+                    if (mkdirs(target, repl, &cache)) {
                         FAIL("mkdir %s\n", target);
                         fails++; hdr = 1; aborted = 1; break;
                     }
                     *sl = '/';
                 }
-                if (under_replaced(target, repl, nrepl)) {
+                if (under_replaced(target, repl)) {
                     if (is_htarget(hts, nhts, p->raw, p->rawlen))
                         break; /* H-target F: silent (A-027#2) */
-                    rec_cf(cfs, &ncfs, cfcap, p->raw, p->rawlen, 0,
-                           &fails, &sfails);
+                    rec_cf(cfs, &ncfs, cfcap, &parena, &pa_len, &pa_cap,
+                           p->raw, p->rawlen, 0, &fails, &sfails);
                     break; /* short rest skipped */
                 }
                 FILE *f = fopen(target, "wb");
                 if (!f) {
                     if (errno == EISDIR) {
-                        memcpy(eis[neis].path, target, strlen(target) + 1);
-                        eis[neis].idx = k; eis[neis].islink = 0; neis++;
+                        if (rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
+                                    (const unsigned char *)target, tlen,
+                                    k, 0)) {
+                            FAIL("out of memory\n");
+                            fails++; hdr = 1; aborted = 1; break;
+                        }
+                        neis++;
                         fails++; sfails++; break;
                     }
                     FAIL("open %s\n", target);
@@ -963,8 +1230,12 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     fails++; hdr = 1; aborted = 1; break;
                 }
                 fclose(f);
-                memcpy(files[nfiles].path, target, strlen(target) + 1);
-                files[nfiles].idx = k; files[nfiles].islink = 0; nfiles++;
+                if (rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
+                            (const unsigned char *)target, tlen, k, 0)) {
+                    FAIL("out of memory\n");
+                    fails++; hdr = 1; aborted = 1; break;
+                }
+                nfiles++;
                 break; /* rest skipped */
             } else {
                 shortstop = 1;
@@ -974,17 +1245,17 @@ static int extract(const Item *items, size_t nitems, const char *root,
             char *sl0 = strrchr(target, '/');
             if (sl0) {
                 *sl0 = 0;
-                int mdr = mkdirs(target, repl, &nrepl);
+                int mdr = mkdirs(target, repl, &cache);
                 *sl0 = '/';
                 if (mdr) {
                     FAIL("mkdir %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
             }
-            if (under_replaced(target, repl, nrepl)) {
+            if (under_replaced(target, repl)) {
                 /* D-under-replaced: same modal rule (hypothesis) */
-                rec_cf(cfs, &ncfs, cfcap, p->raw, p->rawlen, 0,
-                       &fails, &sfails);
+                rec_cf(cfs, &ncfs, cfcap, &parena, &pa_len, &pa_cap,
+                       p->raw, p->rawlen, 0, &fails, &sfails);
                 continue;
             }
             struct stat dst;
@@ -996,37 +1267,44 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     FAIL("mkdir %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
-                repl_add(repl, &nrepl, target);
+                repl_add(repl, target, tlen);
             } else if (lstat(target, &dst)) {
                 if (mkdir(target, 0755) && errno != EEXIST) {
                     FAIL("mkdir %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
             }
-            memcpy(dirs[ndirs].path, target, strlen(target) + 1);
-            dirs[ndirs].idx = k; dirs[ndirs].islink = 0; ndirs++;
+            if (rec_put(&dirs[ndirs], &parena, &pa_len, &pa_cap,
+                        (const unsigned char *)target, tlen, k, 0)) {
+                FAIL("out of memory\n");
+                fails++; hdr = 1; aborted = 1; break;
+            }
+            ndirs++;
         } else if (t->num == 'F') {
             char *sl = strrchr(target, '/');
             if (sl) {
                 *sl = 0;
-                if (mkdirs(target, repl, &nrepl)) {
+                if (mkdirs(target, repl, &cache)) {
                     FAIL("mkdir %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
                 *sl = '/';
             }
-            if (under_replaced(target, repl, nrepl)) {
+            if (under_replaced(target, repl)) {
                 if (is_htarget(hts, nhts, p->raw, p->rawlen))
                     continue; /* H-target F: silent (A-027#2) */
-                rec_cf(cfs, &ncfs, cfcap, p->raw, p->rawlen, 0,
-                       &fails, &sfails);
+                rec_cf(cfs, &ncfs, cfcap, &parena, &pa_len, &pa_cap,
+                       p->raw, p->rawlen, 0, &fails, &sfails);
                 continue;
             }
-            const Entry *h = find_ent(it, "HLC");
+            const Entry *h = it->e_hlc;
             const char *first = NULL;
             if (h)
                 for (size_t i = 0; i < nhlcs; i++)
-                    if (hlcs[i].grp == h->num) { first = hlcs[i].path; break; }
+                    if (hlcs[i].grp == h->num) {
+                        first = parena + hlcs[i].off;
+                        break;
+                    }
             if (first) {
                 unlink(target);
                 if (link(first, target)) {
@@ -1035,7 +1313,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 }
             } else {
                 size_t dl = 0;
-                const unsigned char *dd = blob_for(it, "DAT", &dl);
+                const unsigned char *dd = item_dat(it, &dl);
                 if (!dd) {
                     fsts[nfsts++] = k; /* flushed fwd after S-flush */
                     fails++; continue;
@@ -1046,8 +1324,13 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 FILE *f = fopen(target, "wb");
                 if (!f) {
                     if (errno == EISDIR) {
-                        memcpy(eis[neis].path, target, strlen(target) + 1);
-                        eis[neis].idx = k; eis[neis].islink = 0; neis++;
+                        if (rec_put(&eis[neis], &parena, &pa_len, &pa_cap,
+                                    (const unsigned char *)target, tlen,
+                                    k, 0)) {
+                            FAIL("out of memory\n");
+                            fails++; hdr = 1; aborted = 1; break;
+                        }
+                        neis++;
                         fails++; sfails++; continue;
                     }
                     FAIL("open %s\n", target);
@@ -1059,15 +1342,27 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 }
                 fclose(f);
                 if (h) {
+                    uint32_t hoff;
+                    if (pa_push(&parena, &pa_len, &pa_cap,
+                                (const unsigned char *)target, tlen,
+                                &hoff)) {
+                        FAIL("out of memory\n");
+                        fails++; hdr = 1; aborted = 1; break;
+                    }
                     hlcs[nhlcs].grp = h->num;
-                    memcpy(hlcs[nhlcs].path, target, strlen(target) + 1);
+                    hlcs[nhlcs].off = hoff;
+                    hlcs[nhlcs].plen = (uint32_t)tlen;
                     nhlcs++;
                 }
             }
-            memcpy(files[nfiles].path, target, strlen(target) + 1);
-            files[nfiles].idx = k; files[nfiles].islink = 0; nfiles++;
+            if (rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
+                        (const unsigned char *)target, tlen, k, 0)) {
+                FAIL("out of memory\n");
+                fails++; hdr = 1; aborted = 1; break;
+            }
+            nfiles++;
         } else if (t->num == 'L') {
-            const Entry *l = find_ent(it, "LNK");
+            const Entry *l = it->e_lnk;
             if (!l || l->st != 'P') {
                 fprintf(stderr, "YAA link entry has no LNK field: %.*s\n",
                         (int)p->rawlen, p->raw);
@@ -1076,15 +1371,15 @@ static int extract(const Item *items, size_t nitems, const char *root,
             char *sl = strrchr(target, '/');
             if (sl) {
                 *sl = 0;
-                if (mkdirs(target, repl, &nrepl)) {
+                if (mkdirs(target, repl, &cache)) {
                     FAIL("mkdir %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
                 *sl = '/';
             }
-            if (under_replaced(target, repl, nrepl)) {
-                rec_cf(cfs, &ncfs, cfcap, p->raw, p->rawlen, 1,
-                       &fails, &sfails);
+            if (under_replaced(target, repl)) {
+                rec_cf(cfs, &ncfs, cfcap, &parena, &pa_len, &pa_cap,
+                       p->raw, p->rawlen, 1, &fails, &sfails);
                 continue;
             }
             char lbuf[4096];
@@ -1098,31 +1393,45 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 FAIL("symlink %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
-            memcpy(files[nfiles].path, target, strlen(target) + 1);
-            files[nfiles].idx = k; files[nfiles].islink = 1; nfiles++;
+            if (rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
+                        (const unsigned char *)target, tlen, k, 1)) {
+                FAIL("out of memory\n");
+                fails++; hdr = 1; aborted = 1; break;
+            }
+            nfiles++;
         } else if (t->num == 'H') {
-            const Entry *l = find_ent(it, "LNK");
+            const Entry *l = it->e_lnk;
             if (!l || l->st != 'P') {
                 fprintf(stderr, "YAA link entry has no LNK field: %.*s\n",
                         (int)p->rawlen, p->raw);
                 fails++; hdr = 1; aborted = 1; break;
             }
-            memcpy(hlns[nhlns].path, target, strlen(target) + 1);
-            hlns[nhlns++].idx = k;
+            {
+                uint32_t hoff;
+                if (pa_push(&parena, &pa_len, &pa_cap,
+                            (const unsigned char *)target, tlen, &hoff)) {
+                    FAIL("out of memory\n");
+                    fails++; hdr = 1; aborted = 1; break;
+                }
+                hlns[nhlns].off = hoff;
+                hlns[nhlns].plen = (uint32_t)tlen;
+                hlns[nhlns].idx = k;
+                nhlns++;
+            }
         } else if (t->num == 'P') {
             char *sl = strrchr(target, '/');
             if (sl) {
                 *sl = 0;
-                if (mkdirs(target, repl, &nrepl)) {
+                if (mkdirs(target, repl, &cache)) {
                     FAIL("mkdir %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
                 *sl = '/';
             }
-            if (under_replaced(target, repl, nrepl)) {
+            if (under_replaced(target, repl)) {
                 /* P-under-replaced: triple (A-027#1, non-F rule) */
-                rec_cf(cfs, &ncfs, cfcap, p->raw, p->rawlen, 1,
-                       &fails, &sfails);
+                rec_cf(cfs, &ncfs, cfcap, &parena, &pa_len, &pa_cap,
+                       p->raw, p->rawlen, 1, &fails, &sfails);
                 continue;
             }
             unlink(target);
@@ -1130,8 +1439,12 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 FAIL("mkfifo %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
-            memcpy(files[nfiles].path, target, strlen(target) + 1);
-            files[nfiles].idx = k; files[nfiles].islink = 0; nfiles++;
+            if (rec_put(&files[nfiles], &parena, &pa_len, &pa_cap,
+                        (const unsigned char *)target, tlen, k, 0)) {
+                FAIL("out of memory\n");
+                fails++; hdr = 1; aborted = 1; break;
+            }
+            nfiles++;
         } else if (t->num == 'S') {
             scols[nscols++] = k; /* flushed forward after files-meta */
             fails++; sfails++;
@@ -1150,11 +1463,12 @@ static int extract(const Item *items, size_t nitems, const char *root,
     /* G9 modal child-fail flush, archive order (A-026#5: emit fixed
      * archive order; oracle order races, batteries SET-pin). */
     for (size_t i = 0; i < ncfs; i++) {
+        const char *rel = parena + cfs[i].off;
         print_hdr(&hdr, 0x83058800);
         fprintf(stderr, "a parent of path is not a directory: %s\n"
-                "invalid path: %s\n", cfs[i].rel, cfs[i].rel);
+                "invalid path: %s\n", rel, rel);
         if (cfs[i].islink)
-            fprintf(stderr, "creating fs object: %s\n", cfs[i].rel);
+            fprintf(stderr, "creating fs object: %s\n", rel);
     }
     /* parse-fail wrapper (after phase 1, before meta; suppressed on abort:
      * a cancelled stream never reaches the later failure) */
@@ -1230,33 +1544,35 @@ static int extract(const Item *items, size_t nitems, const char *root,
     /* phase 2: files meta, strict reverse (bad2, Q1 re-probe) */
     for (size_t i = nfiles; i-- > 0;) {
         const Item *it = &items[files[i].idx];
+        const char *fpath = parena + files[i].off;
         if (files[i].idx == shortidx) {
-            apply_rest(files[i].path, it, files[i].islink); /* XAT cut */
+            apply_rest(fpath, it, files[i].islink); /* XAT cut */
             continue;
         }
-        if (apply_xattr_only(files[i].path, it, files[i].islink)) {
-            const Entry *p = find_ent(it, "PAT");
+        if (apply_xattr_only(fpath, it, files[i].islink)) {
+            const Entry *p = it->e_pat;
             print_hdr(&hdr, 0xe8012000);
             fprintf(stderr, "invalid XAT blob\ninvalid XAT blob\n");
             fprintf(stderr, "applyEntryAttributes failed: %.*s\n",
                     (int)p->rawlen, p->raw);
             fails++; sfails++;
         } else {
-            apply_rest(files[i].path, it, files[i].islink);
+            apply_rest(fpath, it, files[i].islink);
         }
     }
     /* S-flush, forward (S2; after files-meta per E4/E5) */
     for (size_t i = 0; i < nscols; i++) {
-        const Entry *p = find_ent(&items[scols[i]], "PAT");
+        const Entry *p = items[scols[i]].e_pat;
         print_hdr(&hdr, 0xc8055000);
         fprintf(stderr, "not implemented yet\ncreating fs object: %.*s\n",
                 (int)p->rawlen, p->raw);
     }
     /* EISDIR flush, forward (es/ne: after S-flush, before nodat) */
-    for (size_t i = 0; i < neis; i++) eisdir_err(&hdr, eis[i].path);
+    for (size_t i = 0; i < neis; i++)
+        eisdir_err(&hdr, parena + eis[i].off);
     /* F-no-DAT flush, forward (nh2: after EISDIR-flush, before H-pass) */
     for (size_t i = 0; i < nfsts; i++) {
-        const Entry *p = find_ent(&items[fsts[i]], "PAT");
+        const Entry *p = items[fsts[i]].e_pat;
         print_hdr(&hdr, 0xc8039000);
         fprintf(stderr, "invalid entry final state 0: %.*s\n",
                 (int)p->rawlen, p->raw);
@@ -1265,9 +1581,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
     {
         int hfailed = 0;
         for (size_t i = 0; i < nhlns; i++) {
-            const Entry *l = find_ent(&items[hlns[i].idx], "LNK");
+            const Entry *l = items[hlns[i].idx].e_lnk;
+            char *hpath = parena + hlns[i].off;
             char src[4096];
-            if (safe_join(root, l->raw, l->rawlen, src)) {
+            if (safe_join(root, rootlen, l->raw, l->rawlen, src)) {
                 print_hdr(&hdr, 0xc8104800);
                 fprintf(stderr, "invalid path: %.*s\ninvalid 'H' LNK\n",
                         (int)l->rawlen, l->raw);
@@ -1275,7 +1592,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
             }
             struct stat sb;
             if (lstat(src, &sb) || !S_ISREG(sb.st_mode)) {
-                if (under_replaced(src, repl, nrepl)) {
+                if (under_replaced(src, repl)) {
                     /* H TARGET-side (A-027#2): 83058800 pair on
                      * the TARGET + H diagnostic + trailer + N=1 */
                     print_hdr(&hdr, 0x83058800);
@@ -1292,10 +1609,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         (int)l->rawlen, l->raw);
                 fails++; hfailed = 1; continue;
             }
-            char *sl = strrchr(hlns[i].path, '/');
+            char *sl = strrchr(hpath, '/');
             if (sl) {
                 *sl = 0;
-                int merr = mkdirs(hlns[i].path, repl, &nrepl);
+                int merr = mkdirs(hpath, repl, &cache);
                 *sl = '/';
                 if (merr) {
                     print_hdr(&hdr, 0xc8104800);
@@ -1303,11 +1620,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     fails++; hfailed = 1; continue;
                 }
             }
-            if (under_replaced(hlns[i].path, repl, nrepl)) {
+            if (under_replaced(hpath, repl)) {
                 /* H PATH-side: inline pair (hypothesis; A-027#2
                  * covers target-side only) */
-                const Entry *hp =
-                    find_ent(&items[hlns[i].idx], "PAT");
+                const Entry *hp = items[hlns[i].idx].e_pat;
                 print_hdr(&hdr, 0x83058800);
                 fprintf(stderr, "a parent of path is not a directory: "
                         "%.*s\ninvalid path: %.*s\n",
@@ -1315,10 +1631,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         (int)hp->rawlen, hp->raw);
                 fails++; sfails++; hfailed = 1; continue;
             }
-            unlink(hlns[i].path);
-            if (link(src, hlns[i].path)) {
+            unlink(hpath);
+            if (link(src, hpath)) {
                 print_hdr(&hdr, 0xc8104800);
-                FAIL("link %s\n", hlns[i].path);
+                FAIL("link %s\n", hpath);
                 fails++; hfailed = 1; continue;
             }
         }
@@ -1327,17 +1643,18 @@ static int extract(const Item *items, size_t nitems, const char *root,
     /* phase 3: dirs meta, reverse (children-first); root=outdir in place */
     for (size_t i = ndirs; i-- > 0;) {
         const Item *it = &items[dirs[i].idx];
+        const char *dpath = parena + dirs[i].off;
         if (dirs[i].idx == shortidx) {
-            apply_rest(dirs[i].path, it, 0); /* XAT cut */
+            apply_rest(dpath, it, 0); /* XAT cut */
             continue;
         }
-        if (apply_xattr_only(dirs[i].path, it, 0)) {
+        if (apply_xattr_only(dpath, it, 0)) {
             print_hdr(&hdr, 0xe8012000);
             fprintf(stderr, "invalid XAT blob\ninvalid XAT blob\n");
             fprintf(stderr, "applyEntryAttributes failed\n");
             fails++; dirfail = 1;
         } else {
-            apply_rest(dirs[i].path, it, 0);
+            apply_rest(dpath, it, 0);
         }
     }
     if (dirfail) fprintf(stderr, "process dirs\n");
@@ -1350,7 +1667,9 @@ static int extract(const Item *items, size_t nitems, const char *root,
     free(eis);
     free(hlcs);
     free(hlns);
-    free(repl);
+    free(parena);
+    free(cache.arena); free(cache.off); free(cache.plen);
+    free(repl->s); free(repl);
     free(cfs);
     free(hts);
     return fails ? 1 : 0;
@@ -1358,8 +1677,9 @@ static int extract(const Item *items, size_t nitems, const char *root,
 
 int aad_main(int argc, char **argv) {
     if (argc != 3) { fprintf(stderr, "usage: aad IN.aar OUTDIR\n"); return 2; }
-    Buf file = { NULL, 0 }, inner = { NULL, 0 };
+    Buf file = { NULL, 0, 0 }, inner = { NULL, 0, 0 };
     Item *items = NULL;
+    Entry *earena = NULL;
     size_t nitems = 0, shortidx = (size_t)-1, shortavail = 0, shortend = 0;
     MidFail mf;
     memset(&mf, 0, sizeof mf);
@@ -1371,7 +1691,7 @@ int aad_main(int argc, char **argv) {
     if (cr < 0) goto out;
     int fcls = 0, fsub = 0;
     if (parse_inner(&inner, &items, &nitems, &fcls, &fsub, &shortidx,
-                    &shortavail, &shortend))
+                    &shortavail, &shortend, &earena))
         goto out;
     if (cr > 0) {
         /* midchain (blob) path: extract prefix, then cascade + count. */
@@ -1401,8 +1721,9 @@ int aad_main(int argc, char **argv) {
     }
     rc = 0;
 out:
-    free(file.data); free(inner.data);
-    if (items) for (size_t i = 0; i < nitems; i++) free(items[i].ents);
+    if (!file.borrowed) free(file.data);
+    if (!inner.borrowed) free(inner.data);
+    free(earena);
     free(items);
     return fails ? 1 : rc;
 }
