@@ -1,4 +1,4 @@
-/* rgramc_shard12.c -- generated verify shard 12/19 (rgram_gen.py; tier bodies verbatim). */
+/* rgramc_shard12.c -- generated verify shard 12/17 (rgram_gen.py; tier bodies verbatim). */
 #include "rgramc_tab.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -10,12023 +10,12026 @@ int rgram_shard12(const uint8_t *raw, long rawlen, long n) {
     long paylen = 0;
     long off = 0;
     long m = 0;
-    long c = 0;
     long b = 0;
     long v = 0;
     long q = 0;
     long l16 = 0;
-    long r = 0;
     char _s0[512];
     char _s1[185];
     pay = raw + 12;
     paylen = rawlen > 16 ? rawlen - 16 : rawlen - 12;
-    /* T225939: T10P701C: 10x92B sig 08000000 const, raw lencode (b5 const f4, no carry), m-tab b4,88,89,90,91 */
-    if ((260703) <= (n) && (n) <= (260712)) {
-        off = (((n) - (260703)));
-        if ((paylen) != (92)) {
-            return failf("T10P701C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P701C lencode");
-        }
-        { uint8_t _b7786[5];
-        _b7786[0] = (uint8_t)((pay[4]));
-        _b7786[1] = (uint8_t)((pay[88]));
-        _b7786[2] = (uint8_t)((pay[89]));
-        _b7786[3] = (uint8_t)((pay[90]));
-        _b7786[4] = (uint8_t)((pay[91]));
-        hex_of(_b7786, 5, _s0); }
-        strcpy(_s1, _T10P701CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P701C mtab");
-        }
-        for (long _i7787 = 0; _i7787 < _T10P701CC_N; _i7787++) {
-            b = _T10P701CC[_i7787][0]; v = _T10P701CC[_i7787][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P701C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P701C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T225954: T10P701Q: 4x16 92B sig cc000000 const, raw lencode (carry f4->f5 off 22->23 N 260735->260736; exact l16 covers b4/b5), QM9 b36,37,38,39,40,84,85,86,87 by col + QR5 b28,88,89,90,91 by row */
-    if ((260713) <= (n) && (n) <= (260776)) {
-        off = (((n) - (260713)));
-        if ((paylen) != (92)) {
-            return failf("T10P701Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P701Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7788[9];
-        _b7788[0] = (uint8_t)((pay[36]));
-        _b7788[1] = (uint8_t)((pay[37]));
-        _b7788[2] = (uint8_t)((pay[38]));
-        _b7788[3] = (uint8_t)((pay[39]));
-        _b7788[4] = (uint8_t)((pay[40]));
-        _b7788[5] = (uint8_t)((pay[84]));
-        _b7788[6] = (uint8_t)((pay[85]));
-        _b7788[7] = (uint8_t)((pay[86]));
-        _b7788[8] = (uint8_t)((pay[87]));
-        hex_of(_b7788, 9, _s0); }
-        strcpy(_s1, _T10P701M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P701Q mtab");
-        }
-        { uint8_t _b7789[5];
-        _b7789[0] = (uint8_t)((pay[28]));
-        _b7789[1] = (uint8_t)((pay[88]));
-        _b7789[2] = (uint8_t)((pay[89]));
-        _b7789[3] = (uint8_t)((pay[90]));
-        _b7789[4] = (uint8_t)((pay[91]));
-        hex_of(_b7789, 5, _s0); }
-        strcpy(_s1, _T10P701QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P701Q rtab");
-        }
-        for (long _i7790 = 0; _i7790 < _T10P701QC_N; _i7790++) {
-            b = _T10P701QC[_i7790][0]; v = _T10P701QC[_i7790][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P701Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P701Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T225975: T10P701R: 16x16 92B sig b40c0000 const, counter b4=(0x53+2off)&FF b5=0xf5+(off>=87)+(off>=215) edges off 87/215 (N 260864/260992), RM8 b44,45,46,47,84,85,86,87 by col + RQ9 b36,37,38,39,40,80,81,82,83 by row */
-    if ((260777) <= (n) && (n) <= (261032)) {
-        off = (((n) - (260777)));
-        if ((paylen) != (92)) {
-            return failf("T10P701R paylen");
-        }
-        if (((pay[4])) != (((((83) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((245) + ((off) >= (87)))) + ((off) >= (215))))) {
-            return failf("T10P701R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7791[8];
-        _b7791[0] = (uint8_t)((pay[44]));
-        _b7791[1] = (uint8_t)((pay[45]));
-        _b7791[2] = (uint8_t)((pay[46]));
-        _b7791[3] = (uint8_t)((pay[47]));
-        _b7791[4] = (uint8_t)((pay[84]));
-        _b7791[5] = (uint8_t)((pay[85]));
-        _b7791[6] = (uint8_t)((pay[86]));
-        _b7791[7] = (uint8_t)((pay[87]));
-        hex_of(_b7791, 8, _s0); }
-        strcpy(_s1, _T10P701RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P701R mtab");
-        }
-        { uint8_t _b7792[9];
-        _b7792[0] = (uint8_t)((pay[36]));
-        _b7792[1] = (uint8_t)((pay[37]));
-        _b7792[2] = (uint8_t)((pay[38]));
-        _b7792[3] = (uint8_t)((pay[39]));
-        _b7792[4] = (uint8_t)((pay[40]));
-        _b7792[5] = (uint8_t)((pay[80]));
-        _b7792[6] = (uint8_t)((pay[81]));
-        _b7792[7] = (uint8_t)((pay[82]));
-        _b7792[8] = (uint8_t)((pay[83]));
-        hex_of(_b7792, 9, _s0); }
-        strcpy(_s1, _T10P701RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P701R qtab");
-        }
-        for (long _i7793 = 0; _i7793 < _T10P701RC_N; _i7793++) {
-            b = _T10P701RC[_i7793][0]; v = _T10P701RC[_i7793][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P701R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P701R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T225995: T10P7020 singleton 88B (sig 8cec5b06) */
-    if ((n) == (261033)) {
+    /* T230744: T10P7590 singleton 92B (sig 03000000) */
+    if ((n) == (280869)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P702S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7020 const");
-        }
-        printf("CLOSED T10P7020 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226000: T10P7021 singleton 92B (sig 08000000) */
-    if ((n) == (261034)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P702S1);
+        strcpy(_s1, _T10P759S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7021 const");
+            return failf("T10P7590 const");
         }
-        printf("CLOSED T10P7021 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7590 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T226005: T10P702A: 16x92B sig cc000000 const, raw lencode (b5 const f7, no carry), m-tab b4,48,49,84,85,86,87 */
-    if ((261035) <= (n) && (n) <= (261050)) {
-        off = (((n) - (261035)));
-        if ((paylen) != (92)) {
-            return failf("T10P702A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P702A lencode");
-        }
-        { uint8_t _b7794[7];
-        _b7794[0] = (uint8_t)((pay[4]));
-        _b7794[1] = (uint8_t)((pay[48]));
-        _b7794[2] = (uint8_t)((pay[49]));
-        _b7794[3] = (uint8_t)((pay[84]));
-        _b7794[4] = (uint8_t)((pay[85]));
-        _b7794[5] = (uint8_t)((pay[86]));
-        _b7794[6] = (uint8_t)((pay[87]));
-        hex_of(_b7794, 7, _s0); }
-        strcpy(_s1, _T10P702AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P702A mtab");
-        }
-        for (long _i7795 = 0; _i7795 < _T10P702AC_N; _i7795++) {
-            b = _T10P702AC[_i7795][0]; v = _T10P702AC[_i7795][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P702A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P702A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226020: T10P702C: 10x92B sig 08000000 const, raw lencode (b5 const f7, no carry), m-tab b4,88,89,90,91 */
-    if ((261051) <= (n) && (n) <= (261060)) {
-        off = (((n) - (261051)));
-        if ((paylen) != (92)) {
-            return failf("T10P702C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P702C lencode");
-        }
-        { uint8_t _b7796[5];
-        _b7796[0] = (uint8_t)((pay[4]));
-        _b7796[1] = (uint8_t)((pay[88]));
-        _b7796[2] = (uint8_t)((pay[89]));
-        _b7796[3] = (uint8_t)((pay[90]));
-        _b7796[4] = (uint8_t)((pay[91]));
-        hex_of(_b7796, 5, _s0); }
-        strcpy(_s1, _T10P702CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P702C mtab");
-        }
-        for (long _i7797 = 0; _i7797 < _T10P702CC_N; _i7797++) {
-            b = _T10P702CC[_i7797][0]; v = _T10P702CC[_i7797][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P702C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P702C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226035: T10P702Q: 4x16 92B sig cc000000 const, raw lencode (carry f7->f8 off 58->59 N 261119->261120; exact l16 covers b4/b5), QM8 b56,57,58,59,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((261061) <= (n) && (n) <= (261124)) {
-        off = (((n) - (261061)));
-        if ((paylen) != (92)) {
-            return failf("T10P702Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P702Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7798[8];
-        _b7798[0] = (uint8_t)((pay[56]));
-        _b7798[1] = (uint8_t)((pay[57]));
-        _b7798[2] = (uint8_t)((pay[58]));
-        _b7798[3] = (uint8_t)((pay[59]));
-        _b7798[4] = (uint8_t)((pay[84]));
-        _b7798[5] = (uint8_t)((pay[85]));
-        _b7798[6] = (uint8_t)((pay[86]));
-        _b7798[7] = (uint8_t)((pay[87]));
-        hex_of(_b7798, 8, _s0); }
-        strcpy(_s1, _T10P702M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P702Q mtab");
-        }
-        { uint8_t _b7799[4];
-        _b7799[0] = (uint8_t)((pay[88]));
-        _b7799[1] = (uint8_t)((pay[89]));
-        _b7799[2] = (uint8_t)((pay[90]));
-        _b7799[3] = (uint8_t)((pay[91]));
-        hex_of(_b7799, 4, _s0); }
-        strcpy(_s1, _T10P702QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P702Q rtab");
-        }
-        for (long _i7800 = 0; _i7800 < _T10P702QC_N; _i7800++) {
-            b = _T10P702QC[_i7800][0]; v = _T10P702QC[_i7800][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P702Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P702Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226054: T10P702R: 16x16 92B sig 800c0000 const, counter b4=(0x0b+2off)&FF b5=0xf8+(off>=123)+(off>=251) edges off 123/251 (N 261248/261376), RM8 b56,57,58,59,80,81,82,83 by col + RQ8 b52,53,54,55,84,85,86,87 by row */
-    if ((261125) <= (n) && (n) <= (261380)) {
-        off = (((n) - (261125)));
-        if ((paylen) != (92)) {
-            return failf("T10P702R paylen");
-        }
-        if (((pay[4])) != (((((11) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((248) + ((off) >= (123)))) + ((off) >= (251))))) {
-            return failf("T10P702R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7801[8];
-        _b7801[0] = (uint8_t)((pay[56]));
-        _b7801[1] = (uint8_t)((pay[57]));
-        _b7801[2] = (uint8_t)((pay[58]));
-        _b7801[3] = (uint8_t)((pay[59]));
-        _b7801[4] = (uint8_t)((pay[80]));
-        _b7801[5] = (uint8_t)((pay[81]));
-        _b7801[6] = (uint8_t)((pay[82]));
-        _b7801[7] = (uint8_t)((pay[83]));
-        hex_of(_b7801, 8, _s0); }
-        strcpy(_s1, _T10P702RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P702R mtab");
-        }
-        { uint8_t _b7802[8];
-        _b7802[0] = (uint8_t)((pay[52]));
-        _b7802[1] = (uint8_t)((pay[53]));
-        _b7802[2] = (uint8_t)((pay[54]));
-        _b7802[3] = (uint8_t)((pay[55]));
-        _b7802[4] = (uint8_t)((pay[84]));
-        _b7802[5] = (uint8_t)((pay[85]));
-        _b7802[6] = (uint8_t)((pay[86]));
-        _b7802[7] = (uint8_t)((pay[87]));
-        hex_of(_b7802, 8, _s0); }
-        strcpy(_s1, _T10P702RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P702R qtab");
-        }
-        for (long _i7803 = 0; _i7803 < _T10P702RC_N; _i7803++) {
-            b = _T10P702RC[_i7803][0]; v = _T10P702RC[_i7803][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P702R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P702R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226073: T10P7030 singleton 88B (sig 8cec5b06) */
-    if ((n) == (261381)) {
+    /* T230749: T10P7591 singleton 92B (sig 87070000) */
+    if ((n) == (280870)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P703S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7030 const");
-        }
-        printf("CLOSED T10P7030 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226078: T10P7031 singleton 92B (sig 0c000000) */
-    if ((n) == (261382)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P703S1);
+        strcpy(_s1, _T10P759S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7031 const");
+            return failf("T10P7591 const");
         }
-        printf("CLOSED T10P7031 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7591 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T226083: T10P703A: 16x92B sig cb000000 const, raw lencode (b5 const fa, no carry), m-tab b4,13,14,15,16,17,84,85,86,87 */
-    if ((261383) <= (n) && (n) <= (261398)) {
-        off = (((n) - (261383)));
-        if ((paylen) != (92)) {
-            return failf("T10P703A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P703A lencode");
-        }
-        { uint8_t _b7804[10];
-        _b7804[0] = (uint8_t)((pay[4]));
-        _b7804[1] = (uint8_t)((pay[13]));
-        _b7804[2] = (uint8_t)((pay[14]));
-        _b7804[3] = (uint8_t)((pay[15]));
-        _b7804[4] = (uint8_t)((pay[16]));
-        _b7804[5] = (uint8_t)((pay[17]));
-        _b7804[6] = (uint8_t)((pay[84]));
-        _b7804[7] = (uint8_t)((pay[85]));
-        _b7804[8] = (uint8_t)((pay[86]));
-        _b7804[9] = (uint8_t)((pay[87]));
-        hex_of(_b7804, 10, _s0); }
-        strcpy(_s1, _T10P703AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P703A mtab");
-        }
-        for (long _i7805 = 0; _i7805 < _T10P703AC_N; _i7805++) {
-            b = _T10P703AC[_i7805][0]; v = _T10P703AC[_i7805][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P703A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P703A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226099: T10P703C: 10x92B sig 0a000000 const, raw lencode (b5 const fa, no carry), m-tab b4,88,89,90,91 */
-    if ((261399) <= (n) && (n) <= (261408)) {
-        off = (((n) - (261399)));
-        if ((paylen) != (92)) {
-            return failf("T10P703C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P703C lencode");
-        }
-        { uint8_t _b7806[5];
-        _b7806[0] = (uint8_t)((pay[4]));
-        _b7806[1] = (uint8_t)((pay[88]));
-        _b7806[2] = (uint8_t)((pay[89]));
-        _b7806[3] = (uint8_t)((pay[90]));
-        _b7806[4] = (uint8_t)((pay[91]));
-        hex_of(_b7806, 5, _s0); }
-        strcpy(_s1, _T10P703CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P703C mtab");
-        }
-        for (long _i7807 = 0; _i7807 < _T10P703CC_N; _i7807++) {
-            b = _T10P703CC[_i7807][0]; v = _T10P703CC[_i7807][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P703C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P703C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226114: T10P703Q: 4x16 92B sig cc000000 const, raw lencode (b5 const fa, no carry; exact l16 covers b4/b5), QM8 b20,21,22,23,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((261409) <= (n) && (n) <= (261472)) {
-        off = (((n) - (261409)));
-        if ((paylen) != (92)) {
-            return failf("T10P703Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P703Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7808[8];
-        _b7808[0] = (uint8_t)((pay[20]));
-        _b7808[1] = (uint8_t)((pay[21]));
-        _b7808[2] = (uint8_t)((pay[22]));
-        _b7808[3] = (uint8_t)((pay[23]));
-        _b7808[4] = (uint8_t)((pay[84]));
-        _b7808[5] = (uint8_t)((pay[85]));
-        _b7808[6] = (uint8_t)((pay[86]));
-        _b7808[7] = (uint8_t)((pay[87]));
-        hex_of(_b7808, 8, _s0); }
-        strcpy(_s1, _T10P703M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P703Q mtab");
-        }
-        { uint8_t _b7809[4];
-        _b7809[0] = (uint8_t)((pay[88]));
-        _b7809[1] = (uint8_t)((pay[89]));
-        _b7809[2] = (uint8_t)((pay[90]));
-        _b7809[3] = (uint8_t)((pay[91]));
-        hex_of(_b7809, 4, _s0); }
-        strcpy(_s1, _T10P703QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P703Q rtab");
-        }
-        for (long _i7810 = 0; _i7810 < _T10P703QC_N; _i7810++) {
-            b = _T10P703QC[_i7810][0]; v = _T10P703QC[_i7810][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P703Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P703Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226133: T10P703R: 16x16 92B sig a40c0000 const, counter b4=(0xc3+2off)&FF b5=0xfa+(off>=31)+(off>=159) edges off 31/159 (N 261504/261632), RM10 b20,21,22,26,27,28,80,81,82,83 by col + RQ9 b0,16,17,18,19,84,85,86,87 by row */
-    if ((261473) <= (n) && (n) <= (261728)) {
-        off = (((n) - (261473)));
-        if ((paylen) != (92)) {
-            return failf("T10P703R paylen");
-        }
-        if (((pay[4])) != (((((195) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((250) + ((off) >= (31)))) + ((off) >= (159))))) {
-            return failf("T10P703R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7811[10];
-        _b7811[0] = (uint8_t)((pay[20]));
-        _b7811[1] = (uint8_t)((pay[21]));
-        _b7811[2] = (uint8_t)((pay[22]));
-        _b7811[3] = (uint8_t)((pay[26]));
-        _b7811[4] = (uint8_t)((pay[27]));
-        _b7811[5] = (uint8_t)((pay[28]));
-        _b7811[6] = (uint8_t)((pay[80]));
-        _b7811[7] = (uint8_t)((pay[81]));
-        _b7811[8] = (uint8_t)((pay[82]));
-        _b7811[9] = (uint8_t)((pay[83]));
-        hex_of(_b7811, 10, _s0); }
-        strcpy(_s1, _T10P703RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P703R mtab");
-        }
-        { uint8_t _b7812[9];
-        _b7812[0] = (uint8_t)((pay[0]));
-        _b7812[1] = (uint8_t)((pay[16]));
-        _b7812[2] = (uint8_t)((pay[17]));
-        _b7812[3] = (uint8_t)((pay[18]));
-        _b7812[4] = (uint8_t)((pay[19]));
-        _b7812[5] = (uint8_t)((pay[84]));
-        _b7812[6] = (uint8_t)((pay[85]));
-        _b7812[7] = (uint8_t)((pay[86]));
-        _b7812[8] = (uint8_t)((pay[87]));
-        hex_of(_b7812, 9, _s0); }
-        strcpy(_s1, _T10P703RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P703R qtab");
-        }
-        for (long _i7813 = 0; _i7813 < _T10P703RC_N; _i7813++) {
-            b = _T10P703RC[_i7813][0]; v = _T10P703RC[_i7813][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P703R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P703R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226154: T10P7040 singleton 88B (sig 8cec5b06) */
-    if ((n) == (261729)) {
+    /* T230754: T10P759A: IDENTICAL literal 92B (sig af6d0000) */
+    if ((280871) <= (n) && (n) <= (280871)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P704S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7040 const");
-        }
-        printf("CLOSED T10P7040 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226159: T10P7041 singleton 92B (sig 08000000) */
-    if ((n) == (261730)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P704S1);
+        strcpy(_s1, _T10P759SA);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7041 const");
+            return failf("T10P759A const");
         }
-        printf("CLOSED T10P7041 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P759A N=%ld off=%ld\n", (long)(n), (long)(((n) - (280871))));
         return 0;
     }
 
-    /* T226164: T10P704A: 16x92B sig cc000000 const, raw lencode (b5 const fc, no carry), m-tab b4,36,37,38,39,40,41,84,85,86,87 */
-    if ((261731) <= (n) && (n) <= (261746)) {
-        off = (((n) - (261731)));
+    /* T230759: T10P759A2: 4x92B sig bf6d0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((280872) <= (n) && (n) <= (280875)) {
+        off = (((n) - (280872)));
         if ((paylen) != (92)) {
-            return failf("T10P704A paylen");
+            return failf("T10P759A2 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P704A lencode");
+            return failf("T10P759A2 lencode");
         }
-        { uint8_t _b7814[11];
-        _b7814[0] = (uint8_t)((pay[4]));
-        _b7814[1] = (uint8_t)((pay[36]));
-        _b7814[2] = (uint8_t)((pay[37]));
-        _b7814[3] = (uint8_t)((pay[38]));
-        _b7814[4] = (uint8_t)((pay[39]));
-        _b7814[5] = (uint8_t)((pay[40]));
-        _b7814[6] = (uint8_t)((pay[41]));
-        _b7814[7] = (uint8_t)((pay[84]));
-        _b7814[8] = (uint8_t)((pay[85]));
-        _b7814[9] = (uint8_t)((pay[86]));
-        _b7814[10] = (uint8_t)((pay[87]));
-        hex_of(_b7814, 11, _s0); }
-        strcpy(_s1, _T10P704AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P704A mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P759MA2 + (off) * 6), 6) == 0))) {
+            return failf("T10P759A2 mtab");
         }
-        for (long _i7815 = 0; _i7815 < _T10P704AC_N; _i7815++) {
-            b = _T10P704AC[_i7815][0]; v = _T10P704AC[_i7815][1];
+        for (long _i3544 = 0; _i3544 < _T10P759CA2_N; _i3544++) {
+            b = _T10P759CA2[_i3544][0]; v = _T10P759CA2[_i3544][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P704A const %ld", (long)(b));
+                return failf("T10P759A2 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P704A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P759A2 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226180: T10P704C: 10x92B sig 08000000 const, raw lencode (b5 const fc, no carry), m-tab b4,88,89,90,91 */
-    if ((261747) <= (n) && (n) <= (261756)) {
-        off = (((n) - (261747)));
-        if ((paylen) != (92)) {
-            return failf("T10P704C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P704C lencode");
-        }
-        { uint8_t _b7816[5];
-        _b7816[0] = (uint8_t)((pay[4]));
-        _b7816[1] = (uint8_t)((pay[88]));
-        _b7816[2] = (uint8_t)((pay[89]));
-        _b7816[3] = (uint8_t)((pay[90]));
-        _b7816[4] = (uint8_t)((pay[91]));
-        hex_of(_b7816, 5, _s0); }
-        strcpy(_s1, _T10P704CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P704C mtab");
-        }
-        for (long _i7817 = 0; _i7817 < _T10P704CC_N; _i7817++) {
-            b = _T10P704CC[_i7817][0]; v = _T10P704CC[_i7817][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P704C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P704C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226195: T10P704Q: 4x16 92B sig cc000000 const, raw lencode (carry fc->fd off 2->3 N 261759->261760; exact l16 covers b4/b5), QM7 b44,45,46,84,85,86,87 by col + QR5 b36,88,89,90,91 by row */
-    if ((261757) <= (n) && (n) <= (261820)) {
-        off = (((n) - (261757)));
-        if ((paylen) != (92)) {
-            return failf("T10P704Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P704Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7818[7];
-        _b7818[0] = (uint8_t)((pay[44]));
-        _b7818[1] = (uint8_t)((pay[45]));
-        _b7818[2] = (uint8_t)((pay[46]));
-        _b7818[3] = (uint8_t)((pay[84]));
-        _b7818[4] = (uint8_t)((pay[85]));
-        _b7818[5] = (uint8_t)((pay[86]));
-        _b7818[6] = (uint8_t)((pay[87]));
-        hex_of(_b7818, 7, _s0); }
-        strcpy(_s1, _T10P704M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P704Q mtab");
-        }
-        { uint8_t _b7819[5];
-        _b7819[0] = (uint8_t)((pay[36]));
-        _b7819[1] = (uint8_t)((pay[88]));
-        _b7819[2] = (uint8_t)((pay[89]));
-        _b7819[3] = (uint8_t)((pay[90]));
-        _b7819[4] = (uint8_t)((pay[91]));
-        hex_of(_b7819, 5, _s0); }
-        strcpy(_s1, _T10P704QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P704Q rtab");
-        }
-        for (long _i7820 = 0; _i7820 < _T10P704QC_N; _i7820++) {
-            b = _T10P704QC[_i7820][0]; v = _T10P704QC[_i7820][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P704Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P704Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226215: T10P704R: 16x16 92B sig 6c0d0000 const, counter b4=(0x7b+2off)&FF b5=0xfd+(off>=67)+(off>=195) edges off 67/195 (N 261888/262016), RM8 b44,45,50,51,84,85,86,87 by col + RQ8 b36,37,38,43,80,81,82,83 by row */
-    if ((261821) <= (n) && (n) <= (262076)) {
-        off = (((n) - (261821)));
-        if ((paylen) != (92)) {
-            return failf("T10P704R paylen");
-        }
-        if (((pay[4])) != (((((123) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((253) + ((off) >= (67)))) + ((off) >= (195))))) {
-            return failf("T10P704R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7821[8];
-        _b7821[0] = (uint8_t)((pay[44]));
-        _b7821[1] = (uint8_t)((pay[45]));
-        _b7821[2] = (uint8_t)((pay[50]));
-        _b7821[3] = (uint8_t)((pay[51]));
-        _b7821[4] = (uint8_t)((pay[84]));
-        _b7821[5] = (uint8_t)((pay[85]));
-        _b7821[6] = (uint8_t)((pay[86]));
-        _b7821[7] = (uint8_t)((pay[87]));
-        hex_of(_b7821, 8, _s0); }
-        strcpy(_s1, _T10P704RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P704R mtab");
-        }
-        { uint8_t _b7822[8];
-        _b7822[0] = (uint8_t)((pay[36]));
-        _b7822[1] = (uint8_t)((pay[37]));
-        _b7822[2] = (uint8_t)((pay[38]));
-        _b7822[3] = (uint8_t)((pay[43]));
-        _b7822[4] = (uint8_t)((pay[80]));
-        _b7822[5] = (uint8_t)((pay[81]));
-        _b7822[6] = (uint8_t)((pay[82]));
-        _b7822[7] = (uint8_t)((pay[83]));
-        hex_of(_b7822, 8, _s0); }
-        strcpy(_s1, _T10P704RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P704R qtab");
-        }
-        for (long _i7823 = 0; _i7823 < _T10P704RC_N; _i7823++) {
-            b = _T10P704RC[_i7823][0]; v = _T10P704RC[_i7823][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P704R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P704R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226234: T10P7050 singleton 88B (sig 9c075b06) */
-    if ((n) == (262077)) {
+    /* T230774: T10P759A3: IDENTICAL literal 92B (sig 4f540000) */
+    if ((280876) <= (n) && (n) <= (280876)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P705S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7050 const");
-        }
-        printf("CLOSED T10P7050 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226239: T10P7051 singleton 92B (sig 08000000) */
-    if ((n) == (262078)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P705S1);
+        strcpy(_s1, _T10P759SA3);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7051 const");
+            return failf("T10P759A3 const");
         }
-        printf("CLOSED T10P7051 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P759A3 N=%ld off=%ld\n", (long)(n), (long)(((n) - (280876))));
         return 0;
     }
 
-    /* T226244: T10P705A: 16x92B sig cc000000 const, raw lencode (b5 const ff, no carry), m-tab b4,55,56,57,58,59,84,85,86,87 */
-    if ((262079) <= (n) && (n) <= (262094)) {
-        off = (((n) - (262079)));
+    /* T230779: T10P759A4: 8x92B sig 5f540000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((280877) <= (n) && (n) <= (280884)) {
+        off = (((n) - (280877)));
         if ((paylen) != (92)) {
-            return failf("T10P705A paylen");
+            return failf("T10P759A4 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P705A lencode");
+            return failf("T10P759A4 lencode");
         }
-        { uint8_t _b7824[10];
-        _b7824[0] = (uint8_t)((pay[4]));
-        _b7824[1] = (uint8_t)((pay[55]));
-        _b7824[2] = (uint8_t)((pay[56]));
-        _b7824[3] = (uint8_t)((pay[57]));
-        _b7824[4] = (uint8_t)((pay[58]));
-        _b7824[5] = (uint8_t)((pay[59]));
-        _b7824[6] = (uint8_t)((pay[84]));
-        _b7824[7] = (uint8_t)((pay[85]));
-        _b7824[8] = (uint8_t)((pay[86]));
-        _b7824[9] = (uint8_t)((pay[87]));
-        hex_of(_b7824, 10, _s0); }
-        strcpy(_s1, _T10P705AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P705A mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P759MA4 + (off) * 6), 6) == 0))) {
+            return failf("T10P759A4 mtab");
         }
-        for (long _i7825 = 0; _i7825 < _T10P705AC_N; _i7825++) {
-            b = _T10P705AC[_i7825][0]; v = _T10P705AC[_i7825][1];
+        for (long _i3545 = 0; _i3545 < _T10P759CA4_N; _i3545++) {
+            b = _T10P759CA4[_i3545][0]; v = _T10P759CA4[_i3545][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P705A const %ld", (long)(b));
+                return failf("T10P759A4 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P705A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P759A4 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226260: T10P705C: 10x92B sig 08000000 const, raw lencode (b5 const ff, no carry), m-tab b4,56,88,89,90,91 */
-    if ((262095) <= (n) && (n) <= (262104)) {
-        off = (((n) - (262095)));
+    /* T230794: T10P759A5: 2x92B sig 6f540000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((280885) <= (n) && (n) <= (280886)) {
+        off = (((n) - (280885)));
         if ((paylen) != (92)) {
-            return failf("T10P705C paylen");
+            return failf("T10P759A5 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P705C lencode");
+            return failf("T10P759A5 lencode");
         }
-        { uint8_t _b7826[6];
-        _b7826[0] = (uint8_t)((pay[4]));
-        _b7826[1] = (uint8_t)((pay[56]));
-        _b7826[2] = (uint8_t)((pay[88]));
-        _b7826[3] = (uint8_t)((pay[89]));
-        _b7826[4] = (uint8_t)((pay[90]));
-        _b7826[5] = (uint8_t)((pay[91]));
-        hex_of(_b7826, 6, _s0); }
-        strcpy(_s1, _T10P705CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P705C mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P759MA5 + (off) * 6), 6) == 0))) {
+            return failf("T10P759A5 mtab");
         }
-        for (long _i7827 = 0; _i7827 < _T10P705CC_N; _i7827++) {
-            b = _T10P705CC[_i7827][0]; v = _T10P705CC[_i7827][1];
+        for (long _i3546 = 0; _i3546 < _T10P759CA5_N; _i3546++) {
+            b = _T10P759CA5[_i3546][0]; v = _T10P759CA5[_i3546][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P705C const %ld", (long)(b));
+                return failf("T10P759A5 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P705C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P759A5 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226275: T10P705Q: 39x92B sig 80000000 const, raw lencode exact l16, QM7 b56,57,58,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((262105) <= (n) && (n) <= (262143)) {
-        off = (((n) - (262105)));
+    /* T230809: T10P759C: 10x92B sig 9e070000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((280887) <= (n) && (n) <= (280896)) {
+        off = (((n) - (280887)));
         if ((paylen) != (92)) {
-            return failf("T10P705Q paylen");
+            return failf("T10P759C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P705Q lencode");
+            return failf("T10P759C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P759MC + (off) * 4), 4) == 0))) {
+            return failf("T10P759C mtab");
+        }
+        for (long _i3547 = 0; _i3547 < _T10P759CC_N; _i3547++) {
+            b = _T10P759CC[_i3547][0]; v = _T10P759CC[_i3547][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P759C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P759C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T230823: T10P759Q: 64x92B sig fe4c0000 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((280897) <= (n) && (n) <= (280960)) {
+        off = (((n) - (280897)));
+        if ((paylen) != (92)) {
+            return failf("T10P759Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P759Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b7828[7];
-        _b7828[0] = (uint8_t)((pay[56]));
-        _b7828[1] = (uint8_t)((pay[57]));
-        _b7828[2] = (uint8_t)((pay[58]));
-        _b7828[3] = (uint8_t)((pay[84]));
-        _b7828[4] = (uint8_t)((pay[85]));
-        _b7828[5] = (uint8_t)((pay[86]));
-        _b7828[6] = (uint8_t)((pay[87]));
-        hex_of(_b7828, 7, _s0); }
-        strcpy(_s1, _T10P705M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P705Q mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P759MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P759Q mtab");
         }
-        { uint8_t _b7829[4];
-        _b7829[0] = (uint8_t)((pay[88]));
-        _b7829[1] = (uint8_t)((pay[89]));
-        _b7829[2] = (uint8_t)((pay[90]));
-        _b7829[3] = (uint8_t)((pay[91]));
-        hex_of(_b7829, 4, _s0); }
-        strcpy(_s1, _T10P705QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P705Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P759RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P759Q rtab");
         }
-        for (long _i7830 = 0; _i7830 < _T10P705QC_N; _i7830++) {
-            b = _T10P705QC[_i7830][0]; v = _T10P705QC[_i7830][1];
+        for (long _i3548 = 0; _i3548 < _T10P759CQ_N; _i3548++) {
+            b = _T10P759CQ[_i3548][0]; v = _T10P759CQ[_i3548][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P705Q const %ld", (long)(b));
+                return failf("T10P759Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P705Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P759Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226294: T10P705Q2: 25x92B sig 00010000 const, raw lencode exact l16, QM7 b56,57,58,84,85,86,87 by col + XRAW b88 per-row */
-    if ((262144) <= (n) && (n) <= (262168)) {
-        off = (((n) - (262144)));
+    /* T230842: T10P759R: 256x92B sig fee40400 const, counter, M9 b20,21,22,23,24,80,81,82,83 + R8 b12,13,14,15,84,85,86,87 by row */
+    if ((280961) <= (n) && (n) <= (281216)) {
+        off = (((n) - (280961)));
         if ((paylen) != (92)) {
-            return failf("T10P705Q2 paylen");
+            return failf("T10P759R paylen");
         }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P705Q2 lencode");
+        if (((pay[4])) != (((((3) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((147) + ((off) >= (127)))) + ((off) >= (255))))) {
+            return failf("T10P759R counter");
         }
         m = (((off) & (15)));
-        { uint8_t _b7831[7];
-        _b7831[0] = (uint8_t)((pay[56]));
-        _b7831[1] = (uint8_t)((pay[57]));
-        _b7831[2] = (uint8_t)((pay[58]));
-        _b7831[3] = (uint8_t)((pay[84]));
-        _b7831[4] = (uint8_t)((pay[85]));
-        _b7831[5] = (uint8_t)((pay[86]));
-        _b7831[6] = (uint8_t)((pay[87]));
-        hex_of(_b7831, 7, _s0); }
-        strcpy(_s1, _T10P705M2[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P705Q2 mtab");
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[20]));
+        _s0[1] = (uint8_t)((pay[21]));
+        _s0[2] = (uint8_t)((pay[22]));
+        _s0[3] = (uint8_t)((pay[23]));
+        _s0[4] = (uint8_t)((pay[24]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P759MR + (m) * 9), 9) == 0))) {
+            return failf("T10P759R mtab");
         }
-        { uint8_t _b7832[1];
-        _b7832[0] = (uint8_t)((pay[88]));
-        hex_of(_b7832, 1, _s0); }
-        strcpy(_s1, _T10P705QX2[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P705Q2 xtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P759RR + (q) * 8), 8) == 0))) {
+            return failf("T10P759R rtab");
         }
-        for (long _i7833 = 0; _i7833 < _T10P705QC2_N; _i7833++) {
-            b = _T10P705QC2[_i7833][0]; v = _T10P705QC2[_i7833][1];
+        for (long _i3549 = 0; _i3549 < _T10P759CR_N; _i3549++) {
+            b = _T10P759CR[_i3549][0]; v = _T10P759CR[_i3549][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P705Q2 const %ld", (long)(b));
+                return failf("T10P759R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P705Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P759R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226312: T10P705R: 16x16 92B sig 40190000 const, counter b4=(0x33+2off)&FF b5=0x00+(off>=103)+(off>=231) edges off 103/231 (N 262272/262400), RM6 b10,11,84,85,86,87 by col + RQ7 b56,57,58,80,81,82,83 by row */
-    if ((262169) <= (n) && (n) <= (262424)) {
-        off = (((n) - (262169)));
-        if ((paylen) != (92)) {
-            return failf("T10P705R paylen");
-        }
-        if (((pay[4])) != (((((51) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((0) + ((off) >= (103)))) + ((off) >= (231))))) {
-            return failf("T10P705R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7834[6];
-        _b7834[0] = (uint8_t)((pay[10]));
-        _b7834[1] = (uint8_t)((pay[11]));
-        _b7834[2] = (uint8_t)((pay[84]));
-        _b7834[3] = (uint8_t)((pay[85]));
-        _b7834[4] = (uint8_t)((pay[86]));
-        _b7834[5] = (uint8_t)((pay[87]));
-        hex_of(_b7834, 6, _s0); }
-        strcpy(_s1, _T10P705RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P705R mtab");
-        }
-        { uint8_t _b7835[7];
-        _b7835[0] = (uint8_t)((pay[56]));
-        _b7835[1] = (uint8_t)((pay[57]));
-        _b7835[2] = (uint8_t)((pay[58]));
-        _b7835[3] = (uint8_t)((pay[80]));
-        _b7835[4] = (uint8_t)((pay[81]));
-        _b7835[5] = (uint8_t)((pay[82]));
-        _b7835[6] = (uint8_t)((pay[83]));
-        hex_of(_b7835, 7, _s0); }
-        strcpy(_s1, _T10P705RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P705R qtab");
-        }
-        for (long _i7836 = 0; _i7836 < _T10P705RC_N; _i7836++) {
-            b = _T10P705RC[_i7836][0]; v = _T10P705RC[_i7836][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P705R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P705R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226331: T10P7060 singleton 88B (sig 390f260d) */
-    if ((n) == (262425)) {
+    /* T230862: T10P7600 singleton 92B (sig 07000000) */
+    if ((n) == (281217)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P706S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7060 const");
-        }
-        printf("CLOSED T10P7060 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226336: T10P7061 singleton 92B (sig 14000000) */
-    if ((n) == (262426)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P706S1);
+        strcpy(_s1, _T10P760S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7061 const");
+            return failf("T10P7600 const");
         }
-        printf("CLOSED T10P7061 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7600 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T226341: T10P706A: 16x92B sig a9010000 const, raw lencode (b5 const 02, no carry), m-tab b4,20,21,22,84,85,86,87 */
-    if ((262427) <= (n) && (n) <= (262442)) {
-        off = (((n) - (262427)));
-        if ((paylen) != (92)) {
-            return failf("T10P706A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P706A lencode");
-        }
-        { uint8_t _b7837[8];
-        _b7837[0] = (uint8_t)((pay[4]));
-        _b7837[1] = (uint8_t)((pay[20]));
-        _b7837[2] = (uint8_t)((pay[21]));
-        _b7837[3] = (uint8_t)((pay[22]));
-        _b7837[4] = (uint8_t)((pay[84]));
-        _b7837[5] = (uint8_t)((pay[85]));
-        _b7837[6] = (uint8_t)((pay[86]));
-        _b7837[7] = (uint8_t)((pay[87]));
-        hex_of(_b7837, 8, _s0); }
-        strcpy(_s1, _T10P706AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P706A mtab");
-        }
-        for (long _i7838 = 0; _i7838 < _T10P706AC_N; _i7838++) {
-            b = _T10P706AC[_i7838][0]; v = _T10P706AC[_i7838][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P706A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P706A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226356: T10P706C: 10x92B sig 17000000 const, raw lencode (b5 const 02, no carry), m-tab b4,22,88,89,90,91 */
-    if ((262443) <= (n) && (n) <= (262452)) {
-        off = (((n) - (262443)));
-        if ((paylen) != (92)) {
-            return failf("T10P706C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P706C lencode");
-        }
-        { uint8_t _b7839[6];
-        _b7839[0] = (uint8_t)((pay[4]));
-        _b7839[1] = (uint8_t)((pay[22]));
-        _b7839[2] = (uint8_t)((pay[88]));
-        _b7839[3] = (uint8_t)((pay[89]));
-        _b7839[4] = (uint8_t)((pay[90]));
-        _b7839[5] = (uint8_t)((pay[91]));
-        hex_of(_b7839, 6, _s0); }
-        strcpy(_s1, _T10P706CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P706C mtab");
-        }
-        for (long _i7840 = 0; _i7840 < _T10P706CC_N; _i7840++) {
-            b = _T10P706CC[_i7840][0]; v = _T10P706CC[_i7840][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P706C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P706C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226371: T10P706Q: 4x16 92B sig a9010000 const, raw lencode (b5 const 02, no carry; exact l16 covers b4/b5), QM9 b28,29,30,31,32,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((262453) <= (n) && (n) <= (262516)) {
-        off = (((n) - (262453)));
-        if ((paylen) != (92)) {
-            return failf("T10P706Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P706Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7841[9];
-        _b7841[0] = (uint8_t)((pay[28]));
-        _b7841[1] = (uint8_t)((pay[29]));
-        _b7841[2] = (uint8_t)((pay[30]));
-        _b7841[3] = (uint8_t)((pay[31]));
-        _b7841[4] = (uint8_t)((pay[32]));
-        _b7841[5] = (uint8_t)((pay[84]));
-        _b7841[6] = (uint8_t)((pay[85]));
-        _b7841[7] = (uint8_t)((pay[86]));
-        _b7841[8] = (uint8_t)((pay[87]));
-        hex_of(_b7841, 9, _s0); }
-        strcpy(_s1, _T10P706M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P706Q mtab");
-        }
-        { uint8_t _b7842[4];
-        _b7842[0] = (uint8_t)((pay[88]));
-        _b7842[1] = (uint8_t)((pay[89]));
-        _b7842[2] = (uint8_t)((pay[90]));
-        _b7842[3] = (uint8_t)((pay[91]));
-        hex_of(_b7842, 4, _s0); }
-        strcpy(_s1, _T10P706QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P706Q rtab");
-        }
-        for (long _i7843 = 0; _i7843 < _T10P706QC_N; _i7843++) {
-            b = _T10P706QC[_i7843][0]; v = _T10P706QC[_i7843][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P706Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P706Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226391: T10P706R: 16x16 92B sig 491a0000 const, counter b4=(0xeb+2off)&FF b5=0x02+(off>=11)+(off>=139) edges off 11/139 (N 262528/262656), RM9 b36,37,38,39,40,84,85,86,87 by col + RQ9 b28,29,30,31,32,80,81,82,83 by row */
-    if ((262517) <= (n) && (n) <= (262772)) {
-        off = (((n) - (262517)));
-        if ((paylen) != (92)) {
-            return failf("T10P706R paylen");
-        }
-        if (((pay[4])) != (((((235) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((2) + ((off) >= (11)))) + ((off) >= (139))))) {
-            return failf("T10P706R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7844[9];
-        _b7844[0] = (uint8_t)((pay[36]));
-        _b7844[1] = (uint8_t)((pay[37]));
-        _b7844[2] = (uint8_t)((pay[38]));
-        _b7844[3] = (uint8_t)((pay[39]));
-        _b7844[4] = (uint8_t)((pay[40]));
-        _b7844[5] = (uint8_t)((pay[84]));
-        _b7844[6] = (uint8_t)((pay[85]));
-        _b7844[7] = (uint8_t)((pay[86]));
-        _b7844[8] = (uint8_t)((pay[87]));
-        hex_of(_b7844, 9, _s0); }
-        strcpy(_s1, _T10P706RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P706R mtab");
-        }
-        { uint8_t _b7845[9];
-        _b7845[0] = (uint8_t)((pay[28]));
-        _b7845[1] = (uint8_t)((pay[29]));
-        _b7845[2] = (uint8_t)((pay[30]));
-        _b7845[3] = (uint8_t)((pay[31]));
-        _b7845[4] = (uint8_t)((pay[32]));
-        _b7845[5] = (uint8_t)((pay[80]));
-        _b7845[6] = (uint8_t)((pay[81]));
-        _b7845[7] = (uint8_t)((pay[82]));
-        _b7845[8] = (uint8_t)((pay[83]));
-        hex_of(_b7845, 9, _s0); }
-        strcpy(_s1, _T10P706RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P706R qtab");
-        }
-        for (long _i7846 = 0; _i7846 < _T10P706RC_N; _i7846++) {
-            b = _T10P706RC[_i7846][0]; v = _T10P706RC[_i7846][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P706R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P706R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226412: T10P7070 singleton 88B (sig 390f260d) */
-    if ((n) == (262773)) {
+    /* T230867: T10P7601 singleton 92B (sig ce090000) */
+    if ((n) == (281218)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P707S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7070 const");
-        }
-        printf("CLOSED T10P7070 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226417: T10P7071 singleton 92B (sig 17000000) */
-    if ((n) == (262774)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P707S1);
+        strcpy(_s1, _T10P760S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7071 const");
+            return failf("T10P7601 const");
         }
-        printf("CLOSED T10P7071 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7601 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T226422: T10P707A: 16x92B sig a9010000 const, raw lencode (CARRY at [9]), m-tab b4,5,44,45,46,47,84,85,86,87 */
-    if ((262775) <= (n) && (n) <= (262790)) {
-        off = (((n) - (262775)));
+    /* T230872: T10P760A: 16x92B sig 8e9c0000 const, raw lencode exact l16, M9 b32,33,34,35,36,84,85,86,87 */
+    if ((281219) <= (n) && (n) <= (281234)) {
+        off = (((n) - (281219)));
         if ((paylen) != (92)) {
-            return failf("T10P707A paylen");
+            return failf("T10P760A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P707A lencode");
+            return failf("T10P760A lencode");
         }
-        { uint8_t _b7847[10];
-        _b7847[0] = (uint8_t)((pay[4]));
-        _b7847[1] = (uint8_t)((pay[5]));
-        _b7847[2] = (uint8_t)((pay[44]));
-        _b7847[3] = (uint8_t)((pay[45]));
-        _b7847[4] = (uint8_t)((pay[46]));
-        _b7847[5] = (uint8_t)((pay[47]));
-        _b7847[6] = (uint8_t)((pay[84]));
-        _b7847[7] = (uint8_t)((pay[85]));
-        _b7847[8] = (uint8_t)((pay[86]));
-        _b7847[9] = (uint8_t)((pay[87]));
-        hex_of(_b7847, 10, _s0); }
-        strcpy(_s1, _T10P707AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P707A mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[36]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P760MA + (off) * 9), 9) == 0))) {
+            return failf("T10P760A mtab");
         }
-        for (long _i7848 = 0; _i7848 < _T10P707AC_N; _i7848++) {
-            b = _T10P707AC[_i7848][0]; v = _T10P707AC[_i7848][1];
+        for (long _i3550 = 0; _i3550 < _T10P760CA_N; _i3550++) {
+            b = _T10P760CA[_i3550][0]; v = _T10P760CA[_i3550][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P707A const %ld", (long)(b));
+                return failf("T10P760A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P707A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P760A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226438: T10P707C: 10x92B sig 17000000 const, raw lencode (b5 const 05, no carry), m-tab b4,88,89,90,91 */
-    if ((262791) <= (n) && (n) <= (262800)) {
-        off = (((n) - (262791)));
+    /* T230888: T10P760C: 10x92B sig ce090000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((281235) <= (n) && (n) <= (281244)) {
+        off = (((n) - (281235)));
         if ((paylen) != (92)) {
-            return failf("T10P707C paylen");
+            return failf("T10P760C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P707C lencode");
+            return failf("T10P760C lencode");
         }
-        { uint8_t _b7849[5];
-        _b7849[0] = (uint8_t)((pay[4]));
-        _b7849[1] = (uint8_t)((pay[88]));
-        _b7849[2] = (uint8_t)((pay[89]));
-        _b7849[3] = (uint8_t)((pay[90]));
-        _b7849[4] = (uint8_t)((pay[91]));
-        hex_of(_b7849, 5, _s0); }
-        strcpy(_s1, _T10P707CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P707C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P760MC + (off) * 4), 4) == 0))) {
+            return failf("T10P760C mtab");
         }
-        for (long _i7850 = 0; _i7850 < _T10P707CC_N; _i7850++) {
-            b = _T10P707CC[_i7850][0]; v = _T10P707CC[_i7850][1];
+        for (long _i3551 = 0; _i3551 < _T10P760CC_N; _i3551++) {
+            b = _T10P760CC[_i3551][0]; v = _T10P760CC[_i3551][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P707C const %ld", (long)(b));
+                return failf("T10P760C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P707C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P760C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226453: T10P707Q: 4x16 92B sig a9010000 const, raw lencode (b5 const 05, no carry; exact l16 covers b4/b5), QM8 b48,49,50,51,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((262801) <= (n) && (n) <= (262864)) {
-        off = (((n) - (262801)));
+    /* T230902: T10P760Q: 64x92B sig ee870000 const, raw lencode exact l16, M9 b32,33,34,35,39,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((281245) <= (n) && (n) <= (281308)) {
+        off = (((n) - (281245)));
         if ((paylen) != (92)) {
-            return failf("T10P707Q paylen");
+            return failf("T10P760Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P707Q lencode");
+            return failf("T10P760Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b7851[8];
-        _b7851[0] = (uint8_t)((pay[48]));
-        _b7851[1] = (uint8_t)((pay[49]));
-        _b7851[2] = (uint8_t)((pay[50]));
-        _b7851[3] = (uint8_t)((pay[51]));
-        _b7851[4] = (uint8_t)((pay[84]));
-        _b7851[5] = (uint8_t)((pay[85]));
-        _b7851[6] = (uint8_t)((pay[86]));
-        _b7851[7] = (uint8_t)((pay[87]));
-        hex_of(_b7851, 8, _s0); }
-        strcpy(_s1, _T10P707M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P707Q mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[39]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P760MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P760Q mtab");
         }
-        { uint8_t _b7852[4];
-        _b7852[0] = (uint8_t)((pay[88]));
-        _b7852[1] = (uint8_t)((pay[89]));
-        _b7852[2] = (uint8_t)((pay[90]));
-        _b7852[3] = (uint8_t)((pay[91]));
-        hex_of(_b7852, 4, _s0); }
-        strcpy(_s1, _T10P707QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P707Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P760RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P760Q rtab");
         }
-        for (long _i7853 = 0; _i7853 < _T10P707QC_N; _i7853++) {
-            b = _T10P707QC[_i7853][0]; v = _T10P707QC[_i7853][1];
+        for (long _i3552 = 0; _i3552 < _T10P760CQ_N; _i3552++) {
+            b = _T10P760CQ[_i3552][0]; v = _T10P760CQ[_i3552][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P707Q const %ld", (long)(b));
+                return failf("T10P760Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P707Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P760Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226472: T10P707R: 16x16 92B sig 79190000 const, counter b4=(0xa3+2off)&FF b5=0x05+(off>=47)+(off>=175) edges off 47/175 (N 262912/263040), RM9 b55,56,57,58,59,84,85,86,87 by col + RQ8 b48,49,50,51,80,81,82,83 by row */
-    if ((262865) <= (n) && (n) <= (263120)) {
-        off = (((n) - (262865)));
+    /* T230922: T10P760R: 256x92B sig eec70900 const, counter, M10 b44,45,46,47,48,49,80,81,82,83 + R8 b36,37,38,39,84,85,86,87 by row */
+    if ((281309) <= (n) && (n) <= (281564)) {
+        off = (((n) - (281309)));
         if ((paylen) != (92)) {
-            return failf("T10P707R paylen");
+            return failf("T10P760R paylen");
         }
-        if (((pay[4])) != (((((163) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((5) + ((off) >= (47)))) + ((off) >= (175))))) {
-            return failf("T10P707R counter");
+        if (((pay[4])) != (((((187) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((149) + ((off) >= (35)))) + ((off) >= (163))))) {
+            return failf("T10P760R counter");
         }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7854[9];
-        _b7854[0] = (uint8_t)((pay[55]));
-        _b7854[1] = (uint8_t)((pay[56]));
-        _b7854[2] = (uint8_t)((pay[57]));
-        _b7854[3] = (uint8_t)((pay[58]));
-        _b7854[4] = (uint8_t)((pay[59]));
-        _b7854[5] = (uint8_t)((pay[84]));
-        _b7854[6] = (uint8_t)((pay[85]));
-        _b7854[7] = (uint8_t)((pay[86]));
-        _b7854[8] = (uint8_t)((pay[87]));
-        hex_of(_b7854, 9, _s0); }
-        strcpy(_s1, _T10P707RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P707R mtab");
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[49]));
+        _s0[6] = (uint8_t)((pay[80]));
+        _s0[7] = (uint8_t)((pay[81]));
+        _s0[8] = (uint8_t)((pay[82]));
+        _s0[9] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P760MR + (m) * 10), 10) == 0))) {
+            return failf("T10P760R mtab");
         }
-        { uint8_t _b7855[8];
-        _b7855[0] = (uint8_t)((pay[48]));
-        _b7855[1] = (uint8_t)((pay[49]));
-        _b7855[2] = (uint8_t)((pay[50]));
-        _b7855[3] = (uint8_t)((pay[51]));
-        _b7855[4] = (uint8_t)((pay[80]));
-        _b7855[5] = (uint8_t)((pay[81]));
-        _b7855[6] = (uint8_t)((pay[82]));
-        _b7855[7] = (uint8_t)((pay[83]));
-        hex_of(_b7855, 8, _s0); }
-        strcpy(_s1, _T10P707RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P707R qtab");
+        _s0[0] = (uint8_t)((pay[36]));
+        _s0[1] = (uint8_t)((pay[37]));
+        _s0[2] = (uint8_t)((pay[38]));
+        _s0[3] = (uint8_t)((pay[39]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P760RR + (q) * 8), 8) == 0))) {
+            return failf("T10P760R rtab");
         }
-        for (long _i7856 = 0; _i7856 < _T10P707RC_N; _i7856++) {
-            b = _T10P707RC[_i7856][0]; v = _T10P707RC[_i7856][1];
+        for (long _i3553 = 0; _i3553 < _T10P760CR_N; _i3553++) {
+            b = _T10P760CR[_i3553][0]; v = _T10P760CR[_i3553][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P707R const %ld", (long)(b));
+                return failf("T10P760R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P707R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P760R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226492: T10P7080 singleton 88B (sig 19b62a0d) */
-    if ((n) == (263121)) {
+    /* T230942: T10P7610 singleton 92B (sig 06000000) */
+    if ((n) == (281565)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P708S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7080 const");
-        }
-        printf("CLOSED T10P7080 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226497: T10P7081 singleton 92B (sig 17000000) */
-    if ((n) == (263122)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P708S1);
+        strcpy(_s1, _T10P761S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7081 const");
+            return failf("T10P7610 const");
         }
-        printf("CLOSED T10P7081 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7610 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T226502: T10P708A: 16x92B sig 73010000 const, raw lencode (b5 const 07, no carry), m-tab b4,6,56,57,58,59,84,85,86,87 */
-    if ((263123) <= (n) && (n) <= (263138)) {
-        off = (((n) - (263123)));
-        if ((paylen) != (92)) {
-            return failf("T10P708A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P708A lencode");
-        }
-        { uint8_t _b7857[10];
-        _b7857[0] = (uint8_t)((pay[4]));
-        _b7857[1] = (uint8_t)((pay[6]));
-        _b7857[2] = (uint8_t)((pay[56]));
-        _b7857[3] = (uint8_t)((pay[57]));
-        _b7857[4] = (uint8_t)((pay[58]));
-        _b7857[5] = (uint8_t)((pay[59]));
-        _b7857[6] = (uint8_t)((pay[84]));
-        _b7857[7] = (uint8_t)((pay[85]));
-        _b7857[8] = (uint8_t)((pay[86]));
-        _b7857[9] = (uint8_t)((pay[87]));
-        hex_of(_b7857, 10, _s0); }
-        strcpy(_s1, _T10P708AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P708A mtab");
-        }
-        for (long _i7858 = 0; _i7858 < _T10P708AC_N; _i7858++) {
-            b = _T10P708AC[_i7858][0]; v = _T10P708AC[_i7858][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P708A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P708A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226518: T10P708C: 10x92B sig 1b000000 const, raw lencode (b5 const 07, no carry), m-tab b4,88,89,90,91 */
-    if ((263139) <= (n) && (n) <= (263148)) {
-        off = (((n) - (263139)));
-        if ((paylen) != (92)) {
-            return failf("T10P708C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P708C lencode");
-        }
-        { uint8_t _b7859[5];
-        _b7859[0] = (uint8_t)((pay[4]));
-        _b7859[1] = (uint8_t)((pay[88]));
-        _b7859[2] = (uint8_t)((pay[89]));
-        _b7859[3] = (uint8_t)((pay[90]));
-        _b7859[4] = (uint8_t)((pay[91]));
-        hex_of(_b7859, 5, _s0); }
-        strcpy(_s1, _T10P708CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P708C mtab");
-        }
-        for (long _i7860 = 0; _i7860 < _T10P708CC_N; _i7860++) {
-            b = _T10P708CC[_i7860][0]; v = _T10P708CC[_i7860][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P708C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P708C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226533: T10P708Q: 4x16 92B sig b1010000 const, raw lencode (carry 07->08 off 18->19 N 263167->263168; exact l16 covers b4/b5), QM6 b13,14,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((263149) <= (n) && (n) <= (263212)) {
-        off = (((n) - (263149)));
-        if ((paylen) != (92)) {
-            return failf("T10P708Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P708Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7861[6];
-        _b7861[0] = (uint8_t)((pay[13]));
-        _b7861[1] = (uint8_t)((pay[14]));
-        _b7861[2] = (uint8_t)((pay[84]));
-        _b7861[3] = (uint8_t)((pay[85]));
-        _b7861[4] = (uint8_t)((pay[86]));
-        _b7861[5] = (uint8_t)((pay[87]));
-        hex_of(_b7861, 6, _s0); }
-        strcpy(_s1, _T10P708M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P708Q mtab");
-        }
-        { uint8_t _b7862[4];
-        _b7862[0] = (uint8_t)((pay[88]));
-        _b7862[1] = (uint8_t)((pay[89]));
-        _b7862[2] = (uint8_t)((pay[90]));
-        _b7862[3] = (uint8_t)((pay[91]));
-        hex_of(_b7862, 4, _s0); }
-        strcpy(_s1, _T10P708QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P708Q rtab");
-        }
-        for (long _i7863 = 0; _i7863 < _T10P708QC_N; _i7863++) {
-            b = _T10P708QC[_i7863][0]; v = _T10P708QC[_i7863][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P708Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P708Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226552: T10P708R: 16x16 92B sig 151b0000 const, counter b4=(0x5b+2off)&FF b5=0x08+(off>=83)+(off>=211) edges off 83/211 (N 263296/263424), RM7 b20,21,22,84,85,86,87 by col + RQ6 b13,14,80,81,82,83 by row */
-    if ((263213) <= (n) && (n) <= (263468)) {
-        off = (((n) - (263213)));
-        if ((paylen) != (92)) {
-            return failf("T10P708R paylen");
-        }
-        if (((pay[4])) != (((((91) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((8) + ((off) >= (83)))) + ((off) >= (211))))) {
-            return failf("T10P708R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7864[7];
-        _b7864[0] = (uint8_t)((pay[20]));
-        _b7864[1] = (uint8_t)((pay[21]));
-        _b7864[2] = (uint8_t)((pay[22]));
-        _b7864[3] = (uint8_t)((pay[84]));
-        _b7864[4] = (uint8_t)((pay[85]));
-        _b7864[5] = (uint8_t)((pay[86]));
-        _b7864[6] = (uint8_t)((pay[87]));
-        hex_of(_b7864, 7, _s0); }
-        strcpy(_s1, _T10P708RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P708R mtab");
-        }
-        { uint8_t _b7865[6];
-        _b7865[0] = (uint8_t)((pay[13]));
-        _b7865[1] = (uint8_t)((pay[14]));
-        _b7865[2] = (uint8_t)((pay[80]));
-        _b7865[3] = (uint8_t)((pay[81]));
-        _b7865[4] = (uint8_t)((pay[82]));
-        _b7865[5] = (uint8_t)((pay[83]));
-        hex_of(_b7865, 6, _s0); }
-        strcpy(_s1, _T10P708RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P708R qtab");
-        }
-        for (long _i7866 = 0; _i7866 < _T10P708RC_N; _i7866++) {
-            b = _T10P708RC[_i7866][0]; v = _T10P708RC[_i7866][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P708R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P708R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226571: T10P7090 singleton 88B (sig 19b68a0d) */
-    if ((n) == (263469)) {
+    /* T230947: T10P7611 singleton 92B (sig ce090000) */
+    if ((n) == (281566)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P709S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7090 const");
-        }
-        printf("CLOSED T10P7090 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226576: T10P7091 singleton 92B (sig 10000000) */
-    if ((n) == (263470)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P709S1);
+        strcpy(_s1, _T10P761S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7091 const");
+            return failf("T10P7611 const");
         }
-        printf("CLOSED T10P7091 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7611 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T226581: T10P709A: 16x92B sig b9010000 const, raw lencode (b5 const 0a, no carry), m-tab b4,28,29,30,31,32,33,84,85,86,87 */
-    if ((263471) <= (n) && (n) <= (263486)) {
-        off = (((n) - (263471)));
+    /* T230952: T10P761A: 16x92B sig 2e8f0000 const, raw lencode exact l16, M10 b42,43,52,53,54,55,84,85,86,87 */
+    if ((281567) <= (n) && (n) <= (281582)) {
+        off = (((n) - (281567)));
         if ((paylen) != (92)) {
-            return failf("T10P709A paylen");
+            return failf("T10P761A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P709A lencode");
+            return failf("T10P761A lencode");
         }
-        { uint8_t _b7867[11];
-        _b7867[0] = (uint8_t)((pay[4]));
-        _b7867[1] = (uint8_t)((pay[28]));
-        _b7867[2] = (uint8_t)((pay[29]));
-        _b7867[3] = (uint8_t)((pay[30]));
-        _b7867[4] = (uint8_t)((pay[31]));
-        _b7867[5] = (uint8_t)((pay[32]));
-        _b7867[6] = (uint8_t)((pay[33]));
-        _b7867[7] = (uint8_t)((pay[84]));
-        _b7867[8] = (uint8_t)((pay[85]));
-        _b7867[9] = (uint8_t)((pay[86]));
-        _b7867[10] = (uint8_t)((pay[87]));
-        hex_of(_b7867, 11, _s0); }
-        strcpy(_s1, _T10P709AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P709A mtab");
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[43]));
+        _s0[2] = (uint8_t)((pay[52]));
+        _s0[3] = (uint8_t)((pay[53]));
+        _s0[4] = (uint8_t)((pay[54]));
+        _s0[5] = (uint8_t)((pay[55]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P761MA + (off) * 10), 10) == 0))) {
+            return failf("T10P761A mtab");
         }
-        for (long _i7868 = 0; _i7868 < _T10P709AC_N; _i7868++) {
-            b = _T10P709AC[_i7868][0]; v = _T10P709AC[_i7868][1];
+        for (long _i3554 = 0; _i3554 < _T10P761CA_N; _i3554++) {
+            b = _T10P761CA[_i3554][0]; v = _T10P761CA[_i3554][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P709A const %ld", (long)(b));
+                return failf("T10P761A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P709A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P761A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226597: T10P709C: 10x92B sig 10000000 const, raw lencode (b5 const 0a, no carry), m-tab b4,88,89,90,91 */
-    if ((263487) <= (n) && (n) <= (263496)) {
-        off = (((n) - (263487)));
+    /* T230968: T10P761C: 10x92B sig ce090000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((281583) <= (n) && (n) <= (281592)) {
+        off = (((n) - (281583)));
         if ((paylen) != (92)) {
-            return failf("T10P709C paylen");
+            return failf("T10P761C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P709C lencode");
+            return failf("T10P761C lencode");
         }
-        { uint8_t _b7869[5];
-        _b7869[0] = (uint8_t)((pay[4]));
-        _b7869[1] = (uint8_t)((pay[88]));
-        _b7869[2] = (uint8_t)((pay[89]));
-        _b7869[3] = (uint8_t)((pay[90]));
-        _b7869[4] = (uint8_t)((pay[91]));
-        hex_of(_b7869, 5, _s0); }
-        strcpy(_s1, _T10P709CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P709C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P761MC + (off) * 4), 4) == 0))) {
+            return failf("T10P761C mtab");
         }
-        for (long _i7870 = 0; _i7870 < _T10P709CC_N; _i7870++) {
-            b = _T10P709CC[_i7870][0]; v = _T10P709CC[_i7870][1];
+        for (long _i3555 = 0; _i3555 < _T10P761CC_N; _i3555++) {
+            b = _T10P761CC[_i3555][0]; v = _T10P761CC[_i3555][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P709C const %ld", (long)(b));
+                return failf("T10P761C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P709C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P761C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226612: T10P709Q: 4x16 92B sig b9010000 const, raw lencode (carry 0a->0b off 54->55 N 263551->263552; exact l16 covers b4/b5), QM8 b36,37,38,39,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((263497) <= (n) && (n) <= (263560)) {
-        off = (((n) - (263497)));
+    /* T230982: T10P761Q: 64x92B sig e59c0000 const, raw lencode exact l16, M8 b56,57,58,59,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((281593) <= (n) && (n) <= (281656)) {
+        off = (((n) - (281593)));
         if ((paylen) != (92)) {
-            return failf("T10P709Q paylen");
+            return failf("T10P761Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P709Q lencode");
+            return failf("T10P761Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b7871[8];
-        _b7871[0] = (uint8_t)((pay[36]));
-        _b7871[1] = (uint8_t)((pay[37]));
-        _b7871[2] = (uint8_t)((pay[38]));
-        _b7871[3] = (uint8_t)((pay[39]));
-        _b7871[4] = (uint8_t)((pay[84]));
-        _b7871[5] = (uint8_t)((pay[85]));
-        _b7871[6] = (uint8_t)((pay[86]));
-        _b7871[7] = (uint8_t)((pay[87]));
-        hex_of(_b7871, 8, _s0); }
-        strcpy(_s1, _T10P709M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P709Q mtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[59]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P761MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P761Q mtab");
         }
-        { uint8_t _b7872[4];
-        _b7872[0] = (uint8_t)((pay[88]));
-        _b7872[1] = (uint8_t)((pay[89]));
-        _b7872[2] = (uint8_t)((pay[90]));
-        _b7872[3] = (uint8_t)((pay[91]));
-        hex_of(_b7872, 4, _s0); }
-        strcpy(_s1, _T10P709QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P709Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P761RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P761Q rtab");
         }
-        for (long _i7873 = 0; _i7873 < _T10P709QC_N; _i7873++) {
-            b = _T10P709QC[_i7873][0]; v = _T10P709QC[_i7873][1];
+        for (long _i3556 = 0; _i3556 < _T10P761CQ_N; _i3556++) {
+            b = _T10P761CQ[_i3556][0]; v = _T10P761CQ[_i3556][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P709Q const %ld", (long)(b));
+                return failf("T10P761Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P709Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P761Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226631: T10P709R: 16x16 92B sig 091b0000 const, counter b4=(0x13+2off)&FF b5=0x0b+(off>=119)+(off>=247) edges off 119/247 (N 263680/263808), RM8 b44,45,46,47,84,85,86,87 by col + RQ8 b36,37,38,39,80,81,82,83 by row */
-    if ((263561) <= (n) && (n) <= (263816)) {
-        off = (((n) - (263561)));
+    /* T231001: T10P761R: 256x92B sig multi(48) const, raw lencode exact l16, M9 b0,1,10,11,12,80,81,82,83 + R8 b56,57,58,59,84,85,86,87 by row */
+    if ((281657) <= (n) && (n) <= (281912)) {
+        off = (((n) - (281657)));
         if ((paylen) != (92)) {
-            return failf("T10P709R paylen");
+            return failf("T10P761R paylen");
         }
-        if (((pay[4])) != (((((19) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((11) + ((off) >= (119)))) + ((off) >= (247))))) {
-            return failf("T10P709R counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P761R lencode");
         }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7874[8];
-        _b7874[0] = (uint8_t)((pay[44]));
-        _b7874[1] = (uint8_t)((pay[45]));
-        _b7874[2] = (uint8_t)((pay[46]));
-        _b7874[3] = (uint8_t)((pay[47]));
-        _b7874[4] = (uint8_t)((pay[84]));
-        _b7874[5] = (uint8_t)((pay[85]));
-        _b7874[6] = (uint8_t)((pay[86]));
-        _b7874[7] = (uint8_t)((pay[87]));
-        hex_of(_b7874, 8, _s0); }
-        strcpy(_s1, _T10P709RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P709R mtab");
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[10]));
+        _s0[3] = (uint8_t)((pay[11]));
+        _s0[4] = (uint8_t)((pay[12]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P761MR + (m) * 9), 9) == 0))) {
+            return failf("T10P761R mtab");
         }
-        { uint8_t _b7875[8];
-        _b7875[0] = (uint8_t)((pay[36]));
-        _b7875[1] = (uint8_t)((pay[37]));
-        _b7875[2] = (uint8_t)((pay[38]));
-        _b7875[3] = (uint8_t)((pay[39]));
-        _b7875[4] = (uint8_t)((pay[80]));
-        _b7875[5] = (uint8_t)((pay[81]));
-        _b7875[6] = (uint8_t)((pay[82]));
-        _b7875[7] = (uint8_t)((pay[83]));
-        hex_of(_b7875, 8, _s0); }
-        strcpy(_s1, _T10P709RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P709R qtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[59]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P761RR + (q) * 8), 8) == 0))) {
+            return failf("T10P761R rtab");
         }
-        for (long _i7876 = 0; _i7876 < _T10P709RC_N; _i7876++) {
-            b = _T10P709RC[_i7876][0]; v = _T10P709RC[_i7876][1];
+        for (long _i3557 = 0; _i3557 < _T10P761CR_N; _i3557++) {
+            b = _T10P761CR[_i3557][0]; v = _T10P761CR[_i3557][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P709R const %ld", (long)(b));
+                return failf("T10P761R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P709R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P761R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226650: T10P7100 singleton 88B (sig 49ac8a0d) */
-    if ((n) == (263817)) {
+    /* T231022: T10P7620 singleton 92B (sig 06000000) */
+    if ((n) == (281913)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P710S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7100 const");
-        }
-        printf("CLOSED T10P7100 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226655: T10P7101 singleton 92B (sig 10000000) */
-    if ((n) == (263818)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P710S1);
+        strcpy(_s1, _T10P762S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7101 const");
+            return failf("T10P7620 const");
         }
-        printf("CLOSED T10P7101 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7620 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T226660: T10P710A: 16x92B sig b9010000 const, raw lencode (b5 const 0d, no carry), m-tab b4,48,49,50,84,85,86,87 */
-    if ((263819) <= (n) && (n) <= (263834)) {
-        off = (((n) - (263819)));
-        if ((paylen) != (92)) {
-            return failf("T10P710A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P710A lencode");
-        }
-        { uint8_t _b7877[8];
-        _b7877[0] = (uint8_t)((pay[4]));
-        _b7877[1] = (uint8_t)((pay[48]));
-        _b7877[2] = (uint8_t)((pay[49]));
-        _b7877[3] = (uint8_t)((pay[50]));
-        _b7877[4] = (uint8_t)((pay[84]));
-        _b7877[5] = (uint8_t)((pay[85]));
-        _b7877[6] = (uint8_t)((pay[86]));
-        _b7877[7] = (uint8_t)((pay[87]));
-        hex_of(_b7877, 8, _s0); }
-        strcpy(_s1, _T10P710AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P710A mtab");
-        }
-        for (long _i7878 = 0; _i7878 < _T10P710AC_N; _i7878++) {
-            b = _T10P710AC[_i7878][0]; v = _T10P710AC[_i7878][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P710A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P710A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226675: T10P710C: 10x92B sig 10000000 const, raw lencode (b5 const 0d, no carry), m-tab b4,49,50,88,89,90,91 */
-    if ((263835) <= (n) && (n) <= (263844)) {
-        off = (((n) - (263835)));
-        if ((paylen) != (92)) {
-            return failf("T10P710C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P710C lencode");
-        }
-        { uint8_t _b7879[7];
-        _b7879[0] = (uint8_t)((pay[4]));
-        _b7879[1] = (uint8_t)((pay[49]));
-        _b7879[2] = (uint8_t)((pay[50]));
-        _b7879[3] = (uint8_t)((pay[88]));
-        _b7879[4] = (uint8_t)((pay[89]));
-        _b7879[5] = (uint8_t)((pay[90]));
-        _b7879[6] = (uint8_t)((pay[91]));
-        hex_of(_b7879, 7, _s0); }
-        strcpy(_s1, _T10P710CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P710C mtab");
-        }
-        for (long _i7880 = 0; _i7880 < _T10P710CC_N; _i7880++) {
-            b = _T10P710CC[_i7880][0]; v = _T10P710CC[_i7880][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P710C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P710C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226690: T10P710Q: 4x16 92B sig b9010000 const, raw lencode (b5 const 0d, no carry; exact l16 covers b4/b5), QM9 b46,56,57,58,59,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((263845) <= (n) && (n) <= (263908)) {
-        off = (((n) - (263845)));
-        if ((paylen) != (92)) {
-            return failf("T10P710Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P710Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7881[9];
-        _b7881[0] = (uint8_t)((pay[46]));
-        _b7881[1] = (uint8_t)((pay[56]));
-        _b7881[2] = (uint8_t)((pay[57]));
-        _b7881[3] = (uint8_t)((pay[58]));
-        _b7881[4] = (uint8_t)((pay[59]));
-        _b7881[5] = (uint8_t)((pay[84]));
-        _b7881[6] = (uint8_t)((pay[85]));
-        _b7881[7] = (uint8_t)((pay[86]));
-        _b7881[8] = (uint8_t)((pay[87]));
-        hex_of(_b7881, 9, _s0); }
-        strcpy(_s1, _T10P710M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P710Q mtab");
-        }
-        { uint8_t _b7882[4];
-        _b7882[0] = (uint8_t)((pay[88]));
-        _b7882[1] = (uint8_t)((pay[89]));
-        _b7882[2] = (uint8_t)((pay[90]));
-        _b7882[3] = (uint8_t)((pay[91]));
-        hex_of(_b7882, 4, _s0); }
-        strcpy(_s1, _T10P710QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P710Q rtab");
-        }
-        for (long _i7883 = 0; _i7883 < _T10P710QC_N; _i7883++) {
-            b = _T10P710QC[_i7883][0]; v = _T10P710QC[_i7883][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P710Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P710Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226710: T10P710R: 16x16 92B sig 001b0000 const, counter b4=(0xcb+2off)&FF b5=0x0d+(off>=27)+(off>=155) edges off 27/155 (N 263936/264064), RM6 b56,57,80,81,82,83 by col + RQ9 b42,52,53,54,55,84,85,86,87 by row */
-    if ((263909) <= (n) && (n) <= (264164)) {
-        off = (((n) - (263909)));
-        if ((paylen) != (92)) {
-            return failf("T10P710R paylen");
-        }
-        if (((pay[4])) != (((((203) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((13) + ((off) >= (27)))) + ((off) >= (155))))) {
-            return failf("T10P710R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7884[6];
-        _b7884[0] = (uint8_t)((pay[56]));
-        _b7884[1] = (uint8_t)((pay[57]));
-        _b7884[2] = (uint8_t)((pay[80]));
-        _b7884[3] = (uint8_t)((pay[81]));
-        _b7884[4] = (uint8_t)((pay[82]));
-        _b7884[5] = (uint8_t)((pay[83]));
-        hex_of(_b7884, 6, _s0); }
-        strcpy(_s1, _T10P710RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P710R mtab");
-        }
-        { uint8_t _b7885[9];
-        _b7885[0] = (uint8_t)((pay[42]));
-        _b7885[1] = (uint8_t)((pay[52]));
-        _b7885[2] = (uint8_t)((pay[53]));
-        _b7885[3] = (uint8_t)((pay[54]));
-        _b7885[4] = (uint8_t)((pay[55]));
-        _b7885[5] = (uint8_t)((pay[84]));
-        _b7885[6] = (uint8_t)((pay[85]));
-        _b7885[7] = (uint8_t)((pay[86]));
-        _b7885[8] = (uint8_t)((pay[87]));
-        hex_of(_b7885, 9, _s0); }
-        strcpy(_s1, _T10P710RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P710R qtab");
-        }
-        for (long _i7886 = 0; _i7886 < _T10P710RC_N; _i7886++) {
-            b = _T10P710RC[_i7886][0]; v = _T10P710RC[_i7886][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P710R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P710R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226730: T10P7110 singleton 88B (sig 49ac8a0d) */
-    if ((n) == (264165)) {
+    /* T231027: T10P7621 singleton 92B (sig a00d0000) */
+    if ((n) == (281914)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P711S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7110 const");
-        }
-        printf("CLOSED T10P7110 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226735: T10P7111 singleton 92B (sig 1b000000) */
-    if ((n) == (264166)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P711S1);
+        strcpy(_s1, _T10P762S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7111 const");
+            return failf("T10P7621 const");
         }
-        printf("CLOSED T10P7111 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7621 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T226740: T10P711A: 16x92B sig b1010000 const, raw lencode (b5 const 0f, no carry), m-tab b4,13,14,15,16,17,18,84,85,86,87 */
-    if ((264167) <= (n) && (n) <= (264182)) {
-        off = (((n) - (264167)));
+    /* T231032: T10P762A: 16x92B sig c0a00000 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((281915) <= (n) && (n) <= (281930)) {
+        off = (((n) - (281915)));
         if ((paylen) != (92)) {
-            return failf("T10P711A paylen");
+            return failf("T10P762A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P711A lencode");
+            return failf("T10P762A lencode");
         }
-        { uint8_t _b7887[11];
-        _b7887[0] = (uint8_t)((pay[4]));
-        _b7887[1] = (uint8_t)((pay[13]));
-        _b7887[2] = (uint8_t)((pay[14]));
-        _b7887[3] = (uint8_t)((pay[15]));
-        _b7887[4] = (uint8_t)((pay[16]));
-        _b7887[5] = (uint8_t)((pay[17]));
-        _b7887[6] = (uint8_t)((pay[18]));
-        _b7887[7] = (uint8_t)((pay[84]));
-        _b7887[8] = (uint8_t)((pay[85]));
-        _b7887[9] = (uint8_t)((pay[86]));
-        _b7887[10] = (uint8_t)((pay[87]));
-        hex_of(_b7887, 11, _s0); }
-        strcpy(_s1, _T10P711AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P711A mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P762MA + (off) * 8), 8) == 0))) {
+            return failf("T10P762A mtab");
         }
-        for (long _i7888 = 0; _i7888 < _T10P711AC_N; _i7888++) {
-            b = _T10P711AC[_i7888][0]; v = _T10P711AC[_i7888][1];
+        for (long _i3558 = 0; _i3558 < _T10P762CA_N; _i3558++) {
+            b = _T10P762CA[_i3558][0]; v = _T10P762CA[_i3558][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P711A const %ld", (long)(b));
+                return failf("T10P762A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P711A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P762A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226756: T10P711C: 10x92B sig 15000000 const, raw lencode (CARRY at [9]), m-tab b4,5,88,89,90,91 */
-    if ((264183) <= (n) && (n) <= (264192)) {
-        off = (((n) - (264183)));
+    /* T231047: T10P762C: 10x92B sig 140a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((281931) <= (n) && (n) <= (281940)) {
+        off = (((n) - (281931)));
         if ((paylen) != (92)) {
-            return failf("T10P711C paylen");
+            return failf("T10P762C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P711C lencode");
+            return failf("T10P762C lencode");
         }
-        { uint8_t _b7889[6];
-        _b7889[0] = (uint8_t)((pay[4]));
-        _b7889[1] = (uint8_t)((pay[5]));
-        _b7889[2] = (uint8_t)((pay[88]));
-        _b7889[3] = (uint8_t)((pay[89]));
-        _b7889[4] = (uint8_t)((pay[90]));
-        _b7889[5] = (uint8_t)((pay[91]));
-        hex_of(_b7889, 6, _s0); }
-        strcpy(_s1, _T10P711CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P711C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P762MC + (off) * 4), 4) == 0))) {
+            return failf("T10P762C mtab");
         }
-        for (long _i7890 = 0; _i7890 < _T10P711CC_N; _i7890++) {
-            b = _T10P711CC[_i7890][0]; v = _T10P711CC[_i7890][1];
+        for (long _i3559 = 0; _i3559 < _T10P762CC_N; _i3559++) {
+            b = _T10P762CC[_i3559][0]; v = _T10P762CC[_i3559][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P711C const %ld", (long)(b));
+                return failf("T10P762C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P711C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P762C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226771: T10P711Q: 4x16 92B sig ba010000 const, raw lencode (b5 const 10, no carry; exact l16 covers b4/b5), QM7 b20,21,22,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((264193) <= (n) && (n) <= (264256)) {
-        off = (((n) - (264193)));
+    /* T231061: T10P762Q: 64x92B sig 54a10000 const, raw lencode exact l16, M7 b24,25,26,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((281941) <= (n) && (n) <= (282004)) {
+        off = (((n) - (281941)));
         if ((paylen) != (92)) {
-            return failf("T10P711Q paylen");
+            return failf("T10P762Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P711Q lencode");
+            return failf("T10P762Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b7891[7];
-        _b7891[0] = (uint8_t)((pay[20]));
-        _b7891[1] = (uint8_t)((pay[21]));
-        _b7891[2] = (uint8_t)((pay[22]));
-        _b7891[3] = (uint8_t)((pay[84]));
-        _b7891[4] = (uint8_t)((pay[85]));
-        _b7891[5] = (uint8_t)((pay[86]));
-        _b7891[6] = (uint8_t)((pay[87]));
-        hex_of(_b7891, 7, _s0); }
-        strcpy(_s1, _T10P711M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P711Q mtab");
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P762MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P762Q mtab");
         }
-        { uint8_t _b7892[4];
-        _b7892[0] = (uint8_t)((pay[88]));
-        _b7892[1] = (uint8_t)((pay[89]));
-        _b7892[2] = (uint8_t)((pay[90]));
-        _b7892[3] = (uint8_t)((pay[91]));
-        hex_of(_b7892, 4, _s0); }
-        strcpy(_s1, _T10P711QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P711Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P762RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P762Q rtab");
         }
-        for (long _i7893 = 0; _i7893 < _T10P711QC_N; _i7893++) {
-            b = _T10P711QC[_i7893][0]; v = _T10P711QC[_i7893][1];
+        for (long _i3560 = 0; _i3560 < _T10P762CQ_N; _i3560++) {
+            b = _T10P762CQ[_i3560][0]; v = _T10P762CQ[_i3560][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P711Q const %ld", (long)(b));
+                return failf("T10P762Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P711Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P762Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226790: T10P711R: 16x16 92B sig aa1b0000 const, counter b4=(0x83+2off)&FF b5=0x10+(off>=63)+(off>=191) edges off 63/191 (N 264320/264448), RM8 b20,21,26,27,80,81,82,83 by col + RQ8 b16,17,18,19,84,85,86,87 by row */
-    if ((264257) <= (n) && (n) <= (264512)) {
-        off = (((n) - (264257)));
+    /* T231080: T10P762R: 256x92B sig 94150a00 const, counter, M7 b32,33,34,84,85,86,87 + R7 b24,25,26,80,81,82,83 by row */
+    if ((282005) <= (n) && (n) <= (282260)) {
+        off = (((n) - (282005)));
         if ((paylen) != (92)) {
-            return failf("T10P711R paylen");
+            return failf("T10P762R paylen");
         }
-        if (((pay[4])) != (((((131) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((16) + ((off) >= (63)))) + ((off) >= (191))))) {
-            return failf("T10P711R counter");
+        if (((pay[4])) != (((((43) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((155) + ((off) >= (107)))) + ((off) >= (235))))) {
+            return failf("T10P762R counter");
         }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7894[8];
-        _b7894[0] = (uint8_t)((pay[20]));
-        _b7894[1] = (uint8_t)((pay[21]));
-        _b7894[2] = (uint8_t)((pay[26]));
-        _b7894[3] = (uint8_t)((pay[27]));
-        _b7894[4] = (uint8_t)((pay[80]));
-        _b7894[5] = (uint8_t)((pay[81]));
-        _b7894[6] = (uint8_t)((pay[82]));
-        _b7894[7] = (uint8_t)((pay[83]));
-        hex_of(_b7894, 8, _s0); }
-        strcpy(_s1, _T10P711RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P711R mtab");
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P762MR + (m) * 7), 7) == 0))) {
+            return failf("T10P762R mtab");
         }
-        { uint8_t _b7895[8];
-        _b7895[0] = (uint8_t)((pay[16]));
-        _b7895[1] = (uint8_t)((pay[17]));
-        _b7895[2] = (uint8_t)((pay[18]));
-        _b7895[3] = (uint8_t)((pay[19]));
-        _b7895[4] = (uint8_t)((pay[84]));
-        _b7895[5] = (uint8_t)((pay[85]));
-        _b7895[6] = (uint8_t)((pay[86]));
-        _b7895[7] = (uint8_t)((pay[87]));
-        hex_of(_b7895, 8, _s0); }
-        strcpy(_s1, _T10P711RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P711R qtab");
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P762RR + (q) * 7), 7) == 0))) {
+            return failf("T10P762R rtab");
         }
-        for (long _i7896 = 0; _i7896 < _T10P711RC_N; _i7896++) {
-            b = _T10P711RC[_i7896][0]; v = _T10P711RC[_i7896][1];
+        for (long _i3561 = 0; _i3561 < _T10P762CR_N; _i3561++) {
+            b = _T10P762CR[_i3561][0]; v = _T10P762CR[_i3561][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P711R const %ld", (long)(b));
+                return failf("T10P762R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P711R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P762R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226809: T10P7120 singleton 88B (sig 4aac8a0d) */
-    if ((n) == (264513)) {
+    /* T231099: T10P7630 singleton 92B (sig 05000000) */
+    if ((n) == (282261)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P712S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7120 const");
-        }
-        printf("CLOSED T10P7120 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226814: T10P7121 singleton 92B (sig 1c000000) */
-    if ((n) == (264514)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P712S1);
+        strcpy(_s1, _T10P763S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7121 const");
+            return failf("T10P7630 const");
         }
-        printf("CLOSED T10P7121 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7630 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T226819: T10P712A: 16x92B sig ba010000 const, raw lencode (b5 const 12, no carry), m-tab b4,36,37,38,84,85,86,87 */
-    if ((264515) <= (n) && (n) <= (264530)) {
-        off = (((n) - (264515)));
-        if ((paylen) != (92)) {
-            return failf("T10P712A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P712A lencode");
-        }
-        { uint8_t _b7897[8];
-        _b7897[0] = (uint8_t)((pay[4]));
-        _b7897[1] = (uint8_t)((pay[36]));
-        _b7897[2] = (uint8_t)((pay[37]));
-        _b7897[3] = (uint8_t)((pay[38]));
-        _b7897[4] = (uint8_t)((pay[84]));
-        _b7897[5] = (uint8_t)((pay[85]));
-        _b7897[6] = (uint8_t)((pay[86]));
-        _b7897[7] = (uint8_t)((pay[87]));
-        hex_of(_b7897, 8, _s0); }
-        strcpy(_s1, _T10P712AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P712A mtab");
-        }
-        for (long _i7898 = 0; _i7898 < _T10P712AC_N; _i7898++) {
-            b = _T10P712AC[_i7898][0]; v = _T10P712AC[_i7898][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P712A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P712A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226834: T10P712C: 10x92B sig 1c000000 const, raw lencode (b5 const 12, no carry), m-tab b4,88,89,90,91 */
-    if ((264531) <= (n) && (n) <= (264540)) {
-        off = (((n) - (264531)));
-        if ((paylen) != (92)) {
-            return failf("T10P712C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P712C lencode");
-        }
-        { uint8_t _b7899[5];
-        _b7899[0] = (uint8_t)((pay[4]));
-        _b7899[1] = (uint8_t)((pay[88]));
-        _b7899[2] = (uint8_t)((pay[89]));
-        _b7899[3] = (uint8_t)((pay[90]));
-        _b7899[4] = (uint8_t)((pay[91]));
-        hex_of(_b7899, 5, _s0); }
-        strcpy(_s1, _T10P712CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P712C mtab");
-        }
-        for (long _i7900 = 0; _i7900 < _T10P712CC_N; _i7900++) {
-            b = _T10P712CC[_i7900][0]; v = _T10P712CC[_i7900][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P712C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P712C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226849: T10P712Q: 4x16 92B sig ba010000 const, raw lencode (carry 12->13 off 34->35 N 264575->264576; exact l16 covers b4/b5), QM7 b44,45,46,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((264541) <= (n) && (n) <= (264604)) {
-        off = (((n) - (264541)));
-        if ((paylen) != (92)) {
-            return failf("T10P712Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P712Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7901[7];
-        _b7901[0] = (uint8_t)((pay[44]));
-        _b7901[1] = (uint8_t)((pay[45]));
-        _b7901[2] = (uint8_t)((pay[46]));
-        _b7901[3] = (uint8_t)((pay[84]));
-        _b7901[4] = (uint8_t)((pay[85]));
-        _b7901[5] = (uint8_t)((pay[86]));
-        _b7901[6] = (uint8_t)((pay[87]));
-        hex_of(_b7901, 7, _s0); }
-        strcpy(_s1, _T10P712M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P712Q mtab");
-        }
-        { uint8_t _b7902[4];
-        _b7902[0] = (uint8_t)((pay[88]));
-        _b7902[1] = (uint8_t)((pay[89]));
-        _b7902[2] = (uint8_t)((pay[90]));
-        _b7902[3] = (uint8_t)((pay[91]));
-        hex_of(_b7902, 4, _s0); }
-        strcpy(_s1, _T10P712QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P712Q rtab");
-        }
-        for (long _i7903 = 0; _i7903 < _T10P712QC_N; _i7903++) {
-            b = _T10P712QC[_i7903][0]; v = _T10P712QC[_i7903][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P712Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P712Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226868: T10P712R: 16x16 92B sig ba190000 const, counter b4=(0x3b+2off)&FF b5=0x13+(off>=99)+(off>=227) edges off 99/227 (N 264704/264832), RM9 b44,45,46,50,51,84,85,86,87 by col + RQ8 b36,37,38,43,80,81,82,83 by row */
-    if ((264605) <= (n) && (n) <= (264860)) {
-        off = (((n) - (264605)));
-        if ((paylen) != (92)) {
-            return failf("T10P712R paylen");
-        }
-        if (((pay[4])) != (((((59) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((19) + ((off) >= (99)))) + ((off) >= (227))))) {
-            return failf("T10P712R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7904[9];
-        _b7904[0] = (uint8_t)((pay[44]));
-        _b7904[1] = (uint8_t)((pay[45]));
-        _b7904[2] = (uint8_t)((pay[46]));
-        _b7904[3] = (uint8_t)((pay[50]));
-        _b7904[4] = (uint8_t)((pay[51]));
-        _b7904[5] = (uint8_t)((pay[84]));
-        _b7904[6] = (uint8_t)((pay[85]));
-        _b7904[7] = (uint8_t)((pay[86]));
-        _b7904[8] = (uint8_t)((pay[87]));
-        hex_of(_b7904, 9, _s0); }
-        strcpy(_s1, _T10P712RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P712R mtab");
-        }
-        { uint8_t _b7905[8];
-        _b7905[0] = (uint8_t)((pay[36]));
-        _b7905[1] = (uint8_t)((pay[37]));
-        _b7905[2] = (uint8_t)((pay[38]));
-        _b7905[3] = (uint8_t)((pay[43]));
-        _b7905[4] = (uint8_t)((pay[80]));
-        _b7905[5] = (uint8_t)((pay[81]));
-        _b7905[6] = (uint8_t)((pay[82]));
-        _b7905[7] = (uint8_t)((pay[83]));
-        hex_of(_b7905, 8, _s0); }
-        strcpy(_s1, _T10P712RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P712R qtab");
-        }
-        for (long _i7906 = 0; _i7906 < _T10P712RC_N; _i7906++) {
-            b = _T10P712RC[_i7906][0]; v = _T10P712RC[_i7906][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P712R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P712R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226888: T10P7130 singleton 88B (sig 4a2c870d) */
-    if ((n) == (264861)) {
+    /* T231104: T10P7631 singleton 92B (sig 140a0000) */
+    if ((n) == (282262)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P713S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7130 const");
-        }
-        printf("CLOSED T10P7130 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226893: T10P7131 singleton 92B (sig 1c000000) */
-    if ((n) == (264862)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P713S1);
+        strcpy(_s1, _T10P763S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7131 const");
+            return failf("T10P7631 const");
         }
-        printf("CLOSED T10P7131 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7631 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T226898: T10P713A: 16x92B sig ba010000 const, raw lencode (b5 const 15, no carry), m-tab b4,56,57,58,59,84,85,86,87 */
-    if ((264863) <= (n) && (n) <= (264878)) {
-        off = (((n) - (264863)));
+    /* T231109: T10P763A: 16x92B sig f4b00000 const, raw lencode exact l16, M10 b32,33,34,35,39,44,84,85,86,87 */
+    if ((282263) <= (n) && (n) <= (282278)) {
+        off = (((n) - (282263)));
         if ((paylen) != (92)) {
-            return failf("T10P713A paylen");
+            return failf("T10P763A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P713A lencode");
+            return failf("T10P763A lencode");
         }
-        { uint8_t _b7907[9];
-        _b7907[0] = (uint8_t)((pay[4]));
-        _b7907[1] = (uint8_t)((pay[56]));
-        _b7907[2] = (uint8_t)((pay[57]));
-        _b7907[3] = (uint8_t)((pay[58]));
-        _b7907[4] = (uint8_t)((pay[59]));
-        _b7907[5] = (uint8_t)((pay[84]));
-        _b7907[6] = (uint8_t)((pay[85]));
-        _b7907[7] = (uint8_t)((pay[86]));
-        _b7907[8] = (uint8_t)((pay[87]));
-        hex_of(_b7907, 9, _s0); }
-        strcpy(_s1, _T10P713AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P713A mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[39]));
+        _s0[5] = (uint8_t)((pay[44]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P763MA + (off) * 10), 10) == 0))) {
+            return failf("T10P763A mtab");
         }
-        for (long _i7908 = 0; _i7908 < _T10P713AC_N; _i7908++) {
-            b = _T10P713AC[_i7908][0]; v = _T10P713AC[_i7908][1];
+        for (long _i3562 = 0; _i3562 < _T10P763CA_N; _i3562++) {
+            b = _T10P763CA[_i3562][0]; v = _T10P763CA[_i3562][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P713A const %ld", (long)(b));
+                return failf("T10P763A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P713A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P763A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226914: T10P713C: 10x92B sig 1c000000 const, raw lencode (b5 const 15, no carry), m-tab b4,88,89,90,91 */
-    if ((264879) <= (n) && (n) <= (264888)) {
-        off = (((n) - (264879)));
+    /* T231125: T10P763C: 10x92B sig 140a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((282279) <= (n) && (n) <= (282288)) {
+        off = (((n) - (282279)));
         if ((paylen) != (92)) {
-            return failf("T10P713C paylen");
+            return failf("T10P763C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P713C lencode");
+            return failf("T10P763C lencode");
         }
-        { uint8_t _b7909[5];
-        _b7909[0] = (uint8_t)((pay[4]));
-        _b7909[1] = (uint8_t)((pay[88]));
-        _b7909[2] = (uint8_t)((pay[89]));
-        _b7909[3] = (uint8_t)((pay[90]));
-        _b7909[4] = (uint8_t)((pay[91]));
-        hex_of(_b7909, 5, _s0); }
-        strcpy(_s1, _T10P713CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P713C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P763MC + (off) * 4), 4) == 0))) {
+            return failf("T10P763C mtab");
         }
-        for (long _i7910 = 0; _i7910 < _T10P713CC_N; _i7910++) {
-            b = _T10P713CC[_i7910][0]; v = _T10P713CC[_i7910][1];
+        for (long _i3563 = 0; _i3563 < _T10P763CC_N; _i3563++) {
+            b = _T10P763CC[_i3563][0]; v = _T10P763CC[_i3563][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P713C const %ld", (long)(b));
+                return failf("T10P763C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P713C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P763C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226929: T10P713Q: 4x16 92B sig c2010000 const, raw lencode (b5 const 15, no carry; exact l16 covers b4/b5), QM7 b56,57,58,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((264889) <= (n) && (n) <= (264952)) {
-        off = (((n) - (264889)));
+    /* T231139: T10P763Q: 64x92B sig 54b40000 const, raw lencode exact l16, M9 b44,45,46,47,48,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((282289) <= (n) && (n) <= (282352)) {
+        off = (((n) - (282289)));
         if ((paylen) != (92)) {
-            return failf("T10P713Q paylen");
+            return failf("T10P763Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P713Q lencode");
+            return failf("T10P763Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b7911[7];
-        _b7911[0] = (uint8_t)((pay[56]));
-        _b7911[1] = (uint8_t)((pay[57]));
-        _b7911[2] = (uint8_t)((pay[58]));
-        _b7911[3] = (uint8_t)((pay[84]));
-        _b7911[4] = (uint8_t)((pay[85]));
-        _b7911[5] = (uint8_t)((pay[86]));
-        _b7911[6] = (uint8_t)((pay[87]));
-        hex_of(_b7911, 7, _s0); }
-        strcpy(_s1, _T10P713M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P713Q mtab");
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P763MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P763Q mtab");
         }
-        { uint8_t _b7912[4];
-        _b7912[0] = (uint8_t)((pay[88]));
-        _b7912[1] = (uint8_t)((pay[89]));
-        _b7912[2] = (uint8_t)((pay[90]));
-        _b7912[3] = (uint8_t)((pay[91]));
-        hex_of(_b7912, 4, _s0); }
-        strcpy(_s1, _T10P713QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P713Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P763RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P763Q rtab");
         }
-        for (long _i7913 = 0; _i7913 < _T10P713QC_N; _i7913++) {
-            b = _T10P713QC[_i7913][0]; v = _T10P713QC[_i7913][1];
+        for (long _i3564 = 0; _i3564 < _T10P763CQ_N; _i3564++) {
+            b = _T10P763CQ[_i3564][0]; v = _T10P763CQ[_i3564][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P713Q const %ld", (long)(b));
+                return failf("T10P763Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P713Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P763Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226948: T10P713R: 16x16 92B sig 531b0000 const, counter b4=(0xf3+2off)&FF b5=0x15+(off>=7)+(off>=135) edges off 7/135 (N 264960/265088), RM7 b0,10,11,84,85,86,87 by col + RQ7 b56,57,58,80,81,82,83 by row */
-    if ((264953) <= (n) && (n) <= (265208)) {
-        off = (((n) - (264953)));
+    /* T231159: T10P763R: 256x92B sig 54140a00 const, counter, M8 b52,53,54,55,84,85,86,87 + R9 b44,45,46,47,48,80,81,82,83 by row */
+    if ((282353) <= (n) && (n) <= (282608)) {
+        off = (((n) - (282353)));
         if ((paylen) != (92)) {
-            return failf("T10P713R paylen");
+            return failf("T10P763R paylen");
         }
-        if (((pay[4])) != (((((243) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((21) + ((off) >= (7)))) + ((off) >= (135))))) {
-            return failf("T10P713R counter");
+        if (((pay[4])) != (((((227) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((157) + ((off) >= (15)))) + ((off) >= (143))))) {
+            return failf("T10P763R counter");
         }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7914[7];
-        _b7914[0] = (uint8_t)((pay[0]));
-        _b7914[1] = (uint8_t)((pay[10]));
-        _b7914[2] = (uint8_t)((pay[11]));
-        _b7914[3] = (uint8_t)((pay[84]));
-        _b7914[4] = (uint8_t)((pay[85]));
-        _b7914[5] = (uint8_t)((pay[86]));
-        _b7914[6] = (uint8_t)((pay[87]));
-        hex_of(_b7914, 7, _s0); }
-        strcpy(_s1, _T10P713RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P713R mtab");
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[52]));
+        _s0[1] = (uint8_t)((pay[53]));
+        _s0[2] = (uint8_t)((pay[54]));
+        _s0[3] = (uint8_t)((pay[55]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P763MR + (m) * 8), 8) == 0))) {
+            return failf("T10P763R mtab");
         }
-        { uint8_t _b7915[7];
-        _b7915[0] = (uint8_t)((pay[56]));
-        _b7915[1] = (uint8_t)((pay[57]));
-        _b7915[2] = (uint8_t)((pay[58]));
-        _b7915[3] = (uint8_t)((pay[80]));
-        _b7915[4] = (uint8_t)((pay[81]));
-        _b7915[5] = (uint8_t)((pay[82]));
-        _b7915[6] = (uint8_t)((pay[83]));
-        hex_of(_b7915, 7, _s0); }
-        strcpy(_s1, _T10P713RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P713R qtab");
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P763RR + (q) * 9), 9) == 0))) {
+            return failf("T10P763R rtab");
         }
-        for (long _i7916 = 0; _i7916 < _T10P713RC_N; _i7916++) {
-            b = _T10P713RC[_i7916][0]; v = _T10P713RC[_i7916][1];
+        for (long _i3565 = 0; _i3565 < _T10P763CR_N; _i3565++) {
+            b = _T10P763CR[_i3565][0]; v = _T10P763CR[_i3565][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P713R const %ld", (long)(b));
+                return failf("T10P763R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P713R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P763R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T226967: T10P7140 singleton 88B (sig 4a2cf70d) */
-    if ((n) == (265209)) {
+    /* T231179: T10P7640 singleton 92B (sig 05000000) */
+    if ((n) == (282609)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P714S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7140 const");
-        }
-        printf("CLOSED T10P7140 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T226972: T10P7141 singleton 92B (sig 16000000) */
-    if ((n) == (265210)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P714S1);
+        strcpy(_s1, _T10P764S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7141 const");
+            return failf("T10P7640 const");
         }
-        printf("CLOSED T10P7141 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7640 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T226977: T10P714A: 16x92B sig ba010000 const, raw lencode (CARRY at [5]), m-tab b4,5,20,21,22,84,85,86,87 */
-    if ((265211) <= (n) && (n) <= (265226)) {
-        off = (((n) - (265211)));
-        if ((paylen) != (92)) {
-            return failf("T10P714A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P714A lencode");
-        }
-        { uint8_t _b7917[9];
-        _b7917[0] = (uint8_t)((pay[4]));
-        _b7917[1] = (uint8_t)((pay[5]));
-        _b7917[2] = (uint8_t)((pay[20]));
-        _b7917[3] = (uint8_t)((pay[21]));
-        _b7917[4] = (uint8_t)((pay[22]));
-        _b7917[5] = (uint8_t)((pay[84]));
-        _b7917[6] = (uint8_t)((pay[85]));
-        _b7917[7] = (uint8_t)((pay[86]));
-        _b7917[8] = (uint8_t)((pay[87]));
-        hex_of(_b7917, 9, _s0); }
-        strcpy(_s1, _T10P714AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P714A mtab");
-        }
-        for (long _i7918 = 0; _i7918 < _T10P714AC_N; _i7918++) {
-            b = _T10P714AC[_i7918][0]; v = _T10P714AC[_i7918][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P714A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P714A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T226993: T10P714C: 10x92B sig 15000000 const, raw lencode (b5 const 18, no carry), m-tab b4,88,89,90,91 */
-    if ((265227) <= (n) && (n) <= (265236)) {
-        off = (((n) - (265227)));
-        if ((paylen) != (92)) {
-            return failf("T10P714C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P714C lencode");
-        }
-        { uint8_t _b7919[5];
-        _b7919[0] = (uint8_t)((pay[4]));
-        _b7919[1] = (uint8_t)((pay[88]));
-        _b7919[2] = (uint8_t)((pay[89]));
-        _b7919[3] = (uint8_t)((pay[90]));
-        _b7919[4] = (uint8_t)((pay[91]));
-        hex_of(_b7919, 5, _s0); }
-        strcpy(_s1, _T10P714CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P714C mtab");
-        }
-        for (long _i7920 = 0; _i7920 < _T10P714CC_N; _i7920++) {
-            b = _T10P714CC[_i7920][0]; v = _T10P714CC[_i7920][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P714C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P714C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227008: T10P714Q: 4x16 92B sig ba010000 const, raw lencode (b5 const 18, no carry; exact l16 covers b4/b5), QM7 b28,29,30,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((265237) <= (n) && (n) <= (265300)) {
-        off = (((n) - (265237)));
-        if ((paylen) != (92)) {
-            return failf("T10P714Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P714Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7921[7];
-        _b7921[0] = (uint8_t)((pay[28]));
-        _b7921[1] = (uint8_t)((pay[29]));
-        _b7921[2] = (uint8_t)((pay[30]));
-        _b7921[3] = (uint8_t)((pay[84]));
-        _b7921[4] = (uint8_t)((pay[85]));
-        _b7921[5] = (uint8_t)((pay[86]));
-        _b7921[6] = (uint8_t)((pay[87]));
-        hex_of(_b7921, 7, _s0); }
-        strcpy(_s1, _T10P714M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P714Q mtab");
-        }
-        { uint8_t _b7922[4];
-        _b7922[0] = (uint8_t)((pay[88]));
-        _b7922[1] = (uint8_t)((pay[89]));
-        _b7922[2] = (uint8_t)((pay[90]));
-        _b7922[3] = (uint8_t)((pay[91]));
-        hex_of(_b7922, 4, _s0); }
-        strcpy(_s1, _T10P714QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P714Q rtab");
-        }
-        for (long _i7923 = 0; _i7923 < _T10P714QC_N; _i7923++) {
-            b = _T10P714QC[_i7923][0]; v = _T10P714QC[_i7923][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P714Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P714Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227027: T10P714R: 16x16 92B sig ea1b0000 const, counter b4=(0xab+2off)&FF b5=0x18+(off>=43)+(off>=171) edges off 43/171 (N 265344/265472), RM9 b36,37,38,39,40,84,85,86,87 by col + RQ7 b28,29,30,80,81,82,83 by row */
-    if ((265301) <= (n) && (n) <= (265556)) {
-        off = (((n) - (265301)));
-        if ((paylen) != (92)) {
-            return failf("T10P714R paylen");
-        }
-        if (((pay[4])) != (((((171) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((24) + ((off) >= (43)))) + ((off) >= (171))))) {
-            return failf("T10P714R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7924[9];
-        _b7924[0] = (uint8_t)((pay[36]));
-        _b7924[1] = (uint8_t)((pay[37]));
-        _b7924[2] = (uint8_t)((pay[38]));
-        _b7924[3] = (uint8_t)((pay[39]));
-        _b7924[4] = (uint8_t)((pay[40]));
-        _b7924[5] = (uint8_t)((pay[84]));
-        _b7924[6] = (uint8_t)((pay[85]));
-        _b7924[7] = (uint8_t)((pay[86]));
-        _b7924[8] = (uint8_t)((pay[87]));
-        hex_of(_b7924, 9, _s0); }
-        strcpy(_s1, _T10P714RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P714R mtab");
-        }
-        { uint8_t _b7925[7];
-        _b7925[0] = (uint8_t)((pay[28]));
-        _b7925[1] = (uint8_t)((pay[29]));
-        _b7925[2] = (uint8_t)((pay[30]));
-        _b7925[3] = (uint8_t)((pay[80]));
-        _b7925[4] = (uint8_t)((pay[81]));
-        _b7925[5] = (uint8_t)((pay[82]));
-        _b7925[6] = (uint8_t)((pay[83]));
-        hex_of(_b7925, 7, _s0); }
-        strcpy(_s1, _T10P714RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P714R qtab");
-        }
-        for (long _i7926 = 0; _i7926 < _T10P714RC_N; _i7926++) {
-            b = _T10P714RC[_i7926][0]; v = _T10P714RC[_i7926][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P714R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P714R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227047: T10P7150 singleton 88B (sig 4a2cf70d) */
-    if ((n) == (265557)) {
+    /* T231184: T10P7641 singleton 92B (sig 140a0000) */
+    if ((n) == (282610)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P715S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7150 const");
-        }
-        printf("CLOSED T10P7150 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227052: T10P7151 singleton 92B (sig 15000000) */
-    if ((n) == (265558)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P715S1);
+        strcpy(_s1, _T10P764S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7151 const");
+            return failf("T10P7641 const");
         }
-        printf("CLOSED T10P7151 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7641 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T227057: T10P715A: 16x92B sig ba010000 const, raw lencode (b5 const 1a, no carry), m-tab b4,44,45,46,84,85,86,87 */
-    if ((265559) <= (n) && (n) <= (265574)) {
-        off = (((n) - (265559)));
+    /* T231189: T10P764A: 16x92B sig 40a10000 const, raw lencode exact l16, M6 b56,57,84,85,86,87 */
+    if ((282611) <= (n) && (n) <= (282626)) {
+        off = (((n) - (282611)));
         if ((paylen) != (92)) {
-            return failf("T10P715A paylen");
+            return failf("T10P764A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P715A lencode");
+            return failf("T10P764A lencode");
         }
-        { uint8_t _b7927[8];
-        _b7927[0] = (uint8_t)((pay[4]));
-        _b7927[1] = (uint8_t)((pay[44]));
-        _b7927[2] = (uint8_t)((pay[45]));
-        _b7927[3] = (uint8_t)((pay[46]));
-        _b7927[4] = (uint8_t)((pay[84]));
-        _b7927[5] = (uint8_t)((pay[85]));
-        _b7927[6] = (uint8_t)((pay[86]));
-        _b7927[7] = (uint8_t)((pay[87]));
-        hex_of(_b7927, 8, _s0); }
-        strcpy(_s1, _T10P715AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P715A mtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MA + (off) * 6), 6) == 0))) {
+            return failf("T10P764A mtab");
         }
-        for (long _i7928 = 0; _i7928 < _T10P715AC_N; _i7928++) {
-            b = _T10P715AC[_i7928][0]; v = _T10P715AC[_i7928][1];
+        for (long _i3566 = 0; _i3566 < _T10P764CA_N; _i3566++) {
+            b = _T10P764CA[_i3566][0]; v = _T10P764CA[_i3566][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P715A const %ld", (long)(b));
+                return failf("T10P764A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P715A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P764A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227072: T10P715C: 10x92B sig 15000000 const, raw lencode (b5 const 1a, no carry), m-tab b4,88,89,90,91 */
-    if ((265575) <= (n) && (n) <= (265584)) {
-        off = (((n) - (265575)));
+    /* T231204: T10P764C: 10x92B sig 910a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((282627) <= (n) && (n) <= (282636)) {
+        off = (((n) - (282627)));
         if ((paylen) != (92)) {
-            return failf("T10P715C paylen");
+            return failf("T10P764C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P715C lencode");
+            return failf("T10P764C lencode");
         }
-        { uint8_t _b7929[5];
-        _b7929[0] = (uint8_t)((pay[4]));
-        _b7929[1] = (uint8_t)((pay[88]));
-        _b7929[2] = (uint8_t)((pay[89]));
-        _b7929[3] = (uint8_t)((pay[90]));
-        _b7929[4] = (uint8_t)((pay[91]));
-        hex_of(_b7929, 5, _s0); }
-        strcpy(_s1, _T10P715CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P715C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P764MC + (off) * 4), 4) == 0))) {
+            return failf("T10P764C mtab");
         }
-        for (long _i7930 = 0; _i7930 < _T10P715CC_N; _i7930++) {
-            b = _T10P715CC[_i7930][0]; v = _T10P715CC[_i7930][1];
+        for (long _i3567 = 0; _i3567 < _T10P764CC_N; _i3567++) {
+            b = _T10P764CC[_i3567][0]; v = _T10P764CC[_i3567][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P715C const %ld", (long)(b));
+                return failf("T10P764C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P715C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P764C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227087: T10P715Q: 4x16 92B sig ba010000 const, raw lencode (carry 1a->1b off 14->15 N 265599->265600; exact l16 covers b4/b5), QM7 b48,49,50,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((265585) <= (n) && (n) <= (265648)) {
-        off = (((n) - (265585)));
+    /* T231218: T10P764Q: 2x92B sig 2f900000 const, raw lencode exact l16, M5 b11,84,85,86,87 */
+    if ((282637) <= (n) && (n) <= (282638)) {
+        off = (((n) - (282637)));
         if ((paylen) != (92)) {
-            return failf("T10P715Q paylen");
+            return failf("T10P764Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P715Q lencode");
+            return failf("T10P764Q lencode");
+        }
+        _s0[0] = (uint8_t)((pay[11]));
+        _s0[1] = (uint8_t)((pay[84]));
+        _s0[2] = (uint8_t)((pay[85]));
+        _s0[3] = (uint8_t)((pay[86]));
+        _s0[4] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ + (off) * 5), 5) == 0))) {
+            return failf("T10P764Q mtab");
+        }
+        for (long _i3568 = 0; _i3568 < _T10P764CQ_N; _i3568++) {
+            b = _T10P764CQ[_i3568][0]; v = _T10P764CQ[_i3568][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231233: T10P764Q2: 7x92B sig 3f900000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((282639) <= (n) && (n) <= (282645)) {
+        off = (((n) - (282639)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ2 + (off) * 6), 6) == 0))) {
+            return failf("T10P764Q2 mtab");
+        }
+        for (long _i3569 = 0; _i3569 < _T10P764CQ2_N; _i3569++) {
+            b = _T10P764CQ2[_i3569][0]; v = _T10P764CQ2[_i3569][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231248: T10P764Q3: 7x92B sig ffb40000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((282646) <= (n) && (n) <= (282652)) {
+        off = (((n) - (282646)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q3 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q3 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ3 + (off) * 6), 6) == 0))) {
+            return failf("T10P764Q3 mtab");
+        }
+        for (long _i3570 = 0; _i3570 < _T10P764CQ3_N; _i3570++) {
+            b = _T10P764CQ3[_i3570][0]; v = _T10P764CQ3[_i3570][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q3 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231263: T10P764Q4: 2x92B sig 2f900000 const, raw lencode exact l16, M5 b11,84,85,86,87 */
+    if ((282653) <= (n) && (n) <= (282654)) {
+        off = (((n) - (282653)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q4 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q4 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[11]));
+        _s0[1] = (uint8_t)((pay[84]));
+        _s0[2] = (uint8_t)((pay[85]));
+        _s0[3] = (uint8_t)((pay[86]));
+        _s0[4] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ4 + (off) * 5), 5) == 0))) {
+            return failf("T10P764Q4 mtab");
+        }
+        for (long _i3571 = 0; _i3571 < _T10P764CQ4_N; _i3571++) {
+            b = _T10P764CQ4[_i3571][0]; v = _T10P764CQ4[_i3571][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q4 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231278: T10P764Q5: 7x92B sig 3f900000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((282655) <= (n) && (n) <= (282661)) {
+        off = (((n) - (282655)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q5 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q5 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ5 + (off) * 6), 6) == 0))) {
+            return failf("T10P764Q5 mtab");
+        }
+        for (long _i3572 = 0; _i3572 < _T10P764CQ5_N; _i3572++) {
+            b = _T10P764CQ5[_i3572][0]; v = _T10P764CQ5[_i3572][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q5 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231293: T10P764Q6: 7x92B sig ffb40000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((282662) <= (n) && (n) <= (282668)) {
+        off = (((n) - (282662)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q6 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q6 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ6 + (off) * 6), 6) == 0))) {
+            return failf("T10P764Q6 mtab");
+        }
+        for (long _i3573 = 0; _i3573 < _T10P764CQ6_N; _i3573++) {
+            b = _T10P764CQ6[_i3573][0]; v = _T10P764CQ6[_i3573][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q6 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231308: T10P764Q7: 2x92B sig 2f900000 const, raw lencode exact l16, M5 b11,84,85,86,87 */
+    if ((282669) <= (n) && (n) <= (282670)) {
+        off = (((n) - (282669)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q7 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q7 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[11]));
+        _s0[1] = (uint8_t)((pay[84]));
+        _s0[2] = (uint8_t)((pay[85]));
+        _s0[3] = (uint8_t)((pay[86]));
+        _s0[4] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ7 + (off) * 5), 5) == 0))) {
+            return failf("T10P764Q7 mtab");
+        }
+        for (long _i3574 = 0; _i3574 < _T10P764CQ7_N; _i3574++) {
+            b = _T10P764CQ7[_i3574][0]; v = _T10P764CQ7[_i3574][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q7 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q7 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231323: T10P764Q8: 7x92B sig 3f900000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((282671) <= (n) && (n) <= (282677)) {
+        off = (((n) - (282671)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q8 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q8 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ8 + (off) * 6), 6) == 0))) {
+            return failf("T10P764Q8 mtab");
+        }
+        for (long _i3575 = 0; _i3575 < _T10P764CQ8_N; _i3575++) {
+            b = _T10P764CQ8[_i3575][0]; v = _T10P764CQ8[_i3575][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q8 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231338: T10P764Q9: 7x92B sig ffb40000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((282678) <= (n) && (n) <= (282684)) {
+        off = (((n) - (282678)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q9 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q9 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ9 + (off) * 6), 6) == 0))) {
+            return failf("T10P764Q9 mtab");
+        }
+        for (long _i3576 = 0; _i3576 < _T10P764CQ9_N; _i3576++) {
+            b = _T10P764CQ9[_i3576][0]; v = _T10P764CQ9[_i3576][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q9 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q9 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231353: T10P764Q10: 2x92B sig 2f900000 const, raw lencode exact l16, M5 b11,84,85,86,87 */
+    if ((282685) <= (n) && (n) <= (282686)) {
+        off = (((n) - (282685)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q10 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q10 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[11]));
+        _s0[1] = (uint8_t)((pay[84]));
+        _s0[2] = (uint8_t)((pay[85]));
+        _s0[3] = (uint8_t)((pay[86]));
+        _s0[4] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ10 + (off) * 5), 5) == 0))) {
+            return failf("T10P764Q10 mtab");
+        }
+        for (long _i3577 = 0; _i3577 < _T10P764CQ10_N; _i3577++) {
+            b = _T10P764CQ10[_i3577][0]; v = _T10P764CQ10[_i3577][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q10 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q10 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231368: T10P764Q11: 7x92B sig 3f900000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((282687) <= (n) && (n) <= (282693)) {
+        off = (((n) - (282687)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q11 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q11 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ11 + (off) * 6), 6) == 0))) {
+            return failf("T10P764Q11 mtab");
+        }
+        for (long _i3578 = 0; _i3578 < _T10P764CQ11_N; _i3578++) {
+            b = _T10P764CQ11[_i3578][0]; v = _T10P764CQ11[_i3578][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q11 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q11 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231383: T10P764Q12: 7x92B sig ffb40000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((282694) <= (n) && (n) <= (282700)) {
+        off = (((n) - (282694)));
+        if ((paylen) != (92)) {
+            return failf("T10P764Q12 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764Q12 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MQ12 + (off) * 6), 6) == 0))) {
+            return failf("T10P764Q12 mtab");
+        }
+        for (long _i3579 = 0; _i3579 < _T10P764CQ12_N; _i3579++) {
+            b = _T10P764CQ12[_i3579][0]; v = _T10P764CQ12[_i3579][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P764Q12 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P764Q12 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231398: T10P764R: 256x92B sig multi(3) const, raw lencode exact l16, M9 b16,17,18,19,24,84,85,86,87 + R8 b0,1,10,11,80,81,82,83 by row */
+    if ((282701) <= (n) && (n) <= (282956)) {
+        off = (((n) - (282701)));
+        if ((paylen) != (92)) {
+            return failf("T10P764R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P764R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b7931[7];
-        _b7931[0] = (uint8_t)((pay[48]));
-        _b7931[1] = (uint8_t)((pay[49]));
-        _b7931[2] = (uint8_t)((pay[50]));
-        _b7931[3] = (uint8_t)((pay[84]));
-        _b7931[4] = (uint8_t)((pay[85]));
-        _b7931[5] = (uint8_t)((pay[86]));
-        _b7931[6] = (uint8_t)((pay[87]));
-        hex_of(_b7931, 7, _s0); }
-        strcpy(_s1, _T10P715M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P715Q mtab");
+        _s0[0] = (uint8_t)((pay[16]));
+        _s0[1] = (uint8_t)((pay[17]));
+        _s0[2] = (uint8_t)((pay[18]));
+        _s0[3] = (uint8_t)((pay[19]));
+        _s0[4] = (uint8_t)((pay[24]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P764MR + (m) * 9), 9) == 0))) {
+            return failf("T10P764R mtab");
         }
-        { uint8_t _b7932[4];
-        _b7932[0] = (uint8_t)((pay[88]));
-        _b7932[1] = (uint8_t)((pay[89]));
-        _b7932[2] = (uint8_t)((pay[90]));
-        _b7932[3] = (uint8_t)((pay[91]));
-        hex_of(_b7932, 4, _s0); }
-        strcpy(_s1, _T10P715QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P715Q rtab");
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[10]));
+        _s0[3] = (uint8_t)((pay[11]));
+        _s0[4] = (uint8_t)((pay[80]));
+        _s0[5] = (uint8_t)((pay[81]));
+        _s0[6] = (uint8_t)((pay[82]));
+        _s0[7] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P764RR + (q) * 8), 8) == 0))) {
+            return failf("T10P764R rtab");
         }
-        for (long _i7933 = 0; _i7933 < _T10P715QC_N; _i7933++) {
-            b = _T10P715QC[_i7933][0]; v = _T10P715QC[_i7933][1];
+        for (long _i3580 = 0; _i3580 < _T10P764CR_N; _i3580++) {
+            b = _T10P764CR[_i3580][0]; v = _T10P764CR[_i3580][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P715Q const %ld", (long)(b));
+                return failf("T10P764R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P715Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P764R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227106: T10P715R: 16x16 92B sig 2a1b0000 const, counter b4=(0x63+2off)&FF b5=0x1b+(off>=79)+(off>=207) edges off 79/207 (N 265728/265856), RM8 b56,57,58,59,84,85,86,87 by col + RQ7 b48,49,50,80,81,82,83 by row */
-    if ((265649) <= (n) && (n) <= (265904)) {
-        off = (((n) - (265649)));
-        if ((paylen) != (92)) {
-            return failf("T10P715R paylen");
-        }
-        if (((pay[4])) != (((((99) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((27) + ((off) >= (79)))) + ((off) >= (207))))) {
-            return failf("T10P715R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7934[8];
-        _b7934[0] = (uint8_t)((pay[56]));
-        _b7934[1] = (uint8_t)((pay[57]));
-        _b7934[2] = (uint8_t)((pay[58]));
-        _b7934[3] = (uint8_t)((pay[59]));
-        _b7934[4] = (uint8_t)((pay[84]));
-        _b7934[5] = (uint8_t)((pay[85]));
-        _b7934[6] = (uint8_t)((pay[86]));
-        _b7934[7] = (uint8_t)((pay[87]));
-        hex_of(_b7934, 8, _s0); }
-        strcpy(_s1, _T10P715RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P715R mtab");
-        }
-        { uint8_t _b7935[7];
-        _b7935[0] = (uint8_t)((pay[48]));
-        _b7935[1] = (uint8_t)((pay[49]));
-        _b7935[2] = (uint8_t)((pay[50]));
-        _b7935[3] = (uint8_t)((pay[80]));
-        _b7935[4] = (uint8_t)((pay[81]));
-        _b7935[5] = (uint8_t)((pay[82]));
-        _b7935[6] = (uint8_t)((pay[83]));
-        hex_of(_b7935, 7, _s0); }
-        strcpy(_s1, _T10P715RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P715R qtab");
-        }
-        for (long _i7936 = 0; _i7936 < _T10P715RC_N; _i7936++) {
-            b = _T10P715RC[_i7936][0]; v = _T10P715RC[_i7936][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P715R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P715R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227125: T10P7160 singleton 88B (sig 3a72f00d) */
-    if ((n) == (265905)) {
+    /* T231419: T10P7650 singleton 92B (sig 05000000) */
+    if ((n) == (282957)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P716S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7160 const");
-        }
-        printf("CLOSED T10P7160 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227130: T10P7161 singleton 92B (sig 15000000) */
-    if ((n) == (265906)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P716S1);
+        strcpy(_s1, _T10P765S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7161 const");
+            return failf("T10P7650 const");
         }
-        printf("CLOSED T10P7161 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7650 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T227135: T10P716A: 16x92B sig 57010000 const, raw lencode (b5 const 1d, no carry), m-tab b4,56,57,84,85,86,87 */
-    if ((265907) <= (n) && (n) <= (265922)) {
-        off = (((n) - (265907)));
-        if ((paylen) != (92)) {
-            return failf("T10P716A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P716A lencode");
-        }
-        { uint8_t _b7937[7];
-        _b7937[0] = (uint8_t)((pay[4]));
-        _b7937[1] = (uint8_t)((pay[56]));
-        _b7937[2] = (uint8_t)((pay[57]));
-        _b7937[3] = (uint8_t)((pay[84]));
-        _b7937[4] = (uint8_t)((pay[85]));
-        _b7937[5] = (uint8_t)((pay[86]));
-        _b7937[6] = (uint8_t)((pay[87]));
-        hex_of(_b7937, 7, _s0); }
-        strcpy(_s1, _T10P716AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P716A mtab");
-        }
-        for (long _i7938 = 0; _i7938 < _T10P716AC_N; _i7938++) {
-            b = _T10P716AC[_i7938][0]; v = _T10P716AC[_i7938][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P716A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P716A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227150: T10P716C: 10x92B sig 1c000000 const, raw lencode (b5 const 1d, no carry), m-tab b4,88,89,90,91 */
-    if ((265923) <= (n) && (n) <= (265932)) {
-        off = (((n) - (265923)));
-        if ((paylen) != (92)) {
-            return failf("T10P716C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P716C lencode");
-        }
-        { uint8_t _b7939[5];
-        _b7939[0] = (uint8_t)((pay[4]));
-        _b7939[1] = (uint8_t)((pay[88]));
-        _b7939[2] = (uint8_t)((pay[89]));
-        _b7939[3] = (uint8_t)((pay[90]));
-        _b7939[4] = (uint8_t)((pay[91]));
-        hex_of(_b7939, 5, _s0); }
-        strcpy(_s1, _T10P716CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P716C mtab");
-        }
-        for (long _i7940 = 0; _i7940 < _T10P716CC_N; _i7940++) {
-            b = _T10P716CC[_i7940][0]; v = _T10P716CC[_i7940][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P716C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P716C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227165: T10P716Q: 4x16 92B sig cc010000 const, raw lencode (carry 1d->1e off 50->51 N 265983->265984; exact l16 covers b4/b5), QM6 b13,14,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((265933) <= (n) && (n) <= (265996)) {
-        off = (((n) - (265933)));
-        if ((paylen) != (92)) {
-            return failf("T10P716Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P716Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7941[6];
-        _b7941[0] = (uint8_t)((pay[13]));
-        _b7941[1] = (uint8_t)((pay[14]));
-        _b7941[2] = (uint8_t)((pay[84]));
-        _b7941[3] = (uint8_t)((pay[85]));
-        _b7941[4] = (uint8_t)((pay[86]));
-        _b7941[5] = (uint8_t)((pay[87]));
-        hex_of(_b7941, 6, _s0); }
-        strcpy(_s1, _T10P716M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P716Q mtab");
-        }
-        { uint8_t _b7942[4];
-        _b7942[0] = (uint8_t)((pay[88]));
-        _b7942[1] = (uint8_t)((pay[89]));
-        _b7942[2] = (uint8_t)((pay[90]));
-        _b7942[3] = (uint8_t)((pay[91]));
-        hex_of(_b7942, 4, _s0); }
-        strcpy(_s1, _T10P716QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P716Q rtab");
-        }
-        for (long _i7943 = 0; _i7943 < _T10P716QC_N; _i7943++) {
-            b = _T10P716QC[_i7943][0]; v = _T10P716QC[_i7943][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P716Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P716Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227184: T10P716R: 16x16 92B sig c01c0000 const, counter b4=(0x1b+2off)&FF b5=0x1e+(off>=115)+(off>=243) edges off 115/243 (N 266112/266240), RM6 b20,21,84,85,86,87 by col + RQ6 b13,14,80,81,82,83 by row */
-    if ((265997) <= (n) && (n) <= (266252)) {
-        off = (((n) - (265997)));
-        if ((paylen) != (92)) {
-            return failf("T10P716R paylen");
-        }
-        if (((pay[4])) != (((((27) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((30) + ((off) >= (115)))) + ((off) >= (243))))) {
-            return failf("T10P716R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7944[6];
-        _b7944[0] = (uint8_t)((pay[20]));
-        _b7944[1] = (uint8_t)((pay[21]));
-        _b7944[2] = (uint8_t)((pay[84]));
-        _b7944[3] = (uint8_t)((pay[85]));
-        _b7944[4] = (uint8_t)((pay[86]));
-        _b7944[5] = (uint8_t)((pay[87]));
-        hex_of(_b7944, 6, _s0); }
-        strcpy(_s1, _T10P716RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P716R mtab");
-        }
-        { uint8_t _b7945[6];
-        _b7945[0] = (uint8_t)((pay[13]));
-        _b7945[1] = (uint8_t)((pay[14]));
-        _b7945[2] = (uint8_t)((pay[80]));
-        _b7945[3] = (uint8_t)((pay[81]));
-        _b7945[4] = (uint8_t)((pay[82]));
-        _b7945[5] = (uint8_t)((pay[83]));
-        hex_of(_b7945, 6, _s0); }
-        strcpy(_s1, _T10P716RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P716R qtab");
-        }
-        for (long _i7946 = 0; _i7946 < _T10P716RC_N; _i7946++) {
-            b = _T10P716RC[_i7946][0]; v = _T10P716RC[_i7946][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P716R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P716R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227203: T10P7170 singleton 88B (sig 3b72600e) */
-    if ((n) == (266253)) {
+    /* T231424: T10P7651 singleton 92B (sig 6c0a0000) */
+    if ((n) == (282958)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P717S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7170 const");
-        }
-        printf("CLOSED T10P7170 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227208: T10P7171 singleton 92B (sig 1a000000) */
-    if ((n) == (266254)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P717S1);
+        strcpy(_s1, _T10P765S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7171 const");
+            return failf("T10P7651 const");
         }
-        printf("CLOSED T10P7171 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7651 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T227213: T10P717A: 16x92B sig cb010000 const, raw lencode (b5 const 20, no carry), m-tab b4,28,29,30,84,85,86,87 */
-    if ((266255) <= (n) && (n) <= (266270)) {
-        off = (((n) - (266255)));
+    /* T231429: T10P765A: 16x92B sig 2ca60000 const, raw lencode exact l16, M8 b24,25,26,27,84,85,86,87 */
+    if ((282959) <= (n) && (n) <= (282974)) {
+        off = (((n) - (282959)));
         if ((paylen) != (92)) {
-            return failf("T10P717A paylen");
+            return failf("T10P765A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P717A lencode");
+            return failf("T10P765A lencode");
         }
-        { uint8_t _b7947[8];
-        _b7947[0] = (uint8_t)((pay[4]));
-        _b7947[1] = (uint8_t)((pay[28]));
-        _b7947[2] = (uint8_t)((pay[29]));
-        _b7947[3] = (uint8_t)((pay[30]));
-        _b7947[4] = (uint8_t)((pay[84]));
-        _b7947[5] = (uint8_t)((pay[85]));
-        _b7947[6] = (uint8_t)((pay[86]));
-        _b7947[7] = (uint8_t)((pay[87]));
-        hex_of(_b7947, 8, _s0); }
-        strcpy(_s1, _T10P717AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P717A mtab");
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P765MA + (off) * 8), 8) == 0))) {
+            return failf("T10P765A mtab");
         }
-        for (long _i7948 = 0; _i7948 < _T10P717AC_N; _i7948++) {
-            b = _T10P717AC[_i7948][0]; v = _T10P717AC[_i7948][1];
+        for (long _i3581 = 0; _i3581 < _T10P765CA_N; _i3581++) {
+            b = _T10P765CA[_i3581][0]; v = _T10P765CA[_i3581][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P717A const %ld", (long)(b));
+                return failf("T10P765A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P717A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P765A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227228: T10P717C: 10x92B sig 1a000000 const, raw lencode (b5 const 20, no carry), m-tab b4,88,89,90,91 */
-    if ((266271) <= (n) && (n) <= (266280)) {
-        off = (((n) - (266271)));
+    /* T231444: T10P765C: 10x92B sig 6c0a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((282975) <= (n) && (n) <= (282984)) {
+        off = (((n) - (282975)));
         if ((paylen) != (92)) {
-            return failf("T10P717C paylen");
+            return failf("T10P765C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P717C lencode");
+            return failf("T10P765C lencode");
         }
-        { uint8_t _b7949[5];
-        _b7949[0] = (uint8_t)((pay[4]));
-        _b7949[1] = (uint8_t)((pay[88]));
-        _b7949[2] = (uint8_t)((pay[89]));
-        _b7949[3] = (uint8_t)((pay[90]));
-        _b7949[4] = (uint8_t)((pay[91]));
-        hex_of(_b7949, 5, _s0); }
-        strcpy(_s1, _T10P717CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P717C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P765MC + (off) * 4), 4) == 0))) {
+            return failf("T10P765C mtab");
         }
-        for (long _i7950 = 0; _i7950 < _T10P717CC_N; _i7950++) {
-            b = _T10P717CC[_i7950][0]; v = _T10P717CC[_i7950][1];
+        for (long _i3582 = 0; _i3582 < _T10P765CC_N; _i3582++) {
+            b = _T10P765CC[_i3582][0]; v = _T10P765CC[_i3582][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P717C const %ld", (long)(b));
+                return failf("T10P765C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P717C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P765C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227243: T10P717Q: 4x16 92B sig cb010000 const, raw lencode (b5 const 20, no carry; exact l16 covers b4/b5), QM8 b36,37,38,39,84,85,86,87 by col + QR5 b28,88,89,90,91 by row */
-    if ((266281) <= (n) && (n) <= (266344)) {
-        off = (((n) - (266281)));
+    /* T231458: T10P765Q: 64x92B sig 2ca60000 const, raw lencode exact l16, M9 b32,33,34,35,37,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((282985) <= (n) && (n) <= (283048)) {
+        off = (((n) - (282985)));
         if ((paylen) != (92)) {
-            return failf("T10P717Q paylen");
+            return failf("T10P765Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P717Q lencode");
+            return failf("T10P765Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b7951[8];
-        _b7951[0] = (uint8_t)((pay[36]));
-        _b7951[1] = (uint8_t)((pay[37]));
-        _b7951[2] = (uint8_t)((pay[38]));
-        _b7951[3] = (uint8_t)((pay[39]));
-        _b7951[4] = (uint8_t)((pay[84]));
-        _b7951[5] = (uint8_t)((pay[85]));
-        _b7951[6] = (uint8_t)((pay[86]));
-        _b7951[7] = (uint8_t)((pay[87]));
-        hex_of(_b7951, 8, _s0); }
-        strcpy(_s1, _T10P717M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P717Q mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[37]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P765MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P765Q mtab");
         }
-        { uint8_t _b7952[5];
-        _b7952[0] = (uint8_t)((pay[28]));
-        _b7952[1] = (uint8_t)((pay[88]));
-        _b7952[2] = (uint8_t)((pay[89]));
-        _b7952[3] = (uint8_t)((pay[90]));
-        _b7952[4] = (uint8_t)((pay[91]));
-        hex_of(_b7952, 5, _s0); }
-        strcpy(_s1, _T10P717QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P717Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P765RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P765Q rtab");
         }
-        for (long _i7953 = 0; _i7953 < _T10P717QC_N; _i7953++) {
-            b = _T10P717QC[_i7953][0]; v = _T10P717QC[_i7953][1];
+        for (long _i3583 = 0; _i3583 < _T10P765CQ_N; _i3583++) {
+            b = _T10P765CQ[_i3583][0]; v = _T10P765CQ[_i3583][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P717Q const %ld", (long)(b));
+                return failf("T10P765Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P717Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P765Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227263: T10P717R: 16x16 92B sig cb1c0000 const, counter b4=(0xd3+2off)&FF b5=0x20+(off>=23)+(off>=151) edges off 23/151 (N 266368/266496), RM8 b44,45,46,47,84,85,86,87 by col + RQ8 b36,37,38,39,80,81,82,83 by row */
-    if ((266345) <= (n) && (n) <= (266600)) {
-        off = (((n) - (266345)));
+    /* T231478: T10P765R: 256x92B sig multi(32) const, raw lencode exact l16, M10 b0,1,15,22,23,39,84,85,86,87 + R9 b32,33,34,35,37,80,81,82,83 by row */
+    if ((283049) <= (n) && (n) <= (283304)) {
+        off = (((n) - (283049)));
         if ((paylen) != (92)) {
-            return failf("T10P717R paylen");
+            return failf("T10P765R paylen");
         }
-        if (((pay[4])) != (((((211) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((32) + ((off) >= (23)))) + ((off) >= (151))))) {
-            return failf("T10P717R counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P765R lencode");
         }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7954[8];
-        _b7954[0] = (uint8_t)((pay[44]));
-        _b7954[1] = (uint8_t)((pay[45]));
-        _b7954[2] = (uint8_t)((pay[46]));
-        _b7954[3] = (uint8_t)((pay[47]));
-        _b7954[4] = (uint8_t)((pay[84]));
-        _b7954[5] = (uint8_t)((pay[85]));
-        _b7954[6] = (uint8_t)((pay[86]));
-        _b7954[7] = (uint8_t)((pay[87]));
-        hex_of(_b7954, 8, _s0); }
-        strcpy(_s1, _T10P717RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P717R mtab");
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[15]));
+        _s0[3] = (uint8_t)((pay[22]));
+        _s0[4] = (uint8_t)((pay[23]));
+        _s0[5] = (uint8_t)((pay[39]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P765MR + (m) * 10), 10) == 0))) {
+            return failf("T10P765R mtab");
         }
-        { uint8_t _b7955[8];
-        _b7955[0] = (uint8_t)((pay[36]));
-        _b7955[1] = (uint8_t)((pay[37]));
-        _b7955[2] = (uint8_t)((pay[38]));
-        _b7955[3] = (uint8_t)((pay[39]));
-        _b7955[4] = (uint8_t)((pay[80]));
-        _b7955[5] = (uint8_t)((pay[81]));
-        _b7955[6] = (uint8_t)((pay[82]));
-        _b7955[7] = (uint8_t)((pay[83]));
-        hex_of(_b7955, 8, _s0); }
-        strcpy(_s1, _T10P717RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P717R qtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[37]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P765RR + (q) * 9), 9) == 0))) {
+            return failf("T10P765R rtab");
         }
-        for (long _i7956 = 0; _i7956 < _T10P717RC_N; _i7956++) {
-            b = _T10P717RC[_i7956][0]; v = _T10P717RC[_i7956][1];
+        for (long _i3584 = 0; _i3584 < _T10P765CR_N; _i3584++) {
+            b = _T10P765CR[_i3584][0]; v = _T10P765CR[_i3584][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P717R const %ld", (long)(b));
+                return failf("T10P765R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P717R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P765R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227282: T10P7180 singleton 88B (sig 4b6c6b0e) */
-    if ((n) == (266601)) {
+    /* T231500: T10P7660 singleton 92B (sig 07000000) */
+    if ((n) == (283305)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P718S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7180 const");
-        }
-        printf("CLOSED T10P7180 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227287: T10P7181 singleton 92B (sig 1a000000) */
-    if ((n) == (266602)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P718S1);
+        strcpy(_s1, _T10P766S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7181 const");
+            return failf("T10P7660 const");
         }
-        printf("CLOSED T10P7181 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7660 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T227292: T10P718A: 16x92B sig cb010000 const, raw lencode (b5 const 22, no carry), m-tab b4,48,49,50,84,85,86,87 */
-    if ((266603) <= (n) && (n) <= (266618)) {
-        off = (((n) - (266603)));
-        if ((paylen) != (92)) {
-            return failf("T10P718A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P718A lencode");
-        }
-        { uint8_t _b7957[8];
-        _b7957[0] = (uint8_t)((pay[4]));
-        _b7957[1] = (uint8_t)((pay[48]));
-        _b7957[2] = (uint8_t)((pay[49]));
-        _b7957[3] = (uint8_t)((pay[50]));
-        _b7957[4] = (uint8_t)((pay[84]));
-        _b7957[5] = (uint8_t)((pay[85]));
-        _b7957[6] = (uint8_t)((pay[86]));
-        _b7957[7] = (uint8_t)((pay[87]));
-        hex_of(_b7957, 8, _s0); }
-        strcpy(_s1, _T10P718AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P718A mtab");
-        }
-        for (long _i7958 = 0; _i7958 < _T10P718AC_N; _i7958++) {
-            b = _T10P718AC[_i7958][0]; v = _T10P718AC[_i7958][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P718A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P718A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227307: T10P718C: 10x92B sig 3b000000 const, raw lencode (CARRY at [5]), m-tab b4,5,88,89,90,91 */
-    if ((266619) <= (n) && (n) <= (266628)) {
-        off = (((n) - (266619)));
-        if ((paylen) != (92)) {
-            return failf("T10P718C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P718C lencode");
-        }
-        { uint8_t _b7959[6];
-        _b7959[0] = (uint8_t)((pay[4]));
-        _b7959[1] = (uint8_t)((pay[5]));
-        _b7959[2] = (uint8_t)((pay[88]));
-        _b7959[3] = (uint8_t)((pay[89]));
-        _b7959[4] = (uint8_t)((pay[90]));
-        _b7959[5] = (uint8_t)((pay[91]));
-        hex_of(_b7959, 6, _s0); }
-        strcpy(_s1, _T10P718CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P718C mtab");
-        }
-        for (long _i7960 = 0; _i7960 < _T10P718CC_N; _i7960++) {
-            b = _T10P718CC[_i7960][0]; v = _T10P718CC[_i7960][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P718C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P718C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227322: T10P718Q: 4x16 92B sig 9b030000 const, raw lencode (b5 const 23, no carry; exact l16 covers b4/b5), QM7 b56,57,58,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((266629) <= (n) && (n) <= (266692)) {
-        off = (((n) - (266629)));
-        if ((paylen) != (92)) {
-            return failf("T10P718Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P718Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7961[7];
-        _b7961[0] = (uint8_t)((pay[56]));
-        _b7961[1] = (uint8_t)((pay[57]));
-        _b7961[2] = (uint8_t)((pay[58]));
-        _b7961[3] = (uint8_t)((pay[84]));
-        _b7961[4] = (uint8_t)((pay[85]));
-        _b7961[5] = (uint8_t)((pay[86]));
-        _b7961[6] = (uint8_t)((pay[87]));
-        hex_of(_b7961, 7, _s0); }
-        strcpy(_s1, _T10P718M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P718Q mtab");
-        }
-        { uint8_t _b7962[4];
-        _b7962[0] = (uint8_t)((pay[88]));
-        _b7962[1] = (uint8_t)((pay[89]));
-        _b7962[2] = (uint8_t)((pay[90]));
-        _b7962[3] = (uint8_t)((pay[91]));
-        hex_of(_b7962, 4, _s0); }
-        strcpy(_s1, _T10P718QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P718Q rtab");
-        }
-        for (long _i7963 = 0; _i7963 < _T10P718QC_N; _i7963++) {
-            b = _T10P718QC[_i7963][0]; v = _T10P718QC[_i7963][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P718Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P718Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227341: T10P718R: 16x16 92B sig a0390000 const, counter b4=(0x8b+2off)&FF b5=0x23+(off>=59)+(off>=187) edges off 59/187 (N 266752/266880), RM8 b56,57,58,59,80,81,82,83 by col + RQ7 b52,53,54,84,85,86,87 by row */
-    if ((266693) <= (n) && (n) <= (266948)) {
-        off = (((n) - (266693)));
-        if ((paylen) != (92)) {
-            return failf("T10P718R paylen");
-        }
-        if (((pay[4])) != (((((139) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((35) + ((off) >= (59)))) + ((off) >= (187))))) {
-            return failf("T10P718R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7964[8];
-        _b7964[0] = (uint8_t)((pay[56]));
-        _b7964[1] = (uint8_t)((pay[57]));
-        _b7964[2] = (uint8_t)((pay[58]));
-        _b7964[3] = (uint8_t)((pay[59]));
-        _b7964[4] = (uint8_t)((pay[80]));
-        _b7964[5] = (uint8_t)((pay[81]));
-        _b7964[6] = (uint8_t)((pay[82]));
-        _b7964[7] = (uint8_t)((pay[83]));
-        hex_of(_b7964, 8, _s0); }
-        strcpy(_s1, _T10P718RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P718R mtab");
-        }
-        { uint8_t _b7965[7];
-        _b7965[0] = (uint8_t)((pay[52]));
-        _b7965[1] = (uint8_t)((pay[53]));
-        _b7965[2] = (uint8_t)((pay[54]));
-        _b7965[3] = (uint8_t)((pay[84]));
-        _b7965[4] = (uint8_t)((pay[85]));
-        _b7965[5] = (uint8_t)((pay[86]));
-        _b7965[6] = (uint8_t)((pay[87]));
-        hex_of(_b7965, 7, _s0); }
-        strcpy(_s1, _T10P718RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P718R qtab");
-        }
-        for (long _i7966 = 0; _i7966 < _T10P718RC_N; _i7966++) {
-            b = _T10P718RC[_i7966][0]; v = _T10P718RC[_i7966][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P718R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P718R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227360: T10P7190 singleton 88B (sig 4b6ccb1c) */
-    if ((n) == (266949)) {
+    /* T231505: T10P7661 singleton 92B (sig 6c0a0000) */
+    if ((n) == (283306)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P719S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7190 const");
-        }
-        printf("CLOSED T10P7190 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227365: T10P7191 singleton 92B (sig 39000000) */
-    if ((n) == (266950)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P719S1);
+        strcpy(_s1, _T10P766S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7191 const");
+            return failf("T10P7661 const");
         }
-        printf("CLOSED T10P7191 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7661 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T227370: T10P719A: 16x92B sig 99030000 const, raw lencode (b5 const 25, no carry), m-tab b4,13,14,15,84,85,86,87 */
-    if ((266951) <= (n) && (n) <= (266966)) {
-        off = (((n) - (266951)));
+    /* T231510: T10P766A: 16x92B sig 4cad0000 const, raw lencode exact l16, M8 b44,45,46,47,84,85,86,87 */
+    if ((283307) <= (n) && (n) <= (283322)) {
+        off = (((n) - (283307)));
         if ((paylen) != (92)) {
-            return failf("T10P719A paylen");
+            return failf("T10P766A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P719A lencode");
+            return failf("T10P766A lencode");
         }
-        { uint8_t _b7967[8];
-        _b7967[0] = (uint8_t)((pay[4]));
-        _b7967[1] = (uint8_t)((pay[13]));
-        _b7967[2] = (uint8_t)((pay[14]));
-        _b7967[3] = (uint8_t)((pay[15]));
-        _b7967[4] = (uint8_t)((pay[84]));
-        _b7967[5] = (uint8_t)((pay[85]));
-        _b7967[6] = (uint8_t)((pay[86]));
-        _b7967[7] = (uint8_t)((pay[87]));
-        hex_of(_b7967, 8, _s0); }
-        strcpy(_s1, _T10P719AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P719A mtab");
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P766MA + (off) * 8), 8) == 0))) {
+            return failf("T10P766A mtab");
         }
-        for (long _i7968 = 0; _i7968 < _T10P719AC_N; _i7968++) {
-            b = _T10P719AC[_i7968][0]; v = _T10P719AC[_i7968][1];
+        for (long _i3585 = 0; _i3585 < _T10P766CA_N; _i3585++) {
+            b = _T10P766CA[_i3585][0]; v = _T10P766CA[_i3585][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P719A const %ld", (long)(b));
+                return failf("T10P766A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P719A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P766A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227385: T10P719C: 10x92B sig 3c000000 const, raw lencode (b5 const 25, no carry), m-tab b4,88,89,90,91 */
-    if ((266967) <= (n) && (n) <= (266976)) {
-        off = (((n) - (266967)));
+    /* T231525: T10P766C: 10x92B sig 6c0a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((283323) <= (n) && (n) <= (283332)) {
+        off = (((n) - (283323)));
         if ((paylen) != (92)) {
-            return failf("T10P719C paylen");
+            return failf("T10P766C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P719C lencode");
+            return failf("T10P766C lencode");
         }
-        { uint8_t _b7969[5];
-        _b7969[0] = (uint8_t)((pay[4]));
-        _b7969[1] = (uint8_t)((pay[88]));
-        _b7969[2] = (uint8_t)((pay[89]));
-        _b7969[3] = (uint8_t)((pay[90]));
-        _b7969[4] = (uint8_t)((pay[91]));
-        hex_of(_b7969, 5, _s0); }
-        strcpy(_s1, _T10P719CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P719C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P766MC + (off) * 4), 4) == 0))) {
+            return failf("T10P766C mtab");
         }
-        for (long _i7970 = 0; _i7970 < _T10P719CC_N; _i7970++) {
-            b = _T10P719CC[_i7970][0]; v = _T10P719CC[_i7970][1];
+        for (long _i3586 = 0; _i3586 < _T10P766CC_N; _i3586++) {
+            b = _T10P766CC[_i3586][0]; v = _T10P766CC[_i3586][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P719C const %ld", (long)(b));
+                return failf("T10P766C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P719C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P766C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227400: T10P719Q: 4x16 92B sig 8c030000 const, raw lencode (carry 25->26 off 30->31 N 267007->267008; exact l16 covers b4/b5), QM7 b16,17,18,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((266977) <= (n) && (n) <= (267040)) {
-        off = (((n) - (266977)));
+    /* T231539: T10P766Q: 64x92B sig 4cad0000 const, raw lencode exact l16, M9 b42,52,53,54,55,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((283333) <= (n) && (n) <= (283396)) {
+        off = (((n) - (283333)));
         if ((paylen) != (92)) {
-            return failf("T10P719Q paylen");
+            return failf("T10P766Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P719Q lencode");
+            return failf("T10P766Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b7971[7];
-        _b7971[0] = (uint8_t)((pay[16]));
-        _b7971[1] = (uint8_t)((pay[17]));
-        _b7971[2] = (uint8_t)((pay[18]));
-        _b7971[3] = (uint8_t)((pay[84]));
-        _b7971[4] = (uint8_t)((pay[85]));
-        _b7971[5] = (uint8_t)((pay[86]));
-        _b7971[6] = (uint8_t)((pay[87]));
-        hex_of(_b7971, 7, _s0); }
-        strcpy(_s1, _T10P719M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P719Q mtab");
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[52]));
+        _s0[2] = (uint8_t)((pay[53]));
+        _s0[3] = (uint8_t)((pay[54]));
+        _s0[4] = (uint8_t)((pay[55]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P766MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P766Q mtab");
         }
-        { uint8_t _b7972[4];
-        _b7972[0] = (uint8_t)((pay[88]));
-        _b7972[1] = (uint8_t)((pay[89]));
-        _b7972[2] = (uint8_t)((pay[90]));
-        _b7972[3] = (uint8_t)((pay[91]));
-        hex_of(_b7972, 4, _s0); }
-        strcpy(_s1, _T10P719QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P719Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P766RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P766Q rtab");
         }
-        for (long _i7973 = 0; _i7973 < _T10P719QC_N; _i7973++) {
-            b = _T10P719QC[_i7973][0]; v = _T10P719QC[_i7973][1];
+        for (long _i3587 = 0; _i3587 < _T10P766CQ_N; _i3587++) {
+            b = _T10P766CQ[_i3587][0]; v = _T10P766CQ[_i3587][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P719Q const %ld", (long)(b));
+                return failf("T10P766Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P719Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P766Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227419: T10P719R: 16x16 92B sig 8c390000 const, counter b4=(0x43+2off)&FF b5=0x26+(off>=95)+(off>=223) edges off 95/223 (N 267136/267264), RM9 b20,21,22,26,27,80,81,82,83 by col + RQ7 b16,17,18,84,85,86,87 by row */
-    if ((267041) <= (n) && (n) <= (267296)) {
-        off = (((n) - (267041)));
+    /* T231559: T10P766R: 256x92B sig c0d40a00 const, counter, M6 b56,57,84,85,86,87 + R9 b42,52,53,54,55,80,81,82,83 by row */
+    if ((283397) <= (n) && (n) <= (283652)) {
+        off = (((n) - (283397)));
         if ((paylen) != (92)) {
-            return failf("T10P719R paylen");
+            return failf("T10P766R paylen");
         }
-        if (((pay[4])) != (((((67) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((38) + ((off) >= (95)))) + ((off) >= (223))))) {
-            return failf("T10P719R counter");
+        if (((pay[4])) != (((((11) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((166) + ((off) >= (123)))) + ((off) >= (251))))) {
+            return failf("T10P766R counter");
         }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7974[9];
-        _b7974[0] = (uint8_t)((pay[20]));
-        _b7974[1] = (uint8_t)((pay[21]));
-        _b7974[2] = (uint8_t)((pay[22]));
-        _b7974[3] = (uint8_t)((pay[26]));
-        _b7974[4] = (uint8_t)((pay[27]));
-        _b7974[5] = (uint8_t)((pay[80]));
-        _b7974[6] = (uint8_t)((pay[81]));
-        _b7974[7] = (uint8_t)((pay[82]));
-        _b7974[8] = (uint8_t)((pay[83]));
-        hex_of(_b7974, 9, _s0); }
-        strcpy(_s1, _T10P719RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P719R mtab");
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P766MR + (m) * 6), 6) == 0))) {
+            return failf("T10P766R mtab");
         }
-        { uint8_t _b7975[7];
-        _b7975[0] = (uint8_t)((pay[16]));
-        _b7975[1] = (uint8_t)((pay[17]));
-        _b7975[2] = (uint8_t)((pay[18]));
-        _b7975[3] = (uint8_t)((pay[84]));
-        _b7975[4] = (uint8_t)((pay[85]));
-        _b7975[5] = (uint8_t)((pay[86]));
-        _b7975[6] = (uint8_t)((pay[87]));
-        hex_of(_b7975, 7, _s0); }
-        strcpy(_s1, _T10P719RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P719R qtab");
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[52]));
+        _s0[2] = (uint8_t)((pay[53]));
+        _s0[3] = (uint8_t)((pay[54]));
+        _s0[4] = (uint8_t)((pay[55]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P766RR + (q) * 9), 9) == 0))) {
+            return failf("T10P766R rtab");
         }
-        for (long _i7976 = 0; _i7976 < _T10P719RC_N; _i7976++) {
-            b = _T10P719RC[_i7976][0]; v = _T10P719RC[_i7976][1];
+        for (long _i3588 = 0; _i3588 < _T10P766CR_N; _i3588++) {
+            b = _T10P766CR[_i3588][0]; v = _T10P766CR[_i3588][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P719R const %ld", (long)(b));
+                return failf("T10P766R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P719R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P766R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227439: T10P7200 singleton 88B (sig 4c6ccb1c) */
-    if ((n) == (267297)) {
+    /* T231579: T10P7670 singleton 92B (sig 07000000) */
+    if ((n) == (283653)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P720S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7200 const");
-        }
-        printf("CLOSED T10P7200 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227444: T10P7201 singleton 92B (sig 3c000000) */
-    if ((n) == (267298)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P720S1);
+        strcpy(_s1, _T10P767S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7201 const");
+            return failf("T10P7670 const");
         }
-        printf("CLOSED T10P7201 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7670 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T227449: T10P720A: 16x92B sig 9c030000 const, raw lencode (b5 const 28, no carry), m-tab b4,36,37,38,39,84,85,86,87 */
-    if ((267299) <= (n) && (n) <= (267314)) {
-        off = (((n) - (267299)));
-        if ((paylen) != (92)) {
-            return failf("T10P720A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P720A lencode");
-        }
-        { uint8_t _b7977[9];
-        _b7977[0] = (uint8_t)((pay[4]));
-        _b7977[1] = (uint8_t)((pay[36]));
-        _b7977[2] = (uint8_t)((pay[37]));
-        _b7977[3] = (uint8_t)((pay[38]));
-        _b7977[4] = (uint8_t)((pay[39]));
-        _b7977[5] = (uint8_t)((pay[84]));
-        _b7977[6] = (uint8_t)((pay[85]));
-        _b7977[7] = (uint8_t)((pay[86]));
-        _b7977[8] = (uint8_t)((pay[87]));
-        hex_of(_b7977, 9, _s0); }
-        strcpy(_s1, _T10P720AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P720A mtab");
-        }
-        for (long _i7978 = 0; _i7978 < _T10P720AC_N; _i7978++) {
-            b = _T10P720AC[_i7978][0]; v = _T10P720AC[_i7978][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P720A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P720A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227465: T10P720C: 10x92B sig 3c000000 const, raw lencode (b5 const 28, no carry), m-tab b4,36,88,89,90,91 */
-    if ((267315) <= (n) && (n) <= (267324)) {
-        off = (((n) - (267315)));
-        if ((paylen) != (92)) {
-            return failf("T10P720C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P720C lencode");
-        }
-        { uint8_t _b7979[6];
-        _b7979[0] = (uint8_t)((pay[4]));
-        _b7979[1] = (uint8_t)((pay[36]));
-        _b7979[2] = (uint8_t)((pay[88]));
-        _b7979[3] = (uint8_t)((pay[89]));
-        _b7979[4] = (uint8_t)((pay[90]));
-        _b7979[5] = (uint8_t)((pay[91]));
-        hex_of(_b7979, 6, _s0); }
-        strcpy(_s1, _T10P720CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P720C mtab");
-        }
-        for (long _i7980 = 0; _i7980 < _T10P720CC_N; _i7980++) {
-            b = _T10P720CC[_i7980][0]; v = _T10P720CC[_i7980][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P720C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P720C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227480: T10P720Q: 4x16 92B sig 2c030000 const, raw lencode (b5 const 28, no carry; exact l16 covers b4/b5), QM9 b19,27,34,35,43,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((267325) <= (n) && (n) <= (267388)) {
-        off = (((n) - (267325)));
-        if ((paylen) != (92)) {
-            return failf("T10P720Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P720Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7981[9];
-        _b7981[0] = (uint8_t)((pay[19]));
-        _b7981[1] = (uint8_t)((pay[27]));
-        _b7981[2] = (uint8_t)((pay[34]));
-        _b7981[3] = (uint8_t)((pay[35]));
-        _b7981[4] = (uint8_t)((pay[43]));
-        _b7981[5] = (uint8_t)((pay[84]));
-        _b7981[6] = (uint8_t)((pay[85]));
-        _b7981[7] = (uint8_t)((pay[86]));
-        _b7981[8] = (uint8_t)((pay[87]));
-        hex_of(_b7981, 9, _s0); }
-        strcpy(_s1, _T10P720M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P720Q mtab");
-        }
-        { uint8_t _b7982[4];
-        _b7982[0] = (uint8_t)((pay[88]));
-        _b7982[1] = (uint8_t)((pay[89]));
-        _b7982[2] = (uint8_t)((pay[90]));
-        _b7982[3] = (uint8_t)((pay[91]));
-        hex_of(_b7982, 4, _s0); }
-        strcpy(_s1, _T10P720QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P720Q rtab");
-        }
-        for (long _i7983 = 0; _i7983 < _T10P720QC_N; _i7983++) {
-            b = _T10P720QC[_i7983][0]; v = _T10P720QC[_i7983][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P720Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P720Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227500: T10P720R: 16x16 92B sig 6c3b0000 const, counter b4=(0xfb+2off)&FF b5=0x28+(off>=3)+(off>=131) edges off 3/131 (N 267392/267520), RM9 b44,45,46,50,51,84,85,86,87 by col + RQ8 b36,37,38,43,80,81,82,83 by row */
-    if ((267389) <= (n) && (n) <= (267644)) {
-        off = (((n) - (267389)));
-        if ((paylen) != (92)) {
-            return failf("T10P720R paylen");
-        }
-        if (((pay[4])) != (((((251) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((40) + ((off) >= (3)))) + ((off) >= (131))))) {
-            return failf("T10P720R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7984[9];
-        _b7984[0] = (uint8_t)((pay[44]));
-        _b7984[1] = (uint8_t)((pay[45]));
-        _b7984[2] = (uint8_t)((pay[46]));
-        _b7984[3] = (uint8_t)((pay[50]));
-        _b7984[4] = (uint8_t)((pay[51]));
-        _b7984[5] = (uint8_t)((pay[84]));
-        _b7984[6] = (uint8_t)((pay[85]));
-        _b7984[7] = (uint8_t)((pay[86]));
-        _b7984[8] = (uint8_t)((pay[87]));
-        hex_of(_b7984, 9, _s0); }
-        strcpy(_s1, _T10P720RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P720R mtab");
-        }
-        { uint8_t _b7985[8];
-        _b7985[0] = (uint8_t)((pay[36]));
-        _b7985[1] = (uint8_t)((pay[37]));
-        _b7985[2] = (uint8_t)((pay[38]));
-        _b7985[3] = (uint8_t)((pay[43]));
-        _b7985[4] = (uint8_t)((pay[80]));
-        _b7985[5] = (uint8_t)((pay[81]));
-        _b7985[6] = (uint8_t)((pay[82]));
-        _b7985[7] = (uint8_t)((pay[83]));
-        hex_of(_b7985, 8, _s0); }
-        strcpy(_s1, _T10P720RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P720R qtab");
-        }
-        for (long _i7986 = 0; _i7986 < _T10P720RC_N; _i7986++) {
-            b = _T10P720RC[_i7986][0]; v = _T10P720RC[_i7986][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P720R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P720R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227520: T10P7210 singleton 88B (sig 3ccdce1c) */
-    if ((n) == (267645)) {
+    /* T231584: T10P7671 singleton 92B (sig 410f0000) */
+    if ((n) == (283654)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P721S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7210 const");
-        }
-        printf("CLOSED T10P7210 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227525: T10P7211 singleton 92B (sig 3c000000) */
-    if ((n) == (267646)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P721S1);
+        strcpy(_s1, _T10P767S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7211 const");
+            return failf("T10P7671 const");
         }
-        printf("CLOSED T10P7211 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7671 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T227530: T10P721A: 16x92B sig 9c030000 const, raw lencode (CARRY at [1]), m-tab b4,5,56,57,58,59,84,85,86,87 */
-    if ((267647) <= (n) && (n) <= (267662)) {
-        off = (((n) - (267647)));
+    /* T231589: T10P767A: 2x92B sig eff40000 const, raw lencode exact l16, M5 b11,84,85,86,87 */
+    if ((283655) <= (n) && (n) <= (283656)) {
+        off = (((n) - (283655)));
         if ((paylen) != (92)) {
-            return failf("T10P721A paylen");
+            return failf("T10P767A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P721A lencode");
+            return failf("T10P767A lencode");
         }
-        { uint8_t _b7987[10];
-        _b7987[0] = (uint8_t)((pay[4]));
-        _b7987[1] = (uint8_t)((pay[5]));
-        _b7987[2] = (uint8_t)((pay[56]));
-        _b7987[3] = (uint8_t)((pay[57]));
-        _b7987[4] = (uint8_t)((pay[58]));
-        _b7987[5] = (uint8_t)((pay[59]));
-        _b7987[6] = (uint8_t)((pay[84]));
-        _b7987[7] = (uint8_t)((pay[85]));
-        _b7987[8] = (uint8_t)((pay[86]));
-        _b7987[9] = (uint8_t)((pay[87]));
-        hex_of(_b7987, 10, _s0); }
-        strcpy(_s1, _T10P721AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P721A mtab");
+        _s0[0] = (uint8_t)((pay[11]));
+        _s0[1] = (uint8_t)((pay[84]));
+        _s0[2] = (uint8_t)((pay[85]));
+        _s0[3] = (uint8_t)((pay[86]));
+        _s0[4] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P767MA + (off) * 5), 5) == 0))) {
+            return failf("T10P767A mtab");
         }
-        for (long _i7988 = 0; _i7988 < _T10P721AC_N; _i7988++) {
-            b = _T10P721AC[_i7988][0]; v = _T10P721AC[_i7988][1];
+        for (long _i3589 = 0; _i3589 < _T10P767CA_N; _i3589++) {
+            b = _T10P767CA[_i3589][0]; v = _T10P767CA[_i3589][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P721A const %ld", (long)(b));
+                return failf("T10P767A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P721A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P767A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227546: T10P721C: 10x92B sig 3c000000 const, raw lencode (b5 const 2b, no carry), m-tab b4,88,89,90,91 */
-    if ((267663) <= (n) && (n) <= (267672)) {
-        off = (((n) - (267663)));
+    /* T231604: T10P767A2: 2x92B sig fff40000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((283657) <= (n) && (n) <= (283658)) {
+        off = (((n) - (283657)));
         if ((paylen) != (92)) {
-            return failf("T10P721C paylen");
+            return failf("T10P767A2 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P721C lencode");
+            return failf("T10P767A2 lencode");
         }
-        { uint8_t _b7989[5];
-        _b7989[0] = (uint8_t)((pay[4]));
-        _b7989[1] = (uint8_t)((pay[88]));
-        _b7989[2] = (uint8_t)((pay[89]));
-        _b7989[3] = (uint8_t)((pay[90]));
-        _b7989[4] = (uint8_t)((pay[91]));
-        hex_of(_b7989, 5, _s0); }
-        strcpy(_s1, _T10P721CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P721C mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P767MA2 + (off) * 6), 6) == 0))) {
+            return failf("T10P767A2 mtab");
         }
-        for (long _i7990 = 0; _i7990 < _T10P721CC_N; _i7990++) {
-            b = _T10P721CC[_i7990][0]; v = _T10P721CC[_i7990][1];
+        for (long _i3590 = 0; _i3590 < _T10P767CA2_N; _i3590++) {
+            b = _T10P767CA2[_i3590][0]; v = _T10P767CA2[_i3590][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P721C const %ld", (long)(b));
+                return failf("T10P767A2 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P721C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P767A2 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227561: T10P721Q: 4x16 92B sig 06030000 const, raw lencode (b5 const 2b, no carry; exact l16 covers b4/b5), QM8 b56,57,58,59,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((267673) <= (n) && (n) <= (267736)) {
-        off = (((n) - (267673)));
+    /* T231619: T10P767A3: 4x92B sig 2ffa0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((283659) <= (n) && (n) <= (283662)) {
+        off = (((n) - (283659)));
         if ((paylen) != (92)) {
-            return failf("T10P721Q paylen");
+            return failf("T10P767A3 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P721Q lencode");
+            return failf("T10P767A3 lencode");
         }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b7991[8];
-        _b7991[0] = (uint8_t)((pay[56]));
-        _b7991[1] = (uint8_t)((pay[57]));
-        _b7991[2] = (uint8_t)((pay[58]));
-        _b7991[3] = (uint8_t)((pay[59]));
-        _b7991[4] = (uint8_t)((pay[84]));
-        _b7991[5] = (uint8_t)((pay[85]));
-        _b7991[6] = (uint8_t)((pay[86]));
-        _b7991[7] = (uint8_t)((pay[87]));
-        hex_of(_b7991, 8, _s0); }
-        strcpy(_s1, _T10P721M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P721Q mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P767MA3 + (off) * 6), 6) == 0))) {
+            return failf("T10P767A3 mtab");
         }
-        { uint8_t _b7992[4];
-        _b7992[0] = (uint8_t)((pay[88]));
-        _b7992[1] = (uint8_t)((pay[89]));
-        _b7992[2] = (uint8_t)((pay[90]));
-        _b7992[3] = (uint8_t)((pay[91]));
-        hex_of(_b7992, 4, _s0); }
-        strcpy(_s1, _T10P721QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P721Q rtab");
-        }
-        for (long _i7993 = 0; _i7993 < _T10P721QC_N; _i7993++) {
-            b = _T10P721QC[_i7993][0]; v = _T10P721QC[_i7993][1];
+        for (long _i3591 = 0; _i3591 < _T10P767CA3_N; _i3591++) {
+            b = _T10P767CA3[_i3591][0]; v = _T10P767CA3[_i3591][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P721Q const %ld", (long)(b));
+                return failf("T10P767A3 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P721Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P767A3 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227580: T10P721R: 16x16 92B sig 98390000 const, counter b4=(0xb3+2off)&FF b5=0x2b+(off>=39)+(off>=167) edges off 39/167 (N 267776/267904), RM8 b0,10,11,12,84,85,86,87 by col + RQ8 b56,57,58,59,80,81,82,83 by row */
-    if ((267737) <= (n) && (n) <= (267992)) {
-        off = (((n) - (267737)));
+    /* T231634: T10P767A4: 7x92B sig 0ffc0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((283663) <= (n) && (n) <= (283669)) {
+        off = (((n) - (283663)));
         if ((paylen) != (92)) {
-            return failf("T10P721R paylen");
+            return failf("T10P767A4 paylen");
         }
-        if (((pay[4])) != (((((179) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((43) + ((off) >= (39)))) + ((off) >= (167))))) {
-            return failf("T10P721R counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P767A4 lencode");
         }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b7994[8];
-        _b7994[0] = (uint8_t)((pay[0]));
-        _b7994[1] = (uint8_t)((pay[10]));
-        _b7994[2] = (uint8_t)((pay[11]));
-        _b7994[3] = (uint8_t)((pay[12]));
-        _b7994[4] = (uint8_t)((pay[84]));
-        _b7994[5] = (uint8_t)((pay[85]));
-        _b7994[6] = (uint8_t)((pay[86]));
-        _b7994[7] = (uint8_t)((pay[87]));
-        hex_of(_b7994, 8, _s0); }
-        strcpy(_s1, _T10P721RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P721R mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P767MA4 + (off) * 6), 6) == 0))) {
+            return failf("T10P767A4 mtab");
         }
-        { uint8_t _b7995[8];
-        _b7995[0] = (uint8_t)((pay[56]));
-        _b7995[1] = (uint8_t)((pay[57]));
-        _b7995[2] = (uint8_t)((pay[58]));
-        _b7995[3] = (uint8_t)((pay[59]));
-        _b7995[4] = (uint8_t)((pay[80]));
-        _b7995[5] = (uint8_t)((pay[81]));
-        _b7995[6] = (uint8_t)((pay[82]));
-        _b7995[7] = (uint8_t)((pay[83]));
-        hex_of(_b7995, 8, _s0); }
-        strcpy(_s1, _T10P721RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P721R qtab");
-        }
-        for (long _i7996 = 0; _i7996 < _T10P721RC_N; _i7996++) {
-            b = _T10P721RC[_i7996][0]; v = _T10P721RC[_i7996][1];
+        for (long _i3592 = 0; _i3592 < _T10P767CA4_N; _i3592++) {
+            b = _T10P767CA4[_i3592][0]; v = _T10P767CA4[_i3592][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P721R const %ld", (long)(b));
+                return failf("T10P767A4 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P721R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P767A4 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227599: T10P7220 singleton 88B (sig 3ccdae1d) */
-    if ((n) == (267993)) {
+    /* T231649: T10P767A5: IDENTICAL literal 92B (sig 1ffc0000) */
+    if ((283670) <= (n) && (n) <= (283670)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P722S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7220 const");
-        }
-        printf("CLOSED T10P7220 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227604: T10P7221 singleton 92B (sig 3c000000) */
-    if ((n) == (267994)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P722S1);
+        strcpy(_s1, _T10P767SA5);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7221 const");
+            return failf("T10P767A5 const");
         }
-        printf("CLOSED T10P7221 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P767A5 N=%ld off=%ld\n", (long)(n), (long)(((n) - (283670))));
         return 0;
     }
 
-    /* T227609: T10P722A: 16x92B sig 1c030000 const, raw lencode (b5 const 2d, no carry), m-tab b4,16,17,84,85,86,87 */
-    if ((267995) <= (n) && (n) <= (268010)) {
-        off = (((n) - (267995)));
+    /* T231654: T10P767C: 10x92B sig 420f0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((283671) <= (n) && (n) <= (283680)) {
+        off = (((n) - (283671)));
         if ((paylen) != (92)) {
-            return failf("T10P722A paylen");
+            return failf("T10P767C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P722A lencode");
+            return failf("T10P767C lencode");
         }
-        { uint8_t _b7997[7];
-        _b7997[0] = (uint8_t)((pay[4]));
-        _b7997[1] = (uint8_t)((pay[16]));
-        _b7997[2] = (uint8_t)((pay[17]));
-        _b7997[3] = (uint8_t)((pay[84]));
-        _b7997[4] = (uint8_t)((pay[85]));
-        _b7997[5] = (uint8_t)((pay[86]));
-        _b7997[6] = (uint8_t)((pay[87]));
-        hex_of(_b7997, 7, _s0); }
-        strcpy(_s1, _T10P722AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P722A mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P767MC + (off) * 4), 4) == 0))) {
+            return failf("T10P767C mtab");
         }
-        for (long _i7998 = 0; _i7998 < _T10P722AC_N; _i7998++) {
-            b = _T10P722AC[_i7998][0]; v = _T10P722AC[_i7998][1];
+        for (long _i3593 = 0; _i3593 < _T10P767CC_N; _i3593++) {
+            b = _T10P767CC[_i3593][0]; v = _T10P767CC[_i3593][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P722A const %ld", (long)(b));
+                return failf("T10P767C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P722A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P767C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227624: T10P722C: 10x92B sig 3c000000 const, raw lencode (b5 const 2d, no carry), m-tab b4,88,89,90,91 */
-    if ((268011) <= (n) && (n) <= (268020)) {
-        off = (((n) - (268011)));
+    /* T231668: T10P767Q: 64x92B sig a2a20000 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((283681) <= (n) && (n) <= (283744)) {
+        off = (((n) - (283681)));
         if ((paylen) != (92)) {
-            return failf("T10P722C paylen");
+            return failf("T10P767Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P722C lencode");
-        }
-        { uint8_t _b7999[5];
-        _b7999[0] = (uint8_t)((pay[4]));
-        _b7999[1] = (uint8_t)((pay[88]));
-        _b7999[2] = (uint8_t)((pay[89]));
-        _b7999[3] = (uint8_t)((pay[90]));
-        _b7999[4] = (uint8_t)((pay[91]));
-        hex_of(_b7999, 5, _s0); }
-        strcpy(_s1, _T10P722CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P722C mtab");
-        }
-        for (long _i8000 = 0; _i8000 < _T10P722CC_N; _i8000++) {
-            b = _T10P722CC[_i8000][0]; v = _T10P722CC[_i8000][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P722C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P722C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227639: T10P722Q: 4x16 92B sig bc030000 const, raw lencode (carry 2d->2e off 10->11 N 268031->268032; exact l16 covers b4/b5), QM9 b28,29,30,31,32,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((268021) <= (n) && (n) <= (268084)) {
-        off = (((n) - (268021)));
-        if ((paylen) != (92)) {
-            return failf("T10P722Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P722Q lencode");
+            return failf("T10P767Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8001[9];
-        _b8001[0] = (uint8_t)((pay[28]));
-        _b8001[1] = (uint8_t)((pay[29]));
-        _b8001[2] = (uint8_t)((pay[30]));
-        _b8001[3] = (uint8_t)((pay[31]));
-        _b8001[4] = (uint8_t)((pay[32]));
-        _b8001[5] = (uint8_t)((pay[84]));
-        _b8001[6] = (uint8_t)((pay[85]));
-        _b8001[7] = (uint8_t)((pay[86]));
-        _b8001[8] = (uint8_t)((pay[87]));
-        hex_of(_b8001, 9, _s0); }
-        strcpy(_s1, _T10P722M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P722Q mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P767MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P767Q mtab");
         }
-        { uint8_t _b8002[4];
-        _b8002[0] = (uint8_t)((pay[88]));
-        _b8002[1] = (uint8_t)((pay[89]));
-        _b8002[2] = (uint8_t)((pay[90]));
-        _b8002[3] = (uint8_t)((pay[91]));
-        hex_of(_b8002, 4, _s0); }
-        strcpy(_s1, _T10P722QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P722Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P767RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P767Q rtab");
         }
-        for (long _i8003 = 0; _i8003 < _T10P722QC_N; _i8003++) {
-            b = _T10P722QC[_i8003][0]; v = _T10P722QC[_i8003][1];
+        for (long _i3594 = 0; _i3594 < _T10P767CQ_N; _i3594++) {
+            b = _T10P767CQ[_i3594][0]; v = _T10P767CQ[_i3594][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P722Q const %ld", (long)(b));
+                return failf("T10P767Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P722Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P767Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227659: T10P722R: 16x16 92B sig 5c3b0000 const, counter b4=(0x6b+2off)&FF b5=0x2e+(off>=75)+(off>=203) edges off 75/203 (N 268160/268288), RM8 b36,37,38,39,84,85,86,87 by col + RQ9 b28,29,30,31,32,80,81,82,83 by row */
-    if ((268085) <= (n) && (n) <= (268340)) {
-        off = (((n) - (268085)));
+    /* T231687: T10P767R: 256x92B sig a26a0a00 const, counter, M7 b20,21,22,84,85,86,87 + R7 b12,13,14,80,81,82,83 by row */
+    if ((283745) <= (n) && (n) <= (284000)) {
+        off = (((n) - (283745)));
         if ((paylen) != (92)) {
-            return failf("T10P722R paylen");
+            return failf("T10P767R paylen");
         }
-        if (((pay[4])) != (((((107) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((46) + ((off) >= (75)))) + ((off) >= (203))))) {
-            return failf("T10P722R counter");
+        if (((pay[4])) != (((((195) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((168) + ((off) >= (31)))) + ((off) >= (159))))) {
+            return failf("T10P767R counter");
         }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b8004[8];
-        _b8004[0] = (uint8_t)((pay[36]));
-        _b8004[1] = (uint8_t)((pay[37]));
-        _b8004[2] = (uint8_t)((pay[38]));
-        _b8004[3] = (uint8_t)((pay[39]));
-        _b8004[4] = (uint8_t)((pay[84]));
-        _b8004[5] = (uint8_t)((pay[85]));
-        _b8004[6] = (uint8_t)((pay[86]));
-        _b8004[7] = (uint8_t)((pay[87]));
-        hex_of(_b8004, 8, _s0); }
-        strcpy(_s1, _T10P722RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P722R mtab");
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[20]));
+        _s0[1] = (uint8_t)((pay[21]));
+        _s0[2] = (uint8_t)((pay[22]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P767MR + (m) * 7), 7) == 0))) {
+            return failf("T10P767R mtab");
         }
-        { uint8_t _b8005[9];
-        _b8005[0] = (uint8_t)((pay[28]));
-        _b8005[1] = (uint8_t)((pay[29]));
-        _b8005[2] = (uint8_t)((pay[30]));
-        _b8005[3] = (uint8_t)((pay[31]));
-        _b8005[4] = (uint8_t)((pay[32]));
-        _b8005[5] = (uint8_t)((pay[80]));
-        _b8005[6] = (uint8_t)((pay[81]));
-        _b8005[7] = (uint8_t)((pay[82]));
-        _b8005[8] = (uint8_t)((pay[83]));
-        hex_of(_b8005, 9, _s0); }
-        strcpy(_s1, _T10P722RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P722R qtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P767RR + (q) * 7), 7) == 0))) {
+            return failf("T10P767R rtab");
         }
-        for (long _i8006 = 0; _i8006 < _T10P722RC_N; _i8006++) {
-            b = _T10P722RC[_i8006][0]; v = _T10P722RC[_i8006][1];
+        for (long _i3595 = 0; _i3595 < _T10P767CR_N; _i3595++) {
+            b = _T10P767CR[_i3595][0]; v = _T10P767CR[_i3595][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P722R const %ld", (long)(b));
+                return failf("T10P767R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P722R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P767R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227679: T10P7230 singleton 88B (sig 3ccdae1d) */
-    if ((n) == (268341)) {
+    /* T231706: T10P7680 singleton 92B (sig 07000000) */
+    if ((n) == (284001)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P723S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7230 const");
-        }
-        printf("CLOSED T10P7230 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227684: T10P7231 singleton 92B (sig 3c000000) */
-    if ((n) == (268342)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P723S1);
+        strcpy(_s1, _T10P768S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7231 const");
+            return failf("T10P7680 const");
         }
-        printf("CLOSED T10P7231 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7680 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T227689: T10P723A: 13x92B sig bc020000 const, raw lencode exact l16, M8 b27,34,35,43,84,85,86,87 */
-    if ((268343) <= (n) && (n) <= (268355)) {
-        off = (((n) - (268343)));
-        if ((paylen) != (92)) {
-            return failf("T10P723A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P723A lencode");
-        }
-        { uint8_t _b8007[8];
-        _b8007[0] = (uint8_t)((pay[27]));
-        _b8007[1] = (uint8_t)((pay[34]));
-        _b8007[2] = (uint8_t)((pay[35]));
-        _b8007[3] = (uint8_t)((pay[43]));
-        _b8007[4] = (uint8_t)((pay[84]));
-        _b8007[5] = (uint8_t)((pay[85]));
-        _b8007[6] = (uint8_t)((pay[86]));
-        _b8007[7] = (uint8_t)((pay[87]));
-        hex_of(_b8007, 8, _s0); }
-        strcpy(_s1, _T10P723MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P723A mtab");
-        }
-        for (long _i8008 = 0; _i8008 < _T10P723CA_N; _i8008++) {
-            b = _T10P723CA[_i8008][0]; v = _T10P723CA[_i8008][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P723A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P723A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227704: T10P723A2: 3x92B sig dc020000 const, raw lencode exact l16, M8 b27,34,35,43,84,85,86,87 */
-    if ((268356) <= (n) && (n) <= (268358)) {
-        off = (((n) - (268356)));
-        if ((paylen) != (92)) {
-            return failf("T10P723A2 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P723A2 lencode");
-        }
-        { uint8_t _b8009[8];
-        _b8009[0] = (uint8_t)((pay[27]));
-        _b8009[1] = (uint8_t)((pay[34]));
-        _b8009[2] = (uint8_t)((pay[35]));
-        _b8009[3] = (uint8_t)((pay[43]));
-        _b8009[4] = (uint8_t)((pay[84]));
-        _b8009[5] = (uint8_t)((pay[85]));
-        _b8009[6] = (uint8_t)((pay[86]));
-        _b8009[7] = (uint8_t)((pay[87]));
-        hex_of(_b8009, 8, _s0); }
-        strcpy(_s1, _T10P723MA2[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P723A2 mtab");
-        }
-        for (long _i8010 = 0; _i8010 < _T10P723CA2_N; _i8010++) {
-            b = _T10P723CA2[_i8010][0]; v = _T10P723CA2[_i8010][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P723A2 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P723A2 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227719: T10P723C: 10x92B sig 3c000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((268359) <= (n) && (n) <= (268368)) {
-        off = (((n) - (268359)));
-        if ((paylen) != (92)) {
-            return failf("T10P723C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P723C lencode");
-        }
-        { uint8_t _b8011[4];
-        _b8011[0] = (uint8_t)((pay[88]));
-        _b8011[1] = (uint8_t)((pay[89]));
-        _b8011[2] = (uint8_t)((pay[90]));
-        _b8011[3] = (uint8_t)((pay[91]));
-        hex_of(_b8011, 4, _s0); }
-        strcpy(_s1, _T10P723MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P723C mtab");
-        }
-        for (long _i8012 = 0; _i8012 < _T10P723CC_N; _i8012++) {
-            b = _T10P723CC[_i8012][0]; v = _T10P723CC[_i8012][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P723C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P723C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227733: T10P723Q: 64x92B sig bc030000 const, raw lencode exact l16, M6 b48,49,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((268369) <= (n) && (n) <= (268432)) {
-        off = (((n) - (268369)));
-        if ((paylen) != (92)) {
-            return failf("T10P723Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P723Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8013[6];
-        _b8013[0] = (uint8_t)((pay[48]));
-        _b8013[1] = (uint8_t)((pay[49]));
-        _b8013[2] = (uint8_t)((pay[84]));
-        _b8013[3] = (uint8_t)((pay[85]));
-        _b8013[4] = (uint8_t)((pay[86]));
-        _b8013[5] = (uint8_t)((pay[87]));
-        hex_of(_b8013, 6, _s0); }
-        strcpy(_s1, _T10P723MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P723Q mtab");
-        }
-        { uint8_t _b8014[4];
-        _b8014[0] = (uint8_t)((pay[88]));
-        _b8014[1] = (uint8_t)((pay[89]));
-        _b8014[2] = (uint8_t)((pay[90]));
-        _b8014[3] = (uint8_t)((pay[91]));
-        hex_of(_b8014, 4, _s0); }
-        strcpy(_s1, _T10P723RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P723Q rtab");
-        }
-        for (long _i8015 = 0; _i8015 < _T10P723CQ_N; _i8015++) {
-            b = _T10P723CQ[_i8015][0]; v = _T10P723CQ[_i8015][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P723Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P723Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227752: T10P723R: 256x92B sig 8c3b0000 const, counter, M9 b55,56,57,58,59,84,85,86,87 + R6 b48,49,80,81,82,83 by row */
-    if ((268433) <= (n) && (n) <= (268688)) {
-        off = (((n) - (268433)));
-        if ((paylen) != (92)) {
-            return failf("T10P723R paylen");
-        }
-        if (((pay[4])) != (((((35) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((49) + ((off) >= (111)))) + ((off) >= (239))))) {
-            return failf("T10P723R counter");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8016[9];
-        _b8016[0] = (uint8_t)((pay[55]));
-        _b8016[1] = (uint8_t)((pay[56]));
-        _b8016[2] = (uint8_t)((pay[57]));
-        _b8016[3] = (uint8_t)((pay[58]));
-        _b8016[4] = (uint8_t)((pay[59]));
-        _b8016[5] = (uint8_t)((pay[84]));
-        _b8016[6] = (uint8_t)((pay[85]));
-        _b8016[7] = (uint8_t)((pay[86]));
-        _b8016[8] = (uint8_t)((pay[87]));
-        hex_of(_b8016, 9, _s0); }
-        strcpy(_s1, _T10P723MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P723R mtab");
-        }
-        { uint8_t _b8017[6];
-        _b8017[0] = (uint8_t)((pay[48]));
-        _b8017[1] = (uint8_t)((pay[49]));
-        _b8017[2] = (uint8_t)((pay[80]));
-        _b8017[3] = (uint8_t)((pay[81]));
-        _b8017[4] = (uint8_t)((pay[82]));
-        _b8017[5] = (uint8_t)((pay[83]));
-        hex_of(_b8017, 6, _s0); }
-        strcpy(_s1, _T10P723RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P723R rtab");
-        }
-        for (long _i8018 = 0; _i8018 < _T10P723CR_N; _i8018++) {
-            b = _T10P723CR[_i8018][0]; v = _T10P723CR[_i8018][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P723R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P723R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227772: T10P7240 singleton 88B (sig 3caea71d) */
-    if ((n) == (268689)) {
+    /* T231711: T10P7681 singleton 92B (sig 6a0a0000) */
+    if ((n) == (284002)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P724S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7240 const");
-        }
-        printf("CLOSED T10P7240 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227777: T10P7241 singleton 92B (sig 3c000000) */
-    if ((n) == (268690)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P724S1);
+        strcpy(_s1, _T10P768S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7241 const");
+            return failf("T10P7681 const");
         }
-        printf("CLOSED T10P7241 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7681 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T227782: T10P724A: 16x92B sig 35030000 const, raw lencode exact l16, M8 b56,57,58,59,84,85,86,87 */
-    if ((268691) <= (n) && (n) <= (268706)) {
-        off = (((n) - (268691)));
+    /* T231716: T10P768A: 16x92B sig 8aa60000 const, raw lencode exact l16, M7 b32,33,34,84,85,86,87 */
+    if ((284003) <= (n) && (n) <= (284018)) {
+        off = (((n) - (284003)));
         if ((paylen) != (92)) {
-            return failf("T10P724A paylen");
+            return failf("T10P768A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P724A lencode");
+            return failf("T10P768A lencode");
         }
-        { uint8_t _b8019[8];
-        _b8019[0] = (uint8_t)((pay[56]));
-        _b8019[1] = (uint8_t)((pay[57]));
-        _b8019[2] = (uint8_t)((pay[58]));
-        _b8019[3] = (uint8_t)((pay[59]));
-        _b8019[4] = (uint8_t)((pay[84]));
-        _b8019[5] = (uint8_t)((pay[85]));
-        _b8019[6] = (uint8_t)((pay[86]));
-        _b8019[7] = (uint8_t)((pay[87]));
-        hex_of(_b8019, 8, _s0); }
-        strcpy(_s1, _T10P724MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724A mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P768MA + (off) * 7), 7) == 0))) {
+            return failf("T10P768A mtab");
         }
-        for (long _i8020 = 0; _i8020 < _T10P724CA_N; _i8020++) {
-            b = _T10P724CA[_i8020][0]; v = _T10P724CA[_i8020][1];
+        for (long _i3596 = 0; _i3596 < _T10P768CA_N; _i3596++) {
+            b = _T10P768CA[_i3596][0]; v = _T10P768CA[_i3596][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P724A const %ld", (long)(b));
+                return failf("T10P768A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P724A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P768A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227797: T10P724C: 10x92B sig 3d000000 const, raw lencode exact l16, M5 b56,88,89,90,91 */
-    if ((268707) <= (n) && (n) <= (268716)) {
-        off = (((n) - (268707)));
+    /* T231731: T10P768C: 10x92B sig 6a0a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((284019) <= (n) && (n) <= (284028)) {
+        off = (((n) - (284019)));
         if ((paylen) != (92)) {
-            return failf("T10P724C paylen");
+            return failf("T10P768C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P724C lencode");
+            return failf("T10P768C lencode");
         }
-        { uint8_t _b8021[5];
-        _b8021[0] = (uint8_t)((pay[56]));
-        _b8021[1] = (uint8_t)((pay[88]));
-        _b8021[2] = (uint8_t)((pay[89]));
-        _b8021[3] = (uint8_t)((pay[90]));
-        _b8021[4] = (uint8_t)((pay[91]));
-        hex_of(_b8021, 5, _s0); }
-        strcpy(_s1, _T10P724MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P768MC + (off) * 4), 4) == 0))) {
+            return failf("T10P768C mtab");
         }
-        for (long _i8022 = 0; _i8022 < _T10P724CC_N; _i8022++) {
-            b = _T10P724CC[_i8022][0]; v = _T10P724CC[_i8022][1];
+        for (long _i3597 = 0; _i3597 < _T10P768CC_N; _i3597++) {
+            b = _T10P768CC[_i3597][0]; v = _T10P768CC[_i3597][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P724C const %ld", (long)(b));
+                return failf("T10P768C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P724C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P768C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227812: T10P724Q: 64x92B sig d2030000 const, raw lencode exact l16, M8 b13,14,15,16,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((268717) <= (n) && (n) <= (268780)) {
-        off = (((n) - (268717)));
+    /* T231745: T10P768Q: 64x92B sig 0aa40000 const, raw lencode exact l16, M9 b32,33,34,35,39,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((284029) <= (n) && (n) <= (284092)) {
+        off = (((n) - (284029)));
         if ((paylen) != (92)) {
-            return failf("T10P724Q paylen");
+            return failf("T10P768Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P724Q lencode");
+            return failf("T10P768Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8023[8];
-        _b8023[0] = (uint8_t)((pay[13]));
-        _b8023[1] = (uint8_t)((pay[14]));
-        _b8023[2] = (uint8_t)((pay[15]));
-        _b8023[3] = (uint8_t)((pay[16]));
-        _b8023[4] = (uint8_t)((pay[84]));
-        _b8023[5] = (uint8_t)((pay[85]));
-        _b8023[6] = (uint8_t)((pay[86]));
-        _b8023[7] = (uint8_t)((pay[87]));
-        hex_of(_b8023, 8, _s0); }
-        strcpy(_s1, _T10P724MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724Q mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[39]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P768MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P768Q mtab");
         }
-        { uint8_t _b8024[4];
-        _b8024[0] = (uint8_t)((pay[88]));
-        _b8024[1] = (uint8_t)((pay[89]));
-        _b8024[2] = (uint8_t)((pay[90]));
-        _b8024[3] = (uint8_t)((pay[91]));
-        hex_of(_b8024, 4, _s0); }
-        strcpy(_s1, _T10P724RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P768RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P768Q rtab");
         }
-        for (long _i8025 = 0; _i8025 < _T10P724CQ_N; _i8025++) {
-            b = _T10P724CQ[_i8025][0]; v = _T10P724CQ[_i8025][1];
+        for (long _i3598 = 0; _i3598 < _T10P768CQ_N; _i3598++) {
+            b = _T10P768CQ[_i3598][0]; v = _T10P768CQ[_i3598][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P724Q const %ld", (long)(b));
+                return failf("T10P768Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P724Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P768Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227831: T10P724R: 32x92B sig af340000 const, counter, M10 b12,13,14,15,19,24,84,85,86,87 + R6 b10,11,80,81,82,83 by row */
-    if ((268781) <= (n) && (n) <= (268812)) {
-        off = (((n) - (268781)));
+    /* T231765: T10P768R: 256x92B sig 0a640a00 const, counter, M7 b44,45,46,80,81,82,83 + R8 b36,37,38,39,84,85,86,87 by row */
+    if ((284093) <= (n) && (n) <= (284348)) {
+        off = (((n) - (284093)));
         if ((paylen) != (92)) {
-            return failf("T10P724R paylen");
+            return failf("T10P768R paylen");
         }
-        if (((pay[4])) != (((((219) + (((2) * (off))))) & (255))) || ((pay[5])) != (((51) + ((off) >= (19))))) {
-            return failf("T10P724R counter");
+        if (((pay[4])) != (((((123) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((171) + ((off) >= (67)))) + ((off) >= (195))))) {
+            return failf("T10P768R counter");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8026[10];
-        _b8026[0] = (uint8_t)((pay[12]));
-        _b8026[1] = (uint8_t)((pay[13]));
-        _b8026[2] = (uint8_t)((pay[14]));
-        _b8026[3] = (uint8_t)((pay[15]));
-        _b8026[4] = (uint8_t)((pay[19]));
-        _b8026[5] = (uint8_t)((pay[24]));
-        _b8026[6] = (uint8_t)((pay[84]));
-        _b8026[7] = (uint8_t)((pay[85]));
-        _b8026[8] = (uint8_t)((pay[86]));
-        _b8026[9] = (uint8_t)((pay[87]));
-        hex_of(_b8026, 10, _s0); }
-        strcpy(_s1, _T10P724MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724R mtab");
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P768MR + (m) * 7), 7) == 0))) {
+            return failf("T10P768R mtab");
         }
-        { uint8_t _b8027[6];
-        _b8027[0] = (uint8_t)((pay[10]));
-        _b8027[1] = (uint8_t)((pay[11]));
-        _b8027[2] = (uint8_t)((pay[80]));
-        _b8027[3] = (uint8_t)((pay[81]));
-        _b8027[4] = (uint8_t)((pay[82]));
-        _b8027[5] = (uint8_t)((pay[83]));
-        hex_of(_b8027, 6, _s0); }
-        strcpy(_s1, _T10P724RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724R rtab");
+        _s0[0] = (uint8_t)((pay[36]));
+        _s0[1] = (uint8_t)((pay[37]));
+        _s0[2] = (uint8_t)((pay[38]));
+        _s0[3] = (uint8_t)((pay[39]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P768RR + (q) * 8), 8) == 0))) {
+            return failf("T10P768R rtab");
         }
-        for (long _i8028 = 0; _i8028 < _T10P724CR_N; _i8028++) {
-            b = _T10P724CR[_i8028][0]; v = _T10P724CR[_i8028][1];
+        for (long _i3599 = 0; _i3599 < _T10P768CR_N; _i3599++) {
+            b = _T10P768CR[_i3599][0]; v = _T10P768CR[_i3599][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P724R const %ld", (long)(b));
+                return failf("T10P768R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P724R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P768R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227851: T10P7250 singleton 88B (sig 3dae971e) */
-    if ((n) == (269037)) {
+    /* T231784: T10P7690 singleton 92B (sig 06000000) */
+    if ((n) == (284349)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P725S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7250 const");
-        }
-        printf("CLOSED T10P7250 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227856: T10P7251 singleton 92B (sig 3d000000) */
-    if ((n) == (269038)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P725S1);
+        strcpy(_s1, _T10P769S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7251 const");
+            return failf("T10P7690 const");
         }
-        printf("CLOSED T10P7251 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7690 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T227861: T10P725A: 16x92B sig dd030000 const, raw lencode (b5 const 35, no carry), m-tab b4,28,29,30,84,85,86,87 */
-    if ((269039) <= (n) && (n) <= (269054)) {
-        off = (((n) - (269039)));
-        if ((paylen) != (92)) {
-            return failf("T10P725A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P725A lencode");
-        }
-        { uint8_t _b8029[8];
-        _b8029[0] = (uint8_t)((pay[4]));
-        _b8029[1] = (uint8_t)((pay[28]));
-        _b8029[2] = (uint8_t)((pay[29]));
-        _b8029[3] = (uint8_t)((pay[30]));
-        _b8029[4] = (uint8_t)((pay[84]));
-        _b8029[5] = (uint8_t)((pay[85]));
-        _b8029[6] = (uint8_t)((pay[86]));
-        _b8029[7] = (uint8_t)((pay[87]));
-        hex_of(_b8029, 8, _s0); }
-        strcpy(_s1, _T10P725AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P725A mtab");
-        }
-        for (long _i8030 = 0; _i8030 < _T10P725AC_N; _i8030++) {
-            b = _T10P725AC[_i8030][0]; v = _T10P725AC[_i8030][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P725A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P725A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227876: T10P725C: 10x92B sig 3d000000 const, raw lencode (CARRY at [1]), m-tab b4,5,88,89,90,91 */
-    if ((269055) <= (n) && (n) <= (269064)) {
-        off = (((n) - (269055)));
-        if ((paylen) != (92)) {
-            return failf("T10P725C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P725C lencode");
-        }
-        { uint8_t _b8031[6];
-        _b8031[0] = (uint8_t)((pay[4]));
-        _b8031[1] = (uint8_t)((pay[5]));
-        _b8031[2] = (uint8_t)((pay[88]));
-        _b8031[3] = (uint8_t)((pay[89]));
-        _b8031[4] = (uint8_t)((pay[90]));
-        _b8031[5] = (uint8_t)((pay[91]));
-        hex_of(_b8031, 6, _s0); }
-        strcpy(_s1, _T10P725CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P725C mtab");
-        }
-        for (long _i8032 = 0; _i8032 < _T10P725CC_N; _i8032++) {
-            b = _T10P725CC[_i8032][0]; v = _T10P725CC[_i8032][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P725C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P725C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227891: T10P725Q: 4x16 92B sig dd030000 const, raw lencode (b5 const 36, no carry; exact l16 covers b4/b5), QM9 b36,37,38,39,40,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((269065) <= (n) && (n) <= (269128)) {
-        off = (((n) - (269065)));
-        if ((paylen) != (92)) {
-            return failf("T10P725Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P725Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8033[9];
-        _b8033[0] = (uint8_t)((pay[36]));
-        _b8033[1] = (uint8_t)((pay[37]));
-        _b8033[2] = (uint8_t)((pay[38]));
-        _b8033[3] = (uint8_t)((pay[39]));
-        _b8033[4] = (uint8_t)((pay[40]));
-        _b8033[5] = (uint8_t)((pay[84]));
-        _b8033[6] = (uint8_t)((pay[85]));
-        _b8033[7] = (uint8_t)((pay[86]));
-        _b8033[8] = (uint8_t)((pay[87]));
-        hex_of(_b8033, 9, _s0); }
-        strcpy(_s1, _T10P725M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P725Q mtab");
-        }
-        { uint8_t _b8034[4];
-        _b8034[0] = (uint8_t)((pay[88]));
-        _b8034[1] = (uint8_t)((pay[89]));
-        _b8034[2] = (uint8_t)((pay[90]));
-        _b8034[3] = (uint8_t)((pay[91]));
-        hex_of(_b8034, 4, _s0); }
-        strcpy(_s1, _T10P725QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P725Q rtab");
-        }
-        for (long _i8035 = 0; _i8035 < _T10P725QC_N; _i8035++) {
-            b = _T10P725QC[_i8035][0]; v = _T10P725QC[_i8035][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P725Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P725Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227911: T10P725R: 16x16 92B sig 7d300000 const, counter b4=(0x93+2off)&FF b5=0x36+(off>=55)+(off>=183) edges off 55/183 (N 269184/269312), RM9 b19,26,27,35,43,84,85,86,87 by col + RQ9 b36,37,38,39,40,80,81,82,83 by row */
-    if ((269129) <= (n) && (n) <= (269384)) {
-        off = (((n) - (269129)));
-        if ((paylen) != (92)) {
-            return failf("T10P725R paylen");
-        }
-        if (((pay[4])) != (((((147) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((54) + ((off) >= (55)))) + ((off) >= (183))))) {
-            return failf("T10P725R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b8036[9];
-        _b8036[0] = (uint8_t)((pay[19]));
-        _b8036[1] = (uint8_t)((pay[26]));
-        _b8036[2] = (uint8_t)((pay[27]));
-        _b8036[3] = (uint8_t)((pay[35]));
-        _b8036[4] = (uint8_t)((pay[43]));
-        _b8036[5] = (uint8_t)((pay[84]));
-        _b8036[6] = (uint8_t)((pay[85]));
-        _b8036[7] = (uint8_t)((pay[86]));
-        _b8036[8] = (uint8_t)((pay[87]));
-        hex_of(_b8036, 9, _s0); }
-        strcpy(_s1, _T10P725RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P725R mtab");
-        }
-        { uint8_t _b8037[9];
-        _b8037[0] = (uint8_t)((pay[36]));
-        _b8037[1] = (uint8_t)((pay[37]));
-        _b8037[2] = (uint8_t)((pay[38]));
-        _b8037[3] = (uint8_t)((pay[39]));
-        _b8037[4] = (uint8_t)((pay[40]));
-        _b8037[5] = (uint8_t)((pay[80]));
-        _b8037[6] = (uint8_t)((pay[81]));
-        _b8037[7] = (uint8_t)((pay[82]));
-        _b8037[8] = (uint8_t)((pay[83]));
-        hex_of(_b8037, 9, _s0); }
-        strcpy(_s1, _T10P725RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P725R qtab");
-        }
-        for (long _i8038 = 0; _i8038 < _T10P725RC_N; _i8038++) {
-            b = _T10P725RC[_i8038][0]; v = _T10P725RC[_i8038][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P725R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P725R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T227932: T10P7260 singleton 88B (sig 6de6961e) */
-    if ((n) == (269385)) {
+    /* T231789: T10P7691 singleton 92B (sig 6a0a0000) */
+    if ((n) == (284350)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P726S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7260 const");
-        }
-        printf("CLOSED T10P7260 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T227937: T10P7261 singleton 92B (sig 3d000000) */
-    if ((n) == (269386)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P726S1);
+        strcpy(_s1, _T10P769S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7261 const");
+            return failf("T10P7691 const");
         }
-        printf("CLOSED T10P7261 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7691 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T227942: T10P726A: 16x92B sig dd030000 const, raw lencode (b5 const 38, no carry), m-tab b4,48,49,50,84,85,86,87 */
-    if ((269387) <= (n) && (n) <= (269402)) {
-        off = (((n) - (269387)));
+    /* T231794: T10P769A: 16x92B sig eaad0000 const, raw lencode exact l16, M10 b42,51,52,53,54,55,84,85,86,87 */
+    if ((284351) <= (n) && (n) <= (284366)) {
+        off = (((n) - (284351)));
         if ((paylen) != (92)) {
-            return failf("T10P726A paylen");
+            return failf("T10P769A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P726A lencode");
+            return failf("T10P769A lencode");
         }
-        { uint8_t _b8039[8];
-        _b8039[0] = (uint8_t)((pay[4]));
-        _b8039[1] = (uint8_t)((pay[48]));
-        _b8039[2] = (uint8_t)((pay[49]));
-        _b8039[3] = (uint8_t)((pay[50]));
-        _b8039[4] = (uint8_t)((pay[84]));
-        _b8039[5] = (uint8_t)((pay[85]));
-        _b8039[6] = (uint8_t)((pay[86]));
-        _b8039[7] = (uint8_t)((pay[87]));
-        hex_of(_b8039, 8, _s0); }
-        strcpy(_s1, _T10P726AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P726A mtab");
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[51]));
+        _s0[2] = (uint8_t)((pay[52]));
+        _s0[3] = (uint8_t)((pay[53]));
+        _s0[4] = (uint8_t)((pay[54]));
+        _s0[5] = (uint8_t)((pay[55]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P769MA + (off) * 10), 10) == 0))) {
+            return failf("T10P769A mtab");
         }
-        for (long _i8040 = 0; _i8040 < _T10P726AC_N; _i8040++) {
-            b = _T10P726AC[_i8040][0]; v = _T10P726AC[_i8040][1];
+        for (long _i3600 = 0; _i3600 < _T10P769CA_N; _i3600++) {
+            b = _T10P769CA[_i3600][0]; v = _T10P769CA[_i3600][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P726A const %ld", (long)(b));
+                return failf("T10P769A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P726A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P769A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227957: T10P726C: 10x92B sig 3d000000 const, raw lencode (b5 const 38, no carry), m-tab b4,48,88,89,90,91 */
-    if ((269403) <= (n) && (n) <= (269412)) {
-        off = (((n) - (269403)));
+    /* T231810: T10P769C: 10x92B sig 6a0a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((284367) <= (n) && (n) <= (284376)) {
+        off = (((n) - (284367)));
         if ((paylen) != (92)) {
-            return failf("T10P726C paylen");
+            return failf("T10P769C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P726C lencode");
+            return failf("T10P769C lencode");
         }
-        { uint8_t _b8041[6];
-        _b8041[0] = (uint8_t)((pay[4]));
-        _b8041[1] = (uint8_t)((pay[48]));
-        _b8041[2] = (uint8_t)((pay[88]));
-        _b8041[3] = (uint8_t)((pay[89]));
-        _b8041[4] = (uint8_t)((pay[90]));
-        _b8041[5] = (uint8_t)((pay[91]));
-        hex_of(_b8041, 6, _s0); }
-        strcpy(_s1, _T10P726CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P726C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P769MC + (off) * 4), 4) == 0))) {
+            return failf("T10P769C mtab");
         }
-        for (long _i8042 = 0; _i8042 < _T10P726CC_N; _i8042++) {
-            b = _T10P726CC[_i8042][0]; v = _T10P726CC[_i8042][1];
+        for (long _i3601 = 0; _i3601 < _T10P769CC_N; _i3601++) {
+            b = _T10P769CC[_i3601][0]; v = _T10P769CC[_i3601][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P726C const %ld", (long)(b));
+                return failf("T10P769C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P726C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P769C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227972: T10P726Q: 4x16 92B sig dd030000 const, raw lencode (carry 38->39 off 26->27 N 269439->269440; exact l16 covers b4/b5), QM10 b46,55,56,57,58,59,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((269413) <= (n) && (n) <= (269476)) {
-        off = (((n) - (269413)));
+    /* T231824: T10P769Q: 64x92B sig a2a60000 const, raw lencode exact l16, M6 b56,57,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((284377) <= (n) && (n) <= (284440)) {
+        off = (((n) - (284377)));
         if ((paylen) != (92)) {
-            return failf("T10P726Q paylen");
+            return failf("T10P769Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P726Q lencode");
+            return failf("T10P769Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8043[10];
-        _b8043[0] = (uint8_t)((pay[46]));
-        _b8043[1] = (uint8_t)((pay[55]));
-        _b8043[2] = (uint8_t)((pay[56]));
-        _b8043[3] = (uint8_t)((pay[57]));
-        _b8043[4] = (uint8_t)((pay[58]));
-        _b8043[5] = (uint8_t)((pay[59]));
-        _b8043[6] = (uint8_t)((pay[84]));
-        _b8043[7] = (uint8_t)((pay[85]));
-        _b8043[8] = (uint8_t)((pay[86]));
-        _b8043[9] = (uint8_t)((pay[87]));
-        hex_of(_b8043, 10, _s0); }
-        strcpy(_s1, _T10P726M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P726Q mtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P769MQ + (m) * 6), 6) == 0))) {
+            return failf("T10P769Q mtab");
         }
-        { uint8_t _b8044[4];
-        _b8044[0] = (uint8_t)((pay[88]));
-        _b8044[1] = (uint8_t)((pay[89]));
-        _b8044[2] = (uint8_t)((pay[90]));
-        _b8044[3] = (uint8_t)((pay[91]));
-        hex_of(_b8044, 4, _s0); }
-        strcpy(_s1, _T10P726QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P726Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P769RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P769Q rtab");
         }
-        for (long _i8045 = 0; _i8045 < _T10P726QC_N; _i8045++) {
-            b = _T10P726QC[_i8045][0]; v = _T10P726QC[_i8045][1];
+        for (long _i3602 = 0; _i3602 < _T10P769CQ_N; _i3602++) {
+            b = _T10P769CQ[_i3602][0]; v = _T10P769CQ[_i3602][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P726Q const %ld", (long)(b));
+                return failf("T10P769Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P726Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P769Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T227992: T10P726R: 16x16 92B sig 803d0000 const, counter b4=(0x4b+2off)&FF b5=0x39+(off>=91)+(off>=219) edges off 91/219 (N 269568/269696), RM8 b56,57,58,59,80,81,82,83 by col + RQ10 b42,51,52,53,54,55,84,85,86,87 by row */
-    if ((269477) <= (n) && (n) <= (269732)) {
-        off = (((n) - (269477)));
+    /* T231843: T10P769R: 256x92B sig multi(48) const, raw lencode exact l16, M10 b0,1,10,11,12,13,80,81,82,83 + R6 b56,57,84,85,86,87 by row */
+    if ((284441) <= (n) && (n) <= (284696)) {
+        off = (((n) - (284441)));
         if ((paylen) != (92)) {
-            return failf("T10P726R paylen");
+            return failf("T10P769R paylen");
         }
-        if (((pay[4])) != (((((75) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((57) + ((off) >= (91)))) + ((off) >= (219))))) {
-            return failf("T10P726R counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P769R lencode");
         }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b8046[8];
-        _b8046[0] = (uint8_t)((pay[56]));
-        _b8046[1] = (uint8_t)((pay[57]));
-        _b8046[2] = (uint8_t)((pay[58]));
-        _b8046[3] = (uint8_t)((pay[59]));
-        _b8046[4] = (uint8_t)((pay[80]));
-        _b8046[5] = (uint8_t)((pay[81]));
-        _b8046[6] = (uint8_t)((pay[82]));
-        _b8046[7] = (uint8_t)((pay[83]));
-        hex_of(_b8046, 8, _s0); }
-        strcpy(_s1, _T10P726RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P726R mtab");
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[10]));
+        _s0[3] = (uint8_t)((pay[11]));
+        _s0[4] = (uint8_t)((pay[12]));
+        _s0[5] = (uint8_t)((pay[13]));
+        _s0[6] = (uint8_t)((pay[80]));
+        _s0[7] = (uint8_t)((pay[81]));
+        _s0[8] = (uint8_t)((pay[82]));
+        _s0[9] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P769MR + (m) * 10), 10) == 0))) {
+            return failf("T10P769R mtab");
         }
-        { uint8_t _b8047[10];
-        _b8047[0] = (uint8_t)((pay[42]));
-        _b8047[1] = (uint8_t)((pay[51]));
-        _b8047[2] = (uint8_t)((pay[52]));
-        _b8047[3] = (uint8_t)((pay[53]));
-        _b8047[4] = (uint8_t)((pay[54]));
-        _b8047[5] = (uint8_t)((pay[55]));
-        _b8047[6] = (uint8_t)((pay[84]));
-        _b8047[7] = (uint8_t)((pay[85]));
-        _b8047[8] = (uint8_t)((pay[86]));
-        _b8047[9] = (uint8_t)((pay[87]));
-        hex_of(_b8047, 10, _s0); }
-        strcpy(_s1, _T10P726RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P726R qtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P769RR + (q) * 6), 6) == 0))) {
+            return failf("T10P769R rtab");
         }
-        for (long _i8048 = 0; _i8048 < _T10P726RC_N; _i8048++) {
-            b = _T10P726RC[_i8048][0]; v = _T10P726RC[_i8048][1];
+        for (long _i3603 = 0; _i3603 < _T10P769CR_N; _i3603++) {
+            b = _T10P769CR[_i3603][0]; v = _T10P769CR[_i3603][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P726R const %ld", (long)(b));
+                return failf("T10P769R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P726R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P769R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228012: T10P7270 singleton 88B (sig 6de6961e) */
-    if ((n) == (269733)) {
+    /* T231864: T10P7700 singleton 92B (sig 06000000) */
+    if ((n) == (284697)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P727S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7270 const");
-        }
-        printf("CLOSED T10P7270 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228017: T10P7271 singleton 92B (sig 3d000000) */
-    if ((n) == (269734)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P727S1);
+        strcpy(_s1, _T10P770S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7271 const");
+            return failf("T10P7700 const");
         }
-        printf("CLOSED T10P7271 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7700 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T228022: T10P727A: 16x92B sig d4030000 const, raw lencode (b5 const 3b, no carry), m-tab b4,13,14,84,85,86,87 */
-    if ((269735) <= (n) && (n) <= (269750)) {
-        off = (((n) - (269735)));
-        if ((paylen) != (92)) {
-            return failf("T10P727A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P727A lencode");
-        }
-        { uint8_t _b8049[7];
-        _b8049[0] = (uint8_t)((pay[4]));
-        _b8049[1] = (uint8_t)((pay[13]));
-        _b8049[2] = (uint8_t)((pay[14]));
-        _b8049[3] = (uint8_t)((pay[84]));
-        _b8049[4] = (uint8_t)((pay[85]));
-        _b8049[5] = (uint8_t)((pay[86]));
-        _b8049[6] = (uint8_t)((pay[87]));
-        hex_of(_b8049, 7, _s0); }
-        strcpy(_s1, _T10P727AM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P727A mtab");
-        }
-        for (long _i8050 = 0; _i8050 < _T10P727AC_N; _i8050++) {
-            b = _T10P727AC[_i8050][0]; v = _T10P727AC[_i8050][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P727A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P727A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228037: T10P727C: 10x92B sig 3e000000 const, raw lencode (b5 const 3b, no carry), m-tab b4,88,89,90,91 */
-    if ((269751) <= (n) && (n) <= (269760)) {
-        off = (((n) - (269751)));
-        if ((paylen) != (92)) {
-            return failf("T10P727C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P727C lencode");
-        }
-        { uint8_t _b8051[5];
-        _b8051[0] = (uint8_t)((pay[4]));
-        _b8051[1] = (uint8_t)((pay[88]));
-        _b8051[2] = (uint8_t)((pay[89]));
-        _b8051[3] = (uint8_t)((pay[90]));
-        _b8051[4] = (uint8_t)((pay[91]));
-        hex_of(_b8051, 5, _s0); }
-        strcpy(_s1, _T10P727CM[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P727C mtab");
-        }
-        for (long _i8052 = 0; _i8052 < _T10P727CC_N; _i8052++) {
-            b = _T10P727CC[_i8052][0]; v = _T10P727CC[_i8052][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P727C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P727C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228052: T10P727Q: 4x16 92B sig 2e030000 const, raw lencode (carry 3b->3c off 62->63 N 269823->269824; exact l16 covers b4/b5), QM7 b16,17,18,84,85,86,87 by col + QR4 b88,89,90,91 by row */
-    if ((269761) <= (n) && (n) <= (269824)) {
-        off = (((n) - (269761)));
-        if ((paylen) != (92)) {
-            return failf("T10P727Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P727Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8053[7];
-        _b8053[0] = (uint8_t)((pay[16]));
-        _b8053[1] = (uint8_t)((pay[17]));
-        _b8053[2] = (uint8_t)((pay[18]));
-        _b8053[3] = (uint8_t)((pay[84]));
-        _b8053[4] = (uint8_t)((pay[85]));
-        _b8053[5] = (uint8_t)((pay[86]));
-        _b8053[6] = (uint8_t)((pay[87]));
-        hex_of(_b8053, 7, _s0); }
-        strcpy(_s1, _T10P727M[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P727Q mtab");
-        }
-        { uint8_t _b8054[4];
-        _b8054[0] = (uint8_t)((pay[88]));
-        _b8054[1] = (uint8_t)((pay[89]));
-        _b8054[2] = (uint8_t)((pay[90]));
-        _b8054[3] = (uint8_t)((pay[91]));
-        hex_of(_b8054, 4, _s0); }
-        strcpy(_s1, _T10P727QR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P727Q rtab");
-        }
-        for (long _i8055 = 0; _i8055 < _T10P727QC_N; _i8055++) {
-            b = _T10P727QC[_i8055][0]; v = _T10P727QC[_i8055][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P727Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P727Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228071: T10P727R: 16x16 92B sig 2e3d0000 const, counter b4=(0x03+2off)&FF b5=0x3c+(off>=127)+(off>=255) edges off 127/255 (N 269952/270080), RM9 b20,21,22,26,27,80,81,82,83 by col + RQ7 b16,17,18,84,85,86,87 by row */
-    if ((269825) <= (n) && (n) <= (270080)) {
-        off = (((n) - (269825)));
-        if ((paylen) != (92)) {
-            return failf("T10P727R paylen");
-        }
-        if (((pay[4])) != (((((3) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((60) + ((off) >= (127)))) + ((off) >= (255))))) {
-            return failf("T10P727R counter");
-        }
-        c = (((off) & (15)));
-        r = (((off) >> (4)));
-        { uint8_t _b8056[9];
-        _b8056[0] = (uint8_t)((pay[20]));
-        _b8056[1] = (uint8_t)((pay[21]));
-        _b8056[2] = (uint8_t)((pay[22]));
-        _b8056[3] = (uint8_t)((pay[26]));
-        _b8056[4] = (uint8_t)((pay[27]));
-        _b8056[5] = (uint8_t)((pay[80]));
-        _b8056[6] = (uint8_t)((pay[81]));
-        _b8056[7] = (uint8_t)((pay[82]));
-        _b8056[8] = (uint8_t)((pay[83]));
-        hex_of(_b8056, 9, _s0); }
-        strcpy(_s1, _T10P727RM[c]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P727R mtab");
-        }
-        { uint8_t _b8057[7];
-        _b8057[0] = (uint8_t)((pay[16]));
-        _b8057[1] = (uint8_t)((pay[17]));
-        _b8057[2] = (uint8_t)((pay[18]));
-        _b8057[3] = (uint8_t)((pay[84]));
-        _b8057[4] = (uint8_t)((pay[85]));
-        _b8057[5] = (uint8_t)((pay[86]));
-        _b8057[6] = (uint8_t)((pay[87]));
-        hex_of(_b8057, 7, _s0); }
-        strcpy(_s1, _T10P727RQ[r]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P727R qtab");
-        }
-        for (long _i8058 = 0; _i8058 < _T10P727RC_N; _i8058++) {
-            b = _T10P727RC[_i8058][0]; v = _T10P727RC[_i8058][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P727R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P727R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228091: T10P7280 singleton 88B (sig 6ee6a61e) */
-    if ((n) == (270081)) {
+    /* T231869: T10P7701 singleton 92B (sig 240c0000) */
+    if ((n) == (284698)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P728S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7280 const");
-        }
-        printf("CLOSED T10P7280 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228096: T10P7281 singleton 92B (sig 3e000000) */
-    if ((n) == (270082)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P728S1);
+        strcpy(_s1, _T10P770S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7281 const");
+            return failf("T10P7701 const");
         }
-        printf("CLOSED T10P7281 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7701 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T228101: T10P728A: 16x92B sig de030000 const, raw lencode exact l16, M7 b36,37,38,84,85,86,87 */
-    if ((270083) <= (n) && (n) <= (270098)) {
-        off = (((n) - (270083)));
+    /* T231874: T10P770A: 16x92B sig 24ac0000 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((284699) <= (n) && (n) <= (284714)) {
+        off = (((n) - (284699)));
         if ((paylen) != (92)) {
-            return failf("T10P728A paylen");
+            return failf("T10P770A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P728A lencode");
+            return failf("T10P770A lencode");
         }
-        { uint8_t _b8059[7];
-        _b8059[0] = (uint8_t)((pay[36]));
-        _b8059[1] = (uint8_t)((pay[37]));
-        _b8059[2] = (uint8_t)((pay[38]));
-        _b8059[3] = (uint8_t)((pay[84]));
-        _b8059[4] = (uint8_t)((pay[85]));
-        _b8059[5] = (uint8_t)((pay[86]));
-        _b8059[6] = (uint8_t)((pay[87]));
-        hex_of(_b8059, 7, _s0); }
-        strcpy(_s1, _T10P728MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728A mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P770MA + (off) * 8), 8) == 0))) {
+            return failf("T10P770A mtab");
         }
-        for (long _i8060 = 0; _i8060 < _T10P728CA_N; _i8060++) {
-            b = _T10P728CA[_i8060][0]; v = _T10P728CA[_i8060][1];
+        for (long _i3604 = 0; _i3604 < _T10P770CA_N; _i3604++) {
+            b = _T10P770CA[_i3604][0]; v = _T10P770CA[_i3604][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P728A const %ld", (long)(b));
+                return failf("T10P770A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P728A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P770A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228116: T10P728C: 10x92B sig 3e000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((270099) <= (n) && (n) <= (270108)) {
-        off = (((n) - (270099)));
+    /* T231889: T10P770C: 10x92B sig ac0a0000 const, raw lencode exact l16, M5 b16,88,89,90,91 */
+    if ((284715) <= (n) && (n) <= (284724)) {
+        off = (((n) - (284715)));
         if ((paylen) != (92)) {
-            return failf("T10P728C paylen");
+            return failf("T10P770C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P728C lencode");
+            return failf("T10P770C lencode");
         }
-        { uint8_t _b8061[4];
-        _b8061[0] = (uint8_t)((pay[88]));
-        _b8061[1] = (uint8_t)((pay[89]));
-        _b8061[2] = (uint8_t)((pay[90]));
-        _b8061[3] = (uint8_t)((pay[91]));
-        hex_of(_b8061, 4, _s0); }
-        strcpy(_s1, _T10P728MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728C mtab");
+        _s0[0] = (uint8_t)((pay[16]));
+        _s0[1] = (uint8_t)((pay[88]));
+        _s0[2] = (uint8_t)((pay[89]));
+        _s0[3] = (uint8_t)((pay[90]));
+        _s0[4] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P770MC + (off) * 5), 5) == 0))) {
+            return failf("T10P770C mtab");
         }
-        for (long _i8062 = 0; _i8062 < _T10P728CC_N; _i8062++) {
-            b = _T10P728CC[_i8062][0]; v = _T10P728CC[_i8062][1];
+        for (long _i3605 = 0; _i3605 < _T10P770CC_N; _i3605++) {
+            b = _T10P770CC[_i3605][0]; v = _T10P770CC[_i3605][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P728C const %ld", (long)(b));
+                return failf("T10P770C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P728C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P770C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228130: T10P728Q: IDENTICAL literal 92B (sig 0e030000) */
-    if ((270109) <= (n) && (n) <= (270109)) {
+    /* T231904: T10P770Q: 64x92B sig 8cab0000 const, raw lencode exact l16, M9 b24,25,26,27,28,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((284725) <= (n) && (n) <= (284788)) {
+        off = (((n) - (284725)));
+        if ((paylen) != (92)) {
+            return failf("T10P770Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P770Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[28]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P770MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P770Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P770RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P770Q rtab");
+        }
+        for (long _i3606 = 0; _i3606 < _T10P770CQ_N; _i3606++) {
+            b = _T10P770CQ[_i3606][0]; v = _T10P770CQ[_i3606][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P770Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P770Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231924: T10P770R: 256x92B sig 6cb80a00 const, counter, M8 b32,33,34,35,84,85,86,87 + R9 b24,25,26,27,28,80,81,82,83 by row */
+    if ((284789) <= (n) && (n) <= (285044)) {
+        off = (((n) - (284789)));
+        if ((paylen) != (92)) {
+            return failf("T10P770R paylen");
+        }
+        if (((pay[4])) != (((((235) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((176) + ((off) >= (11)))) + ((off) >= (139))))) {
+            return failf("T10P770R counter");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P770MR + (m) * 8), 8) == 0))) {
+            return failf("T10P770R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[28]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P770RR + (q) * 9), 9) == 0))) {
+            return failf("T10P770R rtab");
+        }
+        for (long _i3607 = 0; _i3607 < _T10P770CR_N; _i3607++) {
+            b = _T10P770CR[_i3607][0]; v = _T10P770CR[_i3607][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P770R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P770R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231944: T10P7710 singleton 92B (sig 04000000) */
+    if ((n) == (285045)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P728SQ);
+        strcpy(_s1, _T10P771S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728Q const");
+            return failf("T10P7710 const");
         }
-        printf("CLOSED T10P728Q N=%ld off=%ld\n", (long)(n), (long)(((n) - (270109))));
+        printf("CLOSED T10P7710 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T228135: T10P728Q2: 15x92B sig 8e030000 const, raw lencode exact l16, M7 b34,35,43,84,85,86,87 */
-    if ((270110) <= (n) && (n) <= (270124)) {
-        off = (((n) - (270110)));
-        if ((paylen) != (92)) {
-            return failf("T10P728Q2 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P728Q2 lencode");
-        }
-        { uint8_t _b8063[7];
-        _b8063[0] = (uint8_t)((pay[34]));
-        _b8063[1] = (uint8_t)((pay[35]));
-        _b8063[2] = (uint8_t)((pay[43]));
-        _b8063[3] = (uint8_t)((pay[84]));
-        _b8063[4] = (uint8_t)((pay[85]));
-        _b8063[5] = (uint8_t)((pay[86]));
-        _b8063[6] = (uint8_t)((pay[87]));
-        hex_of(_b8063, 7, _s0); }
-        strcpy(_s1, _T10P728MQ2[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728Q2 mtab");
-        }
-        for (long _i8064 = 0; _i8064 < _T10P728CQ2_N; _i8064++) {
-            b = _T10P728CQ2[_i8064][0]; v = _T10P728CQ2[_i8064][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P728Q2 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P728Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228150: T10P728Q3: IDENTICAL literal 92B (sig 0e030000) */
-    if ((270125) <= (n) && (n) <= (270125)) {
+    /* T231949: T10P7711 singleton 92B (sig ac0a0000) */
+    if ((n) == (285046)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P728SQ3);
+        strcpy(_s1, _T10P771S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728Q3 const");
+            return failf("T10P7711 const");
         }
-        printf("CLOSED T10P728Q3 N=%ld off=%ld\n", (long)(n), (long)(((n) - (270125))));
+        printf("CLOSED T10P7711 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T228155: T10P728Q4: 15x92B sig 8e030000 const, raw lencode exact l16, M7 b34,35,43,84,85,86,87 */
-    if ((270126) <= (n) && (n) <= (270140)) {
-        off = (((n) - (270126)));
+    /* T231954: T10P771A: 16x92B sig ecbb0000 const, raw lencode exact l16, M7 b32,33,39,84,85,86,87 */
+    if ((285047) <= (n) && (n) <= (285062)) {
+        off = (((n) - (285047)));
         if ((paylen) != (92)) {
-            return failf("T10P728Q4 paylen");
+            return failf("T10P771A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P728Q4 lencode");
+            return failf("T10P771A lencode");
         }
-        { uint8_t _b8065[7];
-        _b8065[0] = (uint8_t)((pay[34]));
-        _b8065[1] = (uint8_t)((pay[35]));
-        _b8065[2] = (uint8_t)((pay[43]));
-        _b8065[3] = (uint8_t)((pay[84]));
-        _b8065[4] = (uint8_t)((pay[85]));
-        _b8065[5] = (uint8_t)((pay[86]));
-        _b8065[6] = (uint8_t)((pay[87]));
-        hex_of(_b8065, 7, _s0); }
-        strcpy(_s1, _T10P728MQ4[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728Q4 mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[39]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P771MA + (off) * 7), 7) == 0))) {
+            return failf("T10P771A mtab");
         }
-        for (long _i8066 = 0; _i8066 < _T10P728CQ4_N; _i8066++) {
-            b = _T10P728CQ4[_i8066][0]; v = _T10P728CQ4[_i8066][1];
+        for (long _i3608 = 0; _i3608 < _T10P771CA_N; _i3608++) {
+            b = _T10P771CA[_i3608][0]; v = _T10P771CA[_i3608][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P728Q4 const %ld", (long)(b));
+                return failf("T10P771A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P728Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P771A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228170: T10P728Q5: IDENTICAL literal 92B (sig 0e030000) */
-    if ((270141) <= (n) && (n) <= (270141)) {
+    /* T231969: T10P771C: 10x92B sig ac0a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((285063) <= (n) && (n) <= (285072)) {
+        off = (((n) - (285063)));
+        if ((paylen) != (92)) {
+            return failf("T10P771C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P771C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P771MC + (off) * 4), 4) == 0))) {
+            return failf("T10P771C mtab");
+        }
+        for (long _i3609 = 0; _i3609 < _T10P771CC_N; _i3609++) {
+            b = _T10P771CC[_i3609][0]; v = _T10P771CC[_i3609][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P771C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P771C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T231983: T10P771Q: 64x92B sig ecb50000 const, raw lencode exact l16, M9 b44,45,46,47,48,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((285073) <= (n) && (n) <= (285136)) {
+        off = (((n) - (285073)));
+        if ((paylen) != (92)) {
+            return failf("T10P771Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P771Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P771MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P771Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P771RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P771Q rtab");
+        }
+        for (long _i3610 = 0; _i3610 < _T10P771CQ_N; _i3610++) {
+            b = _T10P771CQ[_i3610][0]; v = _T10P771CQ[_i3610][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P771Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P771Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232003: T10P771R: 256x92B sig ecb50a00 const, counter, M9 b51,52,53,54,55,84,85,86,87 + R9 b44,45,46,47,48,80,81,82,83 by row */
+    if ((285137) <= (n) && (n) <= (285392)) {
+        off = (((n) - (285137)));
+        if ((paylen) != (92)) {
+            return failf("T10P771R paylen");
+        }
+        if (((pay[4])) != (((((163) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((179) + ((off) >= (47)))) + ((off) >= (175))))) {
+            return failf("T10P771R counter");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[51]));
+        _s0[1] = (uint8_t)((pay[52]));
+        _s0[2] = (uint8_t)((pay[53]));
+        _s0[3] = (uint8_t)((pay[54]));
+        _s0[4] = (uint8_t)((pay[55]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P771MR + (m) * 9), 9) == 0))) {
+            return failf("T10P771R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P771RR + (q) * 9), 9) == 0))) {
+            return failf("T10P771R rtab");
+        }
+        for (long _i3611 = 0; _i3611 < _T10P771CR_N; _i3611++) {
+            b = _T10P771CR[_i3611][0]; v = _T10P771CR[_i3611][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P771R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P771R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232024: T10P7720 singleton 92B (sig 04000000) */
+    if ((n) == (285393)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P728SQ5);
+        strcpy(_s1, _T10P772S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728Q5 const");
+            return failf("T10P7720 const");
         }
-        printf("CLOSED T10P728Q5 N=%ld off=%ld\n", (long)(n), (long)(((n) - (270141))));
+        printf("CLOSED T10P7720 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T228175: T10P728Q6: 15x92B sig 8e030000 const, raw lencode exact l16, M7 b34,35,43,84,85,86,87 */
-    if ((270142) <= (n) && (n) <= (270156)) {
-        off = (((n) - (270142)));
-        if ((paylen) != (92)) {
-            return failf("T10P728Q6 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P728Q6 lencode");
-        }
-        { uint8_t _b8067[7];
-        _b8067[0] = (uint8_t)((pay[34]));
-        _b8067[1] = (uint8_t)((pay[35]));
-        _b8067[2] = (uint8_t)((pay[43]));
-        _b8067[3] = (uint8_t)((pay[84]));
-        _b8067[4] = (uint8_t)((pay[85]));
-        _b8067[5] = (uint8_t)((pay[86]));
-        _b8067[6] = (uint8_t)((pay[87]));
-        hex_of(_b8067, 7, _s0); }
-        strcpy(_s1, _T10P728MQ6[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728Q6 mtab");
-        }
-        for (long _i8068 = 0; _i8068 < _T10P728CQ6_N; _i8068++) {
-            b = _T10P728CQ6[_i8068][0]; v = _T10P728CQ6[_i8068][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P728Q6 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P728Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228190: T10P728Q7: IDENTICAL literal 92B (sig 0e030000) */
-    if ((270157) <= (n) && (n) <= (270157)) {
+    /* T232029: T10P7721 singleton 92B (sig ac0a0000) */
+    if ((n) == (285394)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P728SQ7);
+        strcpy(_s1, _T10P772S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728Q7 const");
+            return failf("T10P7721 const");
         }
-        printf("CLOSED T10P728Q7 N=%ld off=%ld\n", (long)(n), (long)(((n) - (270157))));
+        printf("CLOSED T10P7721 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T228195: T10P728Q8: 15x92B sig 8e030000 const, raw lencode exact l16, M7 b34,35,43,84,85,86,87 */
-    if ((270158) <= (n) && (n) <= (270172)) {
-        off = (((n) - (270158)));
+    /* T232034: T10P772A: 16x92B sig c8aa0000 const, raw lencode exact l16, M9 b6,56,57,58,59,84,85,86,87 */
+    if ((285395) <= (n) && (n) <= (285410)) {
+        off = (((n) - (285395)));
         if ((paylen) != (92)) {
-            return failf("T10P728Q8 paylen");
+            return failf("T10P772A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P728Q8 lencode");
+            return failf("T10P772A lencode");
         }
-        { uint8_t _b8069[7];
-        _b8069[0] = (uint8_t)((pay[34]));
-        _b8069[1] = (uint8_t)((pay[35]));
-        _b8069[2] = (uint8_t)((pay[43]));
-        _b8069[3] = (uint8_t)((pay[84]));
-        _b8069[4] = (uint8_t)((pay[85]));
-        _b8069[5] = (uint8_t)((pay[86]));
-        _b8069[6] = (uint8_t)((pay[87]));
-        hex_of(_b8069, 7, _s0); }
-        strcpy(_s1, _T10P728MQ8[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728Q8 mtab");
+        _s0[0] = (uint8_t)((pay[6]));
+        _s0[1] = (uint8_t)((pay[56]));
+        _s0[2] = (uint8_t)((pay[57]));
+        _s0[3] = (uint8_t)((pay[58]));
+        _s0[4] = (uint8_t)((pay[59]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MA + (off) * 9), 9) == 0))) {
+            return failf("T10P772A mtab");
         }
-        for (long _i8070 = 0; _i8070 < _T10P728CQ8_N; _i8070++) {
-            b = _T10P728CQ8[_i8070][0]; v = _T10P728CQ8[_i8070][1];
+        for (long _i3612 = 0; _i3612 < _T10P772CA_N; _i3612++) {
+            b = _T10P772CA[_i3612][0]; v = _T10P772CA[_i3612][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P728Q8 const %ld", (long)(b));
+                return failf("T10P772A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P728Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P772A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228210: T10P728R: 256x92B sig 7e3f0000 const, counter, M10 b44,45,46,50,51,52,80,81,82,83 + R9 b36,37,38,39,43,84,85,86,87 by row */
-    if ((270173) <= (n) && (n) <= (270428)) {
-        off = (((n) - (270173)));
+    /* T232050: T10P772C: 10x92B sig 2f080000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((285411) <= (n) && (n) <= (285420)) {
+        off = (((n) - (285411)));
         if ((paylen) != (92)) {
-            return failf("T10P728R paylen");
+            return failf("T10P772C paylen");
         }
-        if (((pay[4])) != (((((187) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((62) + ((off) >= (35)))) + ((off) >= (163))))) {
-            return failf("T10P728R counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P772MC + (off) * 4), 4) == 0))) {
+            return failf("T10P772C mtab");
+        }
+        for (long _i3613 = 0; _i3613 < _T10P772CC_N; _i3613++) {
+            b = _T10P772CC[_i3613][0]; v = _T10P772CC[_i3613][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232064: T10P772Q: 2x92B sig 0fb40000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285421) <= (n) && (n) <= (285422)) {
+        off = (((n) - (285421)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q mtab");
+        }
+        for (long _i3614 = 0; _i3614 < _T10P772CQ_N; _i3614++) {
+            b = _T10P772CQ[_i3614][0]; v = _T10P772CQ[_i3614][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232079: T10P772Q2: 7x92B sig ff9d0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285423) <= (n) && (n) <= (285429)) {
+        off = (((n) - (285423)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ2 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q2 mtab");
+        }
+        for (long _i3615 = 0; _i3615 < _T10P772CQ2_N; _i3615++) {
+            b = _T10P772CQ2[_i3615][0]; v = _T10P772CQ2[_i3615][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232094: T10P772Q3: 7x92B sig 0f9e0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285430) <= (n) && (n) <= (285436)) {
+        off = (((n) - (285430)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q3 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q3 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ3 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q3 mtab");
+        }
+        for (long _i3616 = 0; _i3616 < _T10P772CQ3_N; _i3616++) {
+            b = _T10P772CQ3[_i3616][0]; v = _T10P772CQ3[_i3616][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q3 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232109: T10P772Q4: 2x92B sig 0fb40000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285437) <= (n) && (n) <= (285438)) {
+        off = (((n) - (285437)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q4 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q4 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ4 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q4 mtab");
+        }
+        for (long _i3617 = 0; _i3617 < _T10P772CQ4_N; _i3617++) {
+            b = _T10P772CQ4[_i3617][0]; v = _T10P772CQ4[_i3617][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q4 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232124: T10P772Q5: 7x92B sig ff9d0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285439) <= (n) && (n) <= (285445)) {
+        off = (((n) - (285439)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q5 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q5 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ5 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q5 mtab");
+        }
+        for (long _i3618 = 0; _i3618 < _T10P772CQ5_N; _i3618++) {
+            b = _T10P772CQ5[_i3618][0]; v = _T10P772CQ5[_i3618][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q5 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232139: T10P772Q6: 7x92B sig 0f9e0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285446) <= (n) && (n) <= (285452)) {
+        off = (((n) - (285446)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q6 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q6 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ6 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q6 mtab");
+        }
+        for (long _i3619 = 0; _i3619 < _T10P772CQ6_N; _i3619++) {
+            b = _T10P772CQ6[_i3619][0]; v = _T10P772CQ6[_i3619][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q6 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232154: T10P772Q7: 2x92B sig 0fb40000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285453) <= (n) && (n) <= (285454)) {
+        off = (((n) - (285453)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q7 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q7 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ7 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q7 mtab");
+        }
+        for (long _i3620 = 0; _i3620 < _T10P772CQ7_N; _i3620++) {
+            b = _T10P772CQ7[_i3620][0]; v = _T10P772CQ7[_i3620][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q7 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q7 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232169: T10P772Q8: 7x92B sig ff9d0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285455) <= (n) && (n) <= (285461)) {
+        off = (((n) - (285455)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q8 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q8 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ8 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q8 mtab");
+        }
+        for (long _i3621 = 0; _i3621 < _T10P772CQ8_N; _i3621++) {
+            b = _T10P772CQ8[_i3621][0]; v = _T10P772CQ8[_i3621][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q8 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232184: T10P772Q9: 7x92B sig 0f9e0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285462) <= (n) && (n) <= (285468)) {
+        off = (((n) - (285462)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q9 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q9 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ9 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q9 mtab");
+        }
+        for (long _i3622 = 0; _i3622 < _T10P772CQ9_N; _i3622++) {
+            b = _T10P772CQ9[_i3622][0]; v = _T10P772CQ9[_i3622][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q9 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q9 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232199: T10P772Q10: 2x92B sig 0fb40000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285469) <= (n) && (n) <= (285470)) {
+        off = (((n) - (285469)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q10 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q10 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ10 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q10 mtab");
+        }
+        for (long _i3623 = 0; _i3623 < _T10P772CQ10_N; _i3623++) {
+            b = _T10P772CQ10[_i3623][0]; v = _T10P772CQ10[_i3623][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q10 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q10 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232214: T10P772Q11: 7x92B sig ff9d0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285471) <= (n) && (n) <= (285477)) {
+        off = (((n) - (285471)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q11 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q11 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ11 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q11 mtab");
+        }
+        for (long _i3624 = 0; _i3624 < _T10P772CQ11_N; _i3624++) {
+            b = _T10P772CQ11[_i3624][0]; v = _T10P772CQ11[_i3624][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q11 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q11 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232229: T10P772Q12: 7x92B sig 0f9e0000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((285478) <= (n) && (n) <= (285484)) {
+        off = (((n) - (285478)));
+        if ((paylen) != (92)) {
+            return failf("T10P772Q12 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772Q12 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MQ12 + (off) * 6), 6) == 0))) {
+            return failf("T10P772Q12 mtab");
+        }
+        for (long _i3625 = 0; _i3625 < _T10P772CQ12_N; _i3625++) {
+            b = _T10P772CQ12[_i3625][0]; v = _T10P772CQ12[_i3625][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P772Q12 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P772Q12 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232244: T10P772R: 256x92B sig multi(3) const, raw lencode exact l16, M9 b16,17,18,19,24,84,85,86,87 + R9 b0,1,10,11,12,80,81,82,83 by row */
+    if ((285485) <= (n) && (n) <= (285740)) {
+        off = (((n) - (285485)));
+        if ((paylen) != (92)) {
+            return failf("T10P772R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P772R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8071[10];
-        _b8071[0] = (uint8_t)((pay[44]));
-        _b8071[1] = (uint8_t)((pay[45]));
-        _b8071[2] = (uint8_t)((pay[46]));
-        _b8071[3] = (uint8_t)((pay[50]));
-        _b8071[4] = (uint8_t)((pay[51]));
-        _b8071[5] = (uint8_t)((pay[52]));
-        _b8071[6] = (uint8_t)((pay[80]));
-        _b8071[7] = (uint8_t)((pay[81]));
-        _b8071[8] = (uint8_t)((pay[82]));
-        _b8071[9] = (uint8_t)((pay[83]));
-        hex_of(_b8071, 10, _s0); }
-        strcpy(_s1, _T10P728MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728R mtab");
+        _s0[0] = (uint8_t)((pay[16]));
+        _s0[1] = (uint8_t)((pay[17]));
+        _s0[2] = (uint8_t)((pay[18]));
+        _s0[3] = (uint8_t)((pay[19]));
+        _s0[4] = (uint8_t)((pay[24]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P772MR + (m) * 9), 9) == 0))) {
+            return failf("T10P772R mtab");
         }
-        { uint8_t _b8072[9];
-        _b8072[0] = (uint8_t)((pay[36]));
-        _b8072[1] = (uint8_t)((pay[37]));
-        _b8072[2] = (uint8_t)((pay[38]));
-        _b8072[3] = (uint8_t)((pay[39]));
-        _b8072[4] = (uint8_t)((pay[43]));
-        _b8072[5] = (uint8_t)((pay[84]));
-        _b8072[6] = (uint8_t)((pay[85]));
-        _b8072[7] = (uint8_t)((pay[86]));
-        _b8072[8] = (uint8_t)((pay[87]));
-        hex_of(_b8072, 9, _s0); }
-        strcpy(_s1, _T10P728RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P728R rtab");
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[10]));
+        _s0[3] = (uint8_t)((pay[11]));
+        _s0[4] = (uint8_t)((pay[12]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P772RR + (q) * 9), 9) == 0))) {
+            return failf("T10P772R rtab");
         }
-        for (long _i8073 = 0; _i8073 < _T10P728CR_N; _i8073++) {
-            b = _T10P728CR[_i8073][0]; v = _T10P728CR[_i8073][1];
+        for (long _i3626 = 0; _i3626 < _T10P772CR_N; _i3626++) {
+            b = _T10P772CR[_i3626][0]; v = _T10P772CR[_i3626][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P728R const %ld", (long)(b));
+                return failf("T10P772R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P728R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P772R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228231: T10P7290 singleton 88B (sig 6e64a51e) */
-    if ((n) == (270429)) {
+    /* T232266: T10P7730 singleton 92B (sig 04000000) */
+    if ((n) == (285741)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P729S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7290 const");
-        }
-        printf("CLOSED T10P7290 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228236: T10P7291 singleton 92B (sig 3e000000) */
-    if ((n) == (270430)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P729S1);
+        strcpy(_s1, _T10P773S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7291 const");
+            return failf("T10P7730 const");
         }
-        printf("CLOSED T10P7291 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7730 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T228241: T10P729A: 16x92B sig de030000 const, raw lencode exact l16, M8 b56,57,58,59,84,85,86,87 */
-    if ((270431) <= (n) && (n) <= (270446)) {
-        off = (((n) - (270431)));
-        if ((paylen) != (92)) {
-            return failf("T10P729A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P729A lencode");
-        }
-        { uint8_t _b8074[8];
-        _b8074[0] = (uint8_t)((pay[56]));
-        _b8074[1] = (uint8_t)((pay[57]));
-        _b8074[2] = (uint8_t)((pay[58]));
-        _b8074[3] = (uint8_t)((pay[59]));
-        _b8074[4] = (uint8_t)((pay[84]));
-        _b8074[5] = (uint8_t)((pay[85]));
-        _b8074[6] = (uint8_t)((pay[86]));
-        _b8074[7] = (uint8_t)((pay[87]));
-        hex_of(_b8074, 8, _s0); }
-        strcpy(_s1, _T10P729MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P729A mtab");
-        }
-        for (long _i8075 = 0; _i8075 < _T10P729CA_N; _i8075++) {
-            b = _T10P729CA[_i8075][0]; v = _T10P729CA[_i8075][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P729A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P729A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228256: T10P729C: 10x92B sig 3e000000 const, raw lencode exact l16, M6 b56,57,88,89,90,91 */
-    if ((270447) <= (n) && (n) <= (270456)) {
-        off = (((n) - (270447)));
-        if ((paylen) != (92)) {
-            return failf("T10P729C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P729C lencode");
-        }
-        { uint8_t _b8076[6];
-        _b8076[0] = (uint8_t)((pay[56]));
-        _b8076[1] = (uint8_t)((pay[57]));
-        _b8076[2] = (uint8_t)((pay[88]));
-        _b8076[3] = (uint8_t)((pay[89]));
-        _b8076[4] = (uint8_t)((pay[90]));
-        _b8076[5] = (uint8_t)((pay[91]));
-        hex_of(_b8076, 6, _s0); }
-        strcpy(_s1, _T10P729MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P729C mtab");
-        }
-        for (long _i8077 = 0; _i8077 < _T10P729CC_N; _i8077++) {
-            b = _T10P729CC[_i8077][0]; v = _T10P729CC[_i8077][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P729C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P729C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228271: T10P729Q: 64x92B sig f6030000 const, raw lencode exact l16, M8 b56,57,58,59,84,85,86,87 + R3 b88,90,91 by row */
-    if ((270457) <= (n) && (n) <= (270520)) {
-        off = (((n) - (270457)));
-        if ((paylen) != (92)) {
-            return failf("T10P729Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P729Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8078[8];
-        _b8078[0] = (uint8_t)((pay[56]));
-        _b8078[1] = (uint8_t)((pay[57]));
-        _b8078[2] = (uint8_t)((pay[58]));
-        _b8078[3] = (uint8_t)((pay[59]));
-        _b8078[4] = (uint8_t)((pay[84]));
-        _b8078[5] = (uint8_t)((pay[85]));
-        _b8078[6] = (uint8_t)((pay[86]));
-        _b8078[7] = (uint8_t)((pay[87]));
-        hex_of(_b8078, 8, _s0); }
-        strcpy(_s1, _T10P729MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P729Q mtab");
-        }
-        { uint8_t _b8079[3];
-        _b8079[0] = (uint8_t)((pay[88]));
-        _b8079[1] = (uint8_t)((pay[90]));
-        _b8079[2] = (uint8_t)((pay[91]));
-        hex_of(_b8079, 3, _s0); }
-        strcpy(_s1, _T10P729RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P729Q rtab");
-        }
-        for (long _i8080 = 0; _i8080 < _T10P729CQ_N; _i8080++) {
-            b = _T10P729CQ[_i8080][0]; v = _T10P729CQ[_i8080][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P729Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P729Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228290: T10P729R: 256x92B sig 243d0000 const, counter, M6 b10,11,84,85,86,87 + R8 b56,57,58,59,80,81,82,83 by row */
-    if ((270521) <= (n) && (n) <= (270776)) {
-        off = (((n) - (270521)));
-        if ((paylen) != (92)) {
-            return failf("T10P729R paylen");
-        }
-        if (((pay[4])) != (((((115) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((65) + ((off) >= (71)))) + ((off) >= (199))))) {
-            return failf("T10P729R counter");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8081[6];
-        _b8081[0] = (uint8_t)((pay[10]));
-        _b8081[1] = (uint8_t)((pay[11]));
-        _b8081[2] = (uint8_t)((pay[84]));
-        _b8081[3] = (uint8_t)((pay[85]));
-        _b8081[4] = (uint8_t)((pay[86]));
-        _b8081[5] = (uint8_t)((pay[87]));
-        hex_of(_b8081, 6, _s0); }
-        strcpy(_s1, _T10P729MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P729R mtab");
-        }
-        { uint8_t _b8082[8];
-        _b8082[0] = (uint8_t)((pay[56]));
-        _b8082[1] = (uint8_t)((pay[57]));
-        _b8082[2] = (uint8_t)((pay[58]));
-        _b8082[3] = (uint8_t)((pay[59]));
-        _b8082[4] = (uint8_t)((pay[80]));
-        _b8082[5] = (uint8_t)((pay[81]));
-        _b8082[6] = (uint8_t)((pay[82]));
-        _b8082[7] = (uint8_t)((pay[83]));
-        hex_of(_b8082, 8, _s0); }
-        strcpy(_s1, _T10P729RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P729R rtab");
-        }
-        for (long _i8083 = 0; _i8083 < _T10P729CR_N; _i8083++) {
-            b = _T10P729CR[_i8083][0]; v = _T10P729CR[_i8083][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P729R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P729R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228309: T10P7300 singleton 88B (sig 6e64851f) */
-    if ((n) == (270777)) {
+    /* T232271: T10P7731 singleton 92B (sig 0e0b0000) */
+    if ((n) == (285742)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P730S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7300 const");
-        }
-        printf("CLOSED T10P7300 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228314: T10P7301 singleton 92B (sig 3e000000) */
-    if ((n) == (270778)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P730S1);
+        strcpy(_s1, _T10P773S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7301 const");
+            return failf("T10P7731 const");
         }
-        printf("CLOSED T10P7301 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7731 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T228319: T10P730A: 16x92B sig 7e020000 const, raw lencode exact l16, M6 b16,17,84,85,86,87 */
-    if ((270779) <= (n) && (n) <= (270794)) {
-        off = (((n) - (270779)));
+    /* T232276: T10P773A: 16x92B sig aeb00000 const, raw lencode exact l16, M7 b24,25,26,84,85,86,87 */
+    if ((285743) <= (n) && (n) <= (285758)) {
+        off = (((n) - (285743)));
         if ((paylen) != (92)) {
-            return failf("T10P730A paylen");
+            return failf("T10P773A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P730A lencode");
+            return failf("T10P773A lencode");
         }
-        { uint8_t _b8084[6];
-        _b8084[0] = (uint8_t)((pay[16]));
-        _b8084[1] = (uint8_t)((pay[17]));
-        _b8084[2] = (uint8_t)((pay[84]));
-        _b8084[3] = (uint8_t)((pay[85]));
-        _b8084[4] = (uint8_t)((pay[86]));
-        _b8084[5] = (uint8_t)((pay[87]));
-        hex_of(_b8084, 6, _s0); }
-        strcpy(_s1, _T10P730MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P730A mtab");
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P773MA + (off) * 7), 7) == 0))) {
+            return failf("T10P773A mtab");
         }
-        for (long _i8085 = 0; _i8085 < _T10P730CA_N; _i8085++) {
-            b = _T10P730CA[_i8085][0]; v = _T10P730CA[_i8085][1];
+        for (long _i3627 = 0; _i3627 < _T10P773CA_N; _i3627++) {
+            b = _T10P773CA[_i3627][0]; v = _T10P773CA[_i3627][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P730A const %ld", (long)(b));
+                return failf("T10P773A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P730A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P773A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228334: T10P730C: 10x92B sig 3e000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((270795) <= (n) && (n) <= (270804)) {
-        off = (((n) - (270795)));
+    /* T232291: T10P773C: 10x92B sig 0e0b0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((285759) <= (n) && (n) <= (285768)) {
+        off = (((n) - (285759)));
         if ((paylen) != (92)) {
-            return failf("T10P730C paylen");
+            return failf("T10P773C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P730C lencode");
+            return failf("T10P773C lencode");
         }
-        { uint8_t _b8086[4];
-        _b8086[0] = (uint8_t)((pay[88]));
-        _b8086[1] = (uint8_t)((pay[89]));
-        _b8086[2] = (uint8_t)((pay[90]));
-        _b8086[3] = (uint8_t)((pay[91]));
-        hex_of(_b8086, 4, _s0); }
-        strcpy(_s1, _T10P730MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P730C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P773MC + (off) * 4), 4) == 0))) {
+            return failf("T10P773C mtab");
         }
-        for (long _i8087 = 0; _i8087 < _T10P730CC_N; _i8087++) {
-            b = _T10P730CC[_i8087][0]; v = _T10P730CC[_i8087][1];
+        for (long _i3628 = 0; _i3628 < _T10P773CC_N; _i3628++) {
+            b = _T10P773CC[_i3628][0]; v = _T10P773CC[_i3628][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P730C const %ld", (long)(b));
+                return failf("T10P773C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P730C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P773C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228348: T10P730Q: 64x92B sig fe030000 const, raw lencode exact l16, M8 b28,29,30,31,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((270805) <= (n) && (n) <= (270868)) {
-        off = (((n) - (270805)));
+    /* T232305: T10P773Q: 64x92B sig aeb00000 const, raw lencode exact l16, M7 b32,33,34,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((285769) <= (n) && (n) <= (285832)) {
+        off = (((n) - (285769)));
         if ((paylen) != (92)) {
-            return failf("T10P730Q paylen");
+            return failf("T10P773Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P730Q lencode");
+            return failf("T10P773Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8088[8];
-        _b8088[0] = (uint8_t)((pay[28]));
-        _b8088[1] = (uint8_t)((pay[29]));
-        _b8088[2] = (uint8_t)((pay[30]));
-        _b8088[3] = (uint8_t)((pay[31]));
-        _b8088[4] = (uint8_t)((pay[84]));
-        _b8088[5] = (uint8_t)((pay[85]));
-        _b8088[6] = (uint8_t)((pay[86]));
-        _b8088[7] = (uint8_t)((pay[87]));
-        hex_of(_b8088, 8, _s0); }
-        strcpy(_s1, _T10P730MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P730Q mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P773MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P773Q mtab");
         }
-        { uint8_t _b8089[4];
-        _b8089[0] = (uint8_t)((pay[88]));
-        _b8089[1] = (uint8_t)((pay[89]));
-        _b8089[2] = (uint8_t)((pay[90]));
-        _b8089[3] = (uint8_t)((pay[91]));
-        hex_of(_b8089, 4, _s0); }
-        strcpy(_s1, _T10P730RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P730Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P773RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P773Q rtab");
         }
-        for (long _i8090 = 0; _i8090 < _T10P730CQ_N; _i8090++) {
-            b = _T10P730CQ[_i8090][0]; v = _T10P730CQ[_i8090][1];
+        for (long _i3629 = 0; _i3629 < _T10P773CQ_N; _i3629++) {
+            b = _T10P773CQ[_i3629][0]; v = _T10P773CQ[_i3629][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P730Q const %ld", (long)(b));
+                return failf("T10P773Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P730Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P773Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228367: T10P730R: 256x92B sig 1e3f0000 const, counter, M8 b36,37,38,39,84,85,86,87 + R8 b28,29,30,31,80,81,82,83 by row */
-    if ((270869) <= (n) && (n) <= (271124)) {
-        off = (((n) - (270869)));
+    /* T232324: T10P773R: 256x92B sig multi(64) const, raw lencode exact l16, M10 b0,1,15,22,23,39,84,85,86,87 + R7 b32,33,34,80,81,82,83 by row */
+    if ((285833) <= (n) && (n) <= (286088)) {
+        off = (((n) - (285833)));
         if ((paylen) != (92)) {
-            return failf("T10P730R paylen");
+            return failf("T10P773R paylen");
         }
-        if (((pay[4])) != (((((43) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((68) + ((off) >= (107)))) + ((off) >= (235))))) {
-            return failf("T10P730R counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P773R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8091[8];
-        _b8091[0] = (uint8_t)((pay[36]));
-        _b8091[1] = (uint8_t)((pay[37]));
-        _b8091[2] = (uint8_t)((pay[38]));
-        _b8091[3] = (uint8_t)((pay[39]));
-        _b8091[4] = (uint8_t)((pay[84]));
-        _b8091[5] = (uint8_t)((pay[85]));
-        _b8091[6] = (uint8_t)((pay[86]));
-        _b8091[7] = (uint8_t)((pay[87]));
-        hex_of(_b8091, 8, _s0); }
-        strcpy(_s1, _T10P730MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P730R mtab");
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[15]));
+        _s0[3] = (uint8_t)((pay[22]));
+        _s0[4] = (uint8_t)((pay[23]));
+        _s0[5] = (uint8_t)((pay[39]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P773MR + (m) * 10), 10) == 0))) {
+            return failf("T10P773R mtab");
         }
-        { uint8_t _b8092[8];
-        _b8092[0] = (uint8_t)((pay[28]));
-        _b8092[1] = (uint8_t)((pay[29]));
-        _b8092[2] = (uint8_t)((pay[30]));
-        _b8092[3] = (uint8_t)((pay[31]));
-        _b8092[4] = (uint8_t)((pay[80]));
-        _b8092[5] = (uint8_t)((pay[81]));
-        _b8092[6] = (uint8_t)((pay[82]));
-        _b8092[7] = (uint8_t)((pay[83]));
-        hex_of(_b8092, 8, _s0); }
-        strcpy(_s1, _T10P730RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P730R rtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P773RR + (q) * 7), 7) == 0))) {
+            return failf("T10P773R rtab");
         }
-        for (long _i8093 = 0; _i8093 < _T10P730CR_N; _i8093++) {
-            b = _T10P730CR[_i8093][0]; v = _T10P730CR[_i8093][1];
+        for (long _i3630 = 0; _i3630 < _T10P773CR_N; _i3630++) {
+            b = _T10P773CR[_i3630][0]; v = _T10P773CR[_i3630][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P730R const %ld", (long)(b));
+                return failf("T10P773R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P730R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P773R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228386: T10P7310 singleton 88B (sig 6e64851f) */
-    if ((n) == (271125)) {
+    /* T232345: T10P7740 singleton 92B (sig 07000000) */
+    if ((n) == (286089)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P731S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7310 const");
-        }
-        printf("CLOSED T10P7310 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228391: T10P7311 singleton 92B (sig 3e000000) */
-    if ((n) == (271126)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P731S1);
+        strcpy(_s1, _T10P774S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7311 const");
+            return failf("T10P7740 const");
         }
-        printf("CLOSED T10P7311 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7740 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T228396: T10P731A: 16x92B sig fe030000 const, raw lencode exact l16, M8 b27,34,35,43,84,85,86,87 */
-    if ((271127) <= (n) && (n) <= (271142)) {
-        off = (((n) - (271127)));
-        if ((paylen) != (92)) {
-            return failf("T10P731A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P731A lencode");
-        }
-        { uint8_t _b8094[8];
-        _b8094[0] = (uint8_t)((pay[27]));
-        _b8094[1] = (uint8_t)((pay[34]));
-        _b8094[2] = (uint8_t)((pay[35]));
-        _b8094[3] = (uint8_t)((pay[43]));
-        _b8094[4] = (uint8_t)((pay[84]));
-        _b8094[5] = (uint8_t)((pay[85]));
-        _b8094[6] = (uint8_t)((pay[86]));
-        _b8094[7] = (uint8_t)((pay[87]));
-        hex_of(_b8094, 8, _s0); }
-        strcpy(_s1, _T10P731MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P731A mtab");
-        }
-        for (long _i8095 = 0; _i8095 < _T10P731CA_N; _i8095++) {
-            b = _T10P731CA[_i8095][0]; v = _T10P731CA[_i8095][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P731A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P731A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228411: T10P731C: 10x92B sig 3e000000 const, raw lencode exact l16, M5 b42,88,89,90,91 */
-    if ((271143) <= (n) && (n) <= (271152)) {
-        off = (((n) - (271143)));
-        if ((paylen) != (92)) {
-            return failf("T10P731C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P731C lencode");
-        }
-        { uint8_t _b8096[5];
-        _b8096[0] = (uint8_t)((pay[42]));
-        _b8096[1] = (uint8_t)((pay[88]));
-        _b8096[2] = (uint8_t)((pay[89]));
-        _b8096[3] = (uint8_t)((pay[90]));
-        _b8096[4] = (uint8_t)((pay[91]));
-        hex_of(_b8096, 5, _s0); }
-        strcpy(_s1, _T10P731MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P731C mtab");
-        }
-        for (long _i8097 = 0; _i8097 < _T10P731CC_N; _i8097++) {
-            b = _T10P731CC[_i8097][0]; v = _T10P731CC[_i8097][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P731C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P731C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228426: T10P731Q: 64x92B sig fe030000 const, raw lencode exact l16, M8 b48,49,50,51,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((271153) <= (n) && (n) <= (271216)) {
-        off = (((n) - (271153)));
-        if ((paylen) != (92)) {
-            return failf("T10P731Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P731Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8098[8];
-        _b8098[0] = (uint8_t)((pay[48]));
-        _b8098[1] = (uint8_t)((pay[49]));
-        _b8098[2] = (uint8_t)((pay[50]));
-        _b8098[3] = (uint8_t)((pay[51]));
-        _b8098[4] = (uint8_t)((pay[84]));
-        _b8098[5] = (uint8_t)((pay[85]));
-        _b8098[6] = (uint8_t)((pay[86]));
-        _b8098[7] = (uint8_t)((pay[87]));
-        hex_of(_b8098, 8, _s0); }
-        strcpy(_s1, _T10P731MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P731Q mtab");
-        }
-        { uint8_t _b8099[4];
-        _b8099[0] = (uint8_t)((pay[88]));
-        _b8099[1] = (uint8_t)((pay[89]));
-        _b8099[2] = (uint8_t)((pay[90]));
-        _b8099[3] = (uint8_t)((pay[91]));
-        hex_of(_b8099, 4, _s0); }
-        strcpy(_s1, _T10P731RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P731Q rtab");
-        }
-        for (long _i8100 = 0; _i8100 < _T10P731CQ_N; _i8100++) {
-            b = _T10P731CQ[_i8100][0]; v = _T10P731CQ[_i8100][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P731Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P731Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228445: T10P731R: 256x92B sig 3e3d0000 const, counter, M9 b55,56,57,58,59,84,85,86,87 + R8 b48,49,50,51,80,81,82,83 by row */
-    if ((271217) <= (n) && (n) <= (271472)) {
-        off = (((n) - (271217)));
-        if ((paylen) != (92)) {
-            return failf("T10P731R paylen");
-        }
-        if (((pay[4])) != (((((227) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((70) + ((off) >= (15)))) + ((off) >= (143))))) {
-            return failf("T10P731R counter");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8101[9];
-        _b8101[0] = (uint8_t)((pay[55]));
-        _b8101[1] = (uint8_t)((pay[56]));
-        _b8101[2] = (uint8_t)((pay[57]));
-        _b8101[3] = (uint8_t)((pay[58]));
-        _b8101[4] = (uint8_t)((pay[59]));
-        _b8101[5] = (uint8_t)((pay[84]));
-        _b8101[6] = (uint8_t)((pay[85]));
-        _b8101[7] = (uint8_t)((pay[86]));
-        _b8101[8] = (uint8_t)((pay[87]));
-        hex_of(_b8101, 9, _s0); }
-        strcpy(_s1, _T10P731MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P731R mtab");
-        }
-        { uint8_t _b8102[8];
-        _b8102[0] = (uint8_t)((pay[48]));
-        _b8102[1] = (uint8_t)((pay[49]));
-        _b8102[2] = (uint8_t)((pay[50]));
-        _b8102[3] = (uint8_t)((pay[51]));
-        _b8102[4] = (uint8_t)((pay[80]));
-        _b8102[5] = (uint8_t)((pay[81]));
-        _b8102[6] = (uint8_t)((pay[82]));
-        _b8102[7] = (uint8_t)((pay[83]));
-        hex_of(_b8102, 8, _s0); }
-        strcpy(_s1, _T10P731RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P731R rtab");
-        }
-        for (long _i8103 = 0; _i8103 < _T10P731CR_N; _i8103++) {
-            b = _T10P731CR[_i8103][0]; v = _T10P731CR[_i8103][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P731R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P731R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228465: T10P7320 singleton 88B (sig 0e998e1f) */
-    if ((n) == (271473)) {
+    /* T232350: T10P7741 singleton 92B (sig 0e0b0000) */
+    if ((n) == (286090)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P732S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7320 const");
-        }
-        printf("CLOSED T10P7320 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228470: T10P7321 singleton 92B (sig 3e000000) */
-    if ((n) == (271474)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P732S1);
+        strcpy(_s1, _T10P774S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7321 const");
+            return failf("T10P7741 const");
         }
-        printf("CLOSED T10P7321 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7741 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T228475: T10P732A: 16x92B sig 88030000 const, raw lencode exact l16, M9 b6,56,57,58,59,84,85,86,87 */
-    if ((271475) <= (n) && (n) <= (271490)) {
-        off = (((n) - (271475)));
+    /* T232355: T10P774A: 16x92B sig eebf0000 const, raw lencode exact l16, M8 b44,45,46,47,84,85,86,87 */
+    if ((286091) <= (n) && (n) <= (286106)) {
+        off = (((n) - (286091)));
         if ((paylen) != (92)) {
-            return failf("T10P732A paylen");
+            return failf("T10P774A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P732A lencode");
+            return failf("T10P774A lencode");
         }
-        { uint8_t _b8104[9];
-        _b8104[0] = (uint8_t)((pay[6]));
-        _b8104[1] = (uint8_t)((pay[56]));
-        _b8104[2] = (uint8_t)((pay[57]));
-        _b8104[3] = (uint8_t)((pay[58]));
-        _b8104[4] = (uint8_t)((pay[59]));
-        _b8104[5] = (uint8_t)((pay[84]));
-        _b8104[6] = (uint8_t)((pay[85]));
-        _b8104[7] = (uint8_t)((pay[86]));
-        _b8104[8] = (uint8_t)((pay[87]));
-        hex_of(_b8104, 9, _s0); }
-        strcpy(_s1, _T10P732MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P732A mtab");
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P774MA + (off) * 8), 8) == 0))) {
+            return failf("T10P774A mtab");
         }
-        for (long _i8105 = 0; _i8105 < _T10P732CA_N; _i8105++) {
-            b = _T10P732CA[_i8105][0]; v = _T10P732CA[_i8105][1];
+        for (long _i3631 = 0; _i3631 < _T10P774CA_N; _i3631++) {
+            b = _T10P774CA[_i3631][0]; v = _T10P774CA[_i3631][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P732A const %ld", (long)(b));
+                return failf("T10P774A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P732A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P774A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228491: T10P732C: 10x92B sig 41000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((271491) <= (n) && (n) <= (271500)) {
-        off = (((n) - (271491)));
+    /* T232370: T10P774C: 10x92B sig 0e0b0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((286107) <= (n) && (n) <= (286116)) {
+        off = (((n) - (286107)));
         if ((paylen) != (92)) {
-            return failf("T10P732C paylen");
+            return failf("T10P774C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P732C lencode");
+            return failf("T10P774C lencode");
         }
-        { uint8_t _b8106[4];
-        _b8106[0] = (uint8_t)((pay[88]));
-        _b8106[1] = (uint8_t)((pay[89]));
-        _b8106[2] = (uint8_t)((pay[90]));
-        _b8106[3] = (uint8_t)((pay[91]));
-        hex_of(_b8106, 4, _s0); }
-        strcpy(_s1, _T10P732MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P732C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P774MC + (off) * 4), 4) == 0))) {
+            return failf("T10P774C mtab");
         }
-        for (long _i8107 = 0; _i8107 < _T10P732CC_N; _i8107++) {
-            b = _T10P732CC[_i8107][0]; v = _T10P732CC[_i8107][1];
+        for (long _i3632 = 0; _i3632 < _T10P774CC_N; _i3632++) {
+            b = _T10P774CC[_i3632][0]; v = _T10P774CC[_i3632][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P732C const %ld", (long)(b));
+                return failf("T10P774C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P732C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P774C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228505: T10P732Q: 64x92B sig 11040000 const, raw lencode exact l16, M7 b13,14,15,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((271501) <= (n) && (n) <= (271564)) {
-        off = (((n) - (271501)));
+    /* T232384: T10P774Q: 64x92B sig eebf0000 const, raw lencode exact l16, M10 b42,51,52,53,54,55,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((286117) <= (n) && (n) <= (286180)) {
+        off = (((n) - (286117)));
         if ((paylen) != (92)) {
-            return failf("T10P732Q paylen");
+            return failf("T10P774Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P732Q lencode");
+            return failf("T10P774Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8108[7];
-        _b8108[0] = (uint8_t)((pay[13]));
-        _b8108[1] = (uint8_t)((pay[14]));
-        _b8108[2] = (uint8_t)((pay[15]));
-        _b8108[3] = (uint8_t)((pay[84]));
-        _b8108[4] = (uint8_t)((pay[85]));
-        _b8108[5] = (uint8_t)((pay[86]));
-        _b8108[6] = (uint8_t)((pay[87]));
-        hex_of(_b8108, 7, _s0); }
-        strcpy(_s1, _T10P732MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P732Q mtab");
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[51]));
+        _s0[2] = (uint8_t)((pay[52]));
+        _s0[3] = (uint8_t)((pay[53]));
+        _s0[4] = (uint8_t)((pay[54]));
+        _s0[5] = (uint8_t)((pay[55]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P774MQ + (m) * 10), 10) == 0))) {
+            return failf("T10P774Q mtab");
         }
-        { uint8_t _b8109[4];
-        _b8109[0] = (uint8_t)((pay[88]));
-        _b8109[1] = (uint8_t)((pay[89]));
-        _b8109[2] = (uint8_t)((pay[90]));
-        _b8109[3] = (uint8_t)((pay[91]));
-        hex_of(_b8109, 4, _s0); }
-        strcpy(_s1, _T10P732RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P732Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P774RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P774Q rtab");
         }
-        for (long _i8110 = 0; _i8110 < _T10P732CQ_N; _i8110++) {
-            b = _T10P732CQ[_i8110][0]; v = _T10P732CQ[_i8110][1];
+        for (long _i3633 = 0; _i3633 < _T10P774CQ_N; _i3633++) {
+            b = _T10P774CQ[_i3633][0]; v = _T10P774CQ[_i3633][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P732Q const %ld", (long)(b));
+                return failf("T10P774Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P732Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P774Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228524: T10P732R: 32x92B sig 77460000 const, counter, M10 b12,13,14,15,19,24,84,85,86,87 + R6 b10,11,80,81,82,83 by row */
-    if ((271565) <= (n) && (n) <= (271596)) {
-        off = (((n) - (271565)));
+    /* T232404: T10P774R: 256x92B sig e0fe0b00 const, counter, M7 b56,57,59,84,85,86,87 + R10 b42,51,52,53,54,55,80,81,82,83 by row */
+    if ((286181) <= (n) && (n) <= (286436)) {
+        off = (((n) - (286181)));
         if ((paylen) != (92)) {
-            return failf("T10P732R paylen");
+            return failf("T10P774R paylen");
         }
-        if (((pay[4])) != (((((155) + (((2) * (off))))) & (255))) || ((pay[5])) != (73)) {
-            return failf("T10P732R counter");
+        if (((pay[4])) != (((((203) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((187) + ((off) >= (27)))) + ((off) >= (155))))) {
+            return failf("T10P774R counter");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8111[10];
-        _b8111[0] = (uint8_t)((pay[12]));
-        _b8111[1] = (uint8_t)((pay[13]));
-        _b8111[2] = (uint8_t)((pay[14]));
-        _b8111[3] = (uint8_t)((pay[15]));
-        _b8111[4] = (uint8_t)((pay[19]));
-        _b8111[5] = (uint8_t)((pay[24]));
-        _b8111[6] = (uint8_t)((pay[84]));
-        _b8111[7] = (uint8_t)((pay[85]));
-        _b8111[8] = (uint8_t)((pay[86]));
-        _b8111[9] = (uint8_t)((pay[87]));
-        hex_of(_b8111, 10, _s0); }
-        strcpy(_s1, _T10P732MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P732R mtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[59]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P774MR + (m) * 7), 7) == 0))) {
+            return failf("T10P774R mtab");
         }
-        { uint8_t _b8112[6];
-        _b8112[0] = (uint8_t)((pay[10]));
-        _b8112[1] = (uint8_t)((pay[11]));
-        _b8112[2] = (uint8_t)((pay[80]));
-        _b8112[3] = (uint8_t)((pay[81]));
-        _b8112[4] = (uint8_t)((pay[82]));
-        _b8112[5] = (uint8_t)((pay[83]));
-        hex_of(_b8112, 6, _s0); }
-        strcpy(_s1, _T10P732RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P732R rtab");
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[51]));
+        _s0[2] = (uint8_t)((pay[52]));
+        _s0[3] = (uint8_t)((pay[53]));
+        _s0[4] = (uint8_t)((pay[54]));
+        _s0[5] = (uint8_t)((pay[55]));
+        _s0[6] = (uint8_t)((pay[80]));
+        _s0[7] = (uint8_t)((pay[81]));
+        _s0[8] = (uint8_t)((pay[82]));
+        _s0[9] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P774RR + (q) * 10), 10) == 0))) {
+            return failf("T10P774R rtab");
         }
-        for (long _i8113 = 0; _i8113 < _T10P732CR_N; _i8113++) {
-            b = _T10P732CR[_i8113][0]; v = _T10P732CR[_i8113][1];
+        for (long _i3634 = 0; _i3634 < _T10P774CR_N; _i3634++) {
+            b = _T10P774CR[_i3634][0]; v = _T10P774CR[_i3634][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P732R const %ld", (long)(b));
+                return failf("T10P774R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P732R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P774R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228544: T10P7330 singleton 88B (sig 0f998e20) */
-    if ((n) == (271821)) {
+    /* T232424: T10P7750 singleton 92B (sig 07000000) */
+    if ((n) == (286437)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P733S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7330 const");
-        }
-        printf("CLOSED T10P7330 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228549: T10P7331 singleton 92B (sig 4f000000) */
-    if ((n) == (271822)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P733S1);
+        strcpy(_s1, _T10P775S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7331 const");
+            return failf("T10P7750 const");
         }
-        printf("CLOSED T10P7331 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7750 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T228554: T10P733A: 16x92B sig 1f040000 const, raw lencode exact l16, M9 b28,29,30,31,32,84,85,86,87 */
-    if ((271823) <= (n) && (n) <= (271838)) {
-        off = (((n) - (271823)));
-        if ((paylen) != (92)) {
-            return failf("T10P733A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P733A lencode");
-        }
-        { uint8_t _b8114[9];
-        _b8114[0] = (uint8_t)((pay[28]));
-        _b8114[1] = (uint8_t)((pay[29]));
-        _b8114[2] = (uint8_t)((pay[30]));
-        _b8114[3] = (uint8_t)((pay[31]));
-        _b8114[4] = (uint8_t)((pay[32]));
-        _b8114[5] = (uint8_t)((pay[84]));
-        _b8114[6] = (uint8_t)((pay[85]));
-        _b8114[7] = (uint8_t)((pay[86]));
-        _b8114[8] = (uint8_t)((pay[87]));
-        hex_of(_b8114, 9, _s0); }
-        strcpy(_s1, _T10P733MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733A mtab");
-        }
-        for (long _i8115 = 0; _i8115 < _T10P733CA_N; _i8115++) {
-            b = _T10P733CA[_i8115][0]; v = _T10P733CA[_i8115][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228570: T10P733C: 10x92B sig 4f000000 const, raw lencode exact l16, M5 b28,88,89,90,91 */
-    if ((271839) <= (n) && (n) <= (271848)) {
-        off = (((n) - (271839)));
-        if ((paylen) != (92)) {
-            return failf("T10P733C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P733C lencode");
-        }
-        { uint8_t _b8116[5];
-        _b8116[0] = (uint8_t)((pay[28]));
-        _b8116[1] = (uint8_t)((pay[88]));
-        _b8116[2] = (uint8_t)((pay[89]));
-        _b8116[3] = (uint8_t)((pay[90]));
-        _b8116[4] = (uint8_t)((pay[91]));
-        hex_of(_b8116, 5, _s0); }
-        strcpy(_s1, _T10P733MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733C mtab");
-        }
-        for (long _i8117 = 0; _i8117 < _T10P733CC_N; _i8117++) {
-            b = _T10P733CC[_i8117][0]; v = _T10P733CC[_i8117][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228585: T10P733Q: 64x92B sig 1f040000 const, raw lencode exact l16, M8 b36,37,38,39,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((271849) <= (n) && (n) <= (271912)) {
-        off = (((n) - (271849)));
-        if ((paylen) != (92)) {
-            return failf("T10P733Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P733Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8118[8];
-        _b8118[0] = (uint8_t)((pay[36]));
-        _b8118[1] = (uint8_t)((pay[37]));
-        _b8118[2] = (uint8_t)((pay[38]));
-        _b8118[3] = (uint8_t)((pay[39]));
-        _b8118[4] = (uint8_t)((pay[84]));
-        _b8118[5] = (uint8_t)((pay[85]));
-        _b8118[6] = (uint8_t)((pay[86]));
-        _b8118[7] = (uint8_t)((pay[87]));
-        hex_of(_b8118, 8, _s0); }
-        strcpy(_s1, _T10P733MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733Q mtab");
-        }
-        { uint8_t _b8119[4];
-        _b8119[0] = (uint8_t)((pay[88]));
-        _b8119[1] = (uint8_t)((pay[89]));
-        _b8119[2] = (uint8_t)((pay[90]));
-        _b8119[3] = (uint8_t)((pay[91]));
-        hex_of(_b8119, 4, _s0); }
-        strcpy(_s1, _T10P733RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733Q rtab");
-        }
-        for (long _i8120 = 0; _i8120 < _T10P733CQ_N; _i8120++) {
-            b = _T10P733CQ[_i8120][0]; v = _T10P733CQ[_i8120][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228604: T10P733R: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((271913) <= (n) && (n) <= (271920)) {
-        off = (((n) - (271913)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R paylen");
-        }
-        if (((pay[4])) != (((((83) + (((2) * (off))))) & (255))) || ((pay[5])) != (76)) {
-            return failf("T10P733R counter");
-        }
-        { uint8_t _b8121[8];
-        _b8121[0] = (uint8_t)((pay[26]));
-        _b8121[1] = (uint8_t)((pay[27]));
-        _b8121[2] = (uint8_t)((pay[35]));
-        _b8121[3] = (uint8_t)((pay[43]));
-        _b8121[4] = (uint8_t)((pay[84]));
-        _b8121[5] = (uint8_t)((pay[85]));
-        _b8121[6] = (uint8_t)((pay[86]));
-        _b8121[7] = (uint8_t)((pay[87]));
-        hex_of(_b8121, 8, _s0); }
-        strcpy(_s1, _T10P733MR[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R mtab");
-        }
-        for (long _i8122 = 0; _i8122 < _T10P733CR_N; _i8122++) {
-            b = _T10P733CR[_i8122][0]; v = _T10P733CR[_i8122][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228618: T10P7340 singleton 88B (sig 5f628420) */
-    if ((n) == (272169)) {
+    /* T232429: T10P7751 singleton 92B (sig 050e0000) */
+    if ((n) == (286438)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P734S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7340 const");
-        }
-        printf("CLOSED T10P7340 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228623: T10P7341 singleton 92B (sig 4f000000) */
-    if ((n) == (272170)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P734S1);
+        strcpy(_s1, _T10P775S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7341 const");
+            return failf("T10P7751 const");
         }
-        printf("CLOSED T10P7341 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7751 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T228628: T10P734A: 16x92B sig 4f070000 const, raw lencode exact l16, M7 b48,49,50,84,85,86,87 */
-    if ((272171) <= (n) && (n) <= (272186)) {
-        off = (((n) - (272171)));
+    /* T232434: T10P775A: 4x92B sig dfc90000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((286439) <= (n) && (n) <= (286442)) {
+        off = (((n) - (286439)));
         if ((paylen) != (92)) {
-            return failf("T10P734A paylen");
+            return failf("T10P775A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P734A lencode");
+            return failf("T10P775A lencode");
         }
-        { uint8_t _b8123[7];
-        _b8123[0] = (uint8_t)((pay[48]));
-        _b8123[1] = (uint8_t)((pay[49]));
-        _b8123[2] = (uint8_t)((pay[50]));
-        _b8123[3] = (uint8_t)((pay[84]));
-        _b8123[4] = (uint8_t)((pay[85]));
-        _b8123[5] = (uint8_t)((pay[86]));
-        _b8123[6] = (uint8_t)((pay[87]));
-        hex_of(_b8123, 7, _s0); }
-        strcpy(_s1, _T10P734MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P734A mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MA + (off) * 6), 6) == 0))) {
+            return failf("T10P775A mtab");
         }
-        for (long _i8124 = 0; _i8124 < _T10P734CA_N; _i8124++) {
-            b = _T10P734CA[_i8124][0]; v = _T10P734CA[_i8124][1];
+        for (long _i3635 = 0; _i3635 < _T10P775CA_N; _i3635++) {
+            b = _T10P775CA[_i3635][0]; v = _T10P775CA[_i3635][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P734A const %ld", (long)(b));
+                return failf("T10P775A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P734A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P775A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228643: T10P734C: 10x92B sig 4f000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((272187) <= (n) && (n) <= (272196)) {
-        off = (((n) - (272187)));
-        if ((paylen) != (92)) {
-            return failf("T10P734C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P734C lencode");
-        }
-        { uint8_t _b8125[4];
-        _b8125[0] = (uint8_t)((pay[88]));
-        _b8125[1] = (uint8_t)((pay[89]));
-        _b8125[2] = (uint8_t)((pay[90]));
-        _b8125[3] = (uint8_t)((pay[91]));
-        hex_of(_b8125, 4, _s0); }
-        strcpy(_s1, _T10P734MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P734C mtab");
-        }
-        for (long _i8126 = 0; _i8126 < _T10P734CC_N; _i8126++) {
-            b = _T10P734CC[_i8126][0]; v = _T10P734CC[_i8126][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P734C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P734C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228657: T10P734Q: 64x92B sig 4f070000 const, raw lencode exact l16, M9 b55,56,57,58,59,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((272197) <= (n) && (n) <= (272260)) {
-        off = (((n) - (272197)));
-        if ((paylen) != (92)) {
-            return failf("T10P734Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P734Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8127[9];
-        _b8127[0] = (uint8_t)((pay[55]));
-        _b8127[1] = (uint8_t)((pay[56]));
-        _b8127[2] = (uint8_t)((pay[57]));
-        _b8127[3] = (uint8_t)((pay[58]));
-        _b8127[4] = (uint8_t)((pay[59]));
-        _b8127[5] = (uint8_t)((pay[84]));
-        _b8127[6] = (uint8_t)((pay[85]));
-        _b8127[7] = (uint8_t)((pay[86]));
-        _b8127[8] = (uint8_t)((pay[87]));
-        hex_of(_b8127, 9, _s0); }
-        strcpy(_s1, _T10P734MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P734Q mtab");
-        }
-        { uint8_t _b8128[4];
-        _b8128[0] = (uint8_t)((pay[88]));
-        _b8128[1] = (uint8_t)((pay[89]));
-        _b8128[2] = (uint8_t)((pay[90]));
-        _b8128[3] = (uint8_t)((pay[91]));
-        hex_of(_b8128, 4, _s0); }
-        strcpy(_s1, _T10P734RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P734Q rtab");
-        }
-        for (long _i8129 = 0; _i8129 < _T10P734CQ_N; _i8129++) {
-            b = _T10P734CQ[_i8129][0]; v = _T10P734CQ[_i8129][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P734Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P734Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228677: T10P734R: 256x92B sig 94740000 const, counter, M7 b56,57,58,84,85,86,87 + R9 b51,52,53,54,55,80,81,82,83 by row */
-    if ((272261) <= (n) && (n) <= (272516)) {
-        off = (((n) - (272261)));
-        if ((paylen) != (92)) {
-            return failf("T10P734R paylen");
-        }
-        if (((pay[4])) != (((((11) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((79) + ((off) >= (123)))) + ((off) >= (251))))) {
-            return failf("T10P734R counter");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8130[7];
-        _b8130[0] = (uint8_t)((pay[56]));
-        _b8130[1] = (uint8_t)((pay[57]));
-        _b8130[2] = (uint8_t)((pay[58]));
-        _b8130[3] = (uint8_t)((pay[84]));
-        _b8130[4] = (uint8_t)((pay[85]));
-        _b8130[5] = (uint8_t)((pay[86]));
-        _b8130[6] = (uint8_t)((pay[87]));
-        hex_of(_b8130, 7, _s0); }
-        strcpy(_s1, _T10P734MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P734R mtab");
-        }
-        { uint8_t _b8131[9];
-        _b8131[0] = (uint8_t)((pay[51]));
-        _b8131[1] = (uint8_t)((pay[52]));
-        _b8131[2] = (uint8_t)((pay[53]));
-        _b8131[3] = (uint8_t)((pay[54]));
-        _b8131[4] = (uint8_t)((pay[55]));
-        _b8131[5] = (uint8_t)((pay[80]));
-        _b8131[6] = (uint8_t)((pay[81]));
-        _b8131[7] = (uint8_t)((pay[82]));
-        _b8131[8] = (uint8_t)((pay[83]));
-        hex_of(_b8131, 9, _s0); }
-        strcpy(_s1, _T10P734RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P734R rtab");
-        }
-        for (long _i8132 = 0; _i8132 < _T10P734CR_N; _i8132++) {
-            b = _T10P734CR[_i8132][0]; v = _T10P734CR[_i8132][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P734R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P734R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228697: T10P7350 singleton 88B (sig 5f628420) */
-    if ((n) == (272517)) {
+    /* T232449: T10P775A2: IDENTICAL literal 92B (sig dfd00000) */
+    if ((286443) <= (n) && (n) <= (286443)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P735S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7350 const");
-        }
-        printf("CLOSED T10P7350 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228702: T10P7351 singleton 92B (sig 41000000) */
-    if ((n) == (272518)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P735S1);
+        strcpy(_s1, _T10P775SA2);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7351 const");
+            return failf("T10P775A2 const");
         }
-        printf("CLOSED T10P7351 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P775A2 N=%ld off=%ld\n", (long)(n), (long)(((n) - (286443))));
         return 0;
     }
 
-    /* T228707: T10P735A: 16x92B sig 12040000 const, raw lencode exact l16, M6 b13,14,84,85,86,87 */
-    if ((272519) <= (n) && (n) <= (272534)) {
-        off = (((n) - (272519)));
-        if ((paylen) != (92)) {
-            return failf("T10P735A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P735A lencode");
-        }
-        { uint8_t _b8133[6];
-        _b8133[0] = (uint8_t)((pay[13]));
-        _b8133[1] = (uint8_t)((pay[14]));
-        _b8133[2] = (uint8_t)((pay[84]));
-        _b8133[3] = (uint8_t)((pay[85]));
-        _b8133[4] = (uint8_t)((pay[86]));
-        _b8133[5] = (uint8_t)((pay[87]));
-        hex_of(_b8133, 6, _s0); }
-        strcpy(_s1, _T10P735MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735A mtab");
-        }
-        for (long _i8134 = 0; _i8134 < _T10P735CA_N; _i8134++) {
-            b = _T10P735CA[_i8134][0]; v = _T10P735CA[_i8134][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228722: T10P735C: 10x92B sig 93000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((272535) <= (n) && (n) <= (272544)) {
-        off = (((n) - (272535)));
-        if ((paylen) != (92)) {
-            return failf("T10P735C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P735C lencode");
-        }
-        { uint8_t _b8135[4];
-        _b8135[0] = (uint8_t)((pay[88]));
-        _b8135[1] = (uint8_t)((pay[89]));
-        _b8135[2] = (uint8_t)((pay[90]));
-        _b8135[3] = (uint8_t)((pay[91]));
-        hex_of(_b8135, 4, _s0); }
-        strcpy(_s1, _T10P735MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735C mtab");
-        }
-        for (long _i8136 = 0; _i8136 < _T10P735CC_N; _i8136++) {
-            b = _T10P735CC[_i8136][0]; v = _T10P735CC[_i8136][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228736: T10P735Q: 13x92B sig d30b0000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
-    if ((272545) <= (n) && (n) <= (272557)) {
-        off = (((n) - (272545)));
-        if ((paylen) != (92)) {
-            return failf("T10P735Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P735Q lencode");
-        }
-        { uint8_t _b8137[6];
-        _b8137[0] = (uint8_t)((pay[12]));
-        _b8137[1] = (uint8_t)((pay[13]));
-        _b8137[2] = (uint8_t)((pay[84]));
-        _b8137[3] = (uint8_t)((pay[85]));
-        _b8137[4] = (uint8_t)((pay[86]));
-        _b8137[5] = (uint8_t)((pay[87]));
-        hex_of(_b8137, 6, _s0); }
-        strcpy(_s1, _T10P735MQ[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735Q mtab");
-        }
-        for (long _i8138 = 0; _i8138 < _T10P735CQ_N; _i8138++) {
-            b = _T10P735CQ[_i8138][0]; v = _T10P735CQ[_i8138][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228751: T10P735Q2: 3x92B sig f30b0000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
-    if ((272558) <= (n) && (n) <= (272560)) {
-        off = (((n) - (272558)));
-        if ((paylen) != (92)) {
-            return failf("T10P735Q2 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P735Q2 lencode");
-        }
-        { uint8_t _b8139[6];
-        _b8139[0] = (uint8_t)((pay[12]));
-        _b8139[1] = (uint8_t)((pay[13]));
-        _b8139[2] = (uint8_t)((pay[84]));
-        _b8139[3] = (uint8_t)((pay[85]));
-        _b8139[4] = (uint8_t)((pay[86]));
-        _b8139[5] = (uint8_t)((pay[87]));
-        hex_of(_b8139, 6, _s0); }
-        strcpy(_s1, _T10P735MQ2[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735Q2 mtab");
-        }
-        for (long _i8140 = 0; _i8140 < _T10P735CQ2_N; _i8140++) {
-            b = _T10P735CQ2[_i8140][0]; v = _T10P735CQ2[_i8140][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735Q2 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228766: T10P735Q3: 13x92B sig d30b0000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
-    if ((272561) <= (n) && (n) <= (272573)) {
-        off = (((n) - (272561)));
-        if ((paylen) != (92)) {
-            return failf("T10P735Q3 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P735Q3 lencode");
-        }
-        { uint8_t _b8141[6];
-        _b8141[0] = (uint8_t)((pay[12]));
-        _b8141[1] = (uint8_t)((pay[13]));
-        _b8141[2] = (uint8_t)((pay[84]));
-        _b8141[3] = (uint8_t)((pay[85]));
-        _b8141[4] = (uint8_t)((pay[86]));
-        _b8141[5] = (uint8_t)((pay[87]));
-        hex_of(_b8141, 6, _s0); }
-        strcpy(_s1, _T10P735MQ3[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735Q3 mtab");
-        }
-        for (long _i8142 = 0; _i8142 < _T10P735CQ3_N; _i8142++) {
-            b = _T10P735CQ3[_i8142][0]; v = _T10P735CQ3[_i8142][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735Q3 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735Q3 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228781: T10P735Q4: 3x92B sig f30b0000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
-    if ((272574) <= (n) && (n) <= (272576)) {
-        off = (((n) - (272574)));
-        if ((paylen) != (92)) {
-            return failf("T10P735Q4 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P735Q4 lencode");
-        }
-        { uint8_t _b8143[6];
-        _b8143[0] = (uint8_t)((pay[12]));
-        _b8143[1] = (uint8_t)((pay[13]));
-        _b8143[2] = (uint8_t)((pay[84]));
-        _b8143[3] = (uint8_t)((pay[85]));
-        _b8143[4] = (uint8_t)((pay[86]));
-        _b8143[5] = (uint8_t)((pay[87]));
-        hex_of(_b8143, 6, _s0); }
-        strcpy(_s1, _T10P735MQ4[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735Q4 mtab");
-        }
-        for (long _i8144 = 0; _i8144 < _T10P735CQ4_N; _i8144++) {
-            b = _T10P735CQ4[_i8144][0]; v = _T10P735CQ4[_i8144][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735Q4 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228796: T10P735Q5: 13x92B sig d30b0000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
-    if ((272577) <= (n) && (n) <= (272589)) {
-        off = (((n) - (272577)));
-        if ((paylen) != (92)) {
-            return failf("T10P735Q5 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P735Q5 lencode");
-        }
-        { uint8_t _b8145[6];
-        _b8145[0] = (uint8_t)((pay[12]));
-        _b8145[1] = (uint8_t)((pay[13]));
-        _b8145[2] = (uint8_t)((pay[84]));
-        _b8145[3] = (uint8_t)((pay[85]));
-        _b8145[4] = (uint8_t)((pay[86]));
-        _b8145[5] = (uint8_t)((pay[87]));
-        hex_of(_b8145, 6, _s0); }
-        strcpy(_s1, _T10P735MQ5[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735Q5 mtab");
-        }
-        for (long _i8146 = 0; _i8146 < _T10P735CQ5_N; _i8146++) {
-            b = _T10P735CQ5[_i8146][0]; v = _T10P735CQ5[_i8146][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735Q5 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228811: T10P735Q6: 3x92B sig f30b0000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
-    if ((272590) <= (n) && (n) <= (272592)) {
-        off = (((n) - (272590)));
-        if ((paylen) != (92)) {
-            return failf("T10P735Q6 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P735Q6 lencode");
-        }
-        { uint8_t _b8147[6];
-        _b8147[0] = (uint8_t)((pay[12]));
-        _b8147[1] = (uint8_t)((pay[13]));
-        _b8147[2] = (uint8_t)((pay[84]));
-        _b8147[3] = (uint8_t)((pay[85]));
-        _b8147[4] = (uint8_t)((pay[86]));
-        _b8147[5] = (uint8_t)((pay[87]));
-        hex_of(_b8147, 6, _s0); }
-        strcpy(_s1, _T10P735MQ6[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735Q6 mtab");
-        }
-        for (long _i8148 = 0; _i8148 < _T10P735CQ6_N; _i8148++) {
-            b = _T10P735CQ6[_i8148][0]; v = _T10P735CQ6[_i8148][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735Q6 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228826: T10P735Q7: 13x92B sig d30b0000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
-    if ((272593) <= (n) && (n) <= (272605)) {
-        off = (((n) - (272593)));
-        if ((paylen) != (92)) {
-            return failf("T10P735Q7 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P735Q7 lencode");
-        }
-        { uint8_t _b8149[6];
-        _b8149[0] = (uint8_t)((pay[12]));
-        _b8149[1] = (uint8_t)((pay[13]));
-        _b8149[2] = (uint8_t)((pay[84]));
-        _b8149[3] = (uint8_t)((pay[85]));
-        _b8149[4] = (uint8_t)((pay[86]));
-        _b8149[5] = (uint8_t)((pay[87]));
-        hex_of(_b8149, 6, _s0); }
-        strcpy(_s1, _T10P735MQ7[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735Q7 mtab");
-        }
-        for (long _i8150 = 0; _i8150 < _T10P735CQ7_N; _i8150++) {
-            b = _T10P735CQ7[_i8150][0]; v = _T10P735CQ7[_i8150][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735Q7 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735Q7 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228841: T10P735Q8: 3x92B sig f30b0000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
-    if ((272606) <= (n) && (n) <= (272608)) {
-        off = (((n) - (272606)));
-        if ((paylen) != (92)) {
-            return failf("T10P735Q8 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P735Q8 lencode");
-        }
-        { uint8_t _b8151[6];
-        _b8151[0] = (uint8_t)((pay[12]));
-        _b8151[1] = (uint8_t)((pay[13]));
-        _b8151[2] = (uint8_t)((pay[84]));
-        _b8151[3] = (uint8_t)((pay[85]));
-        _b8151[4] = (uint8_t)((pay[86]));
-        _b8151[5] = (uint8_t)((pay[87]));
-        hex_of(_b8151, 6, _s0); }
-        strcpy(_s1, _T10P735MQ8[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735Q8 mtab");
-        }
-        for (long _i8152 = 0; _i8152 < _T10P735CQ8_N; _i8152++) {
-            b = _T10P735CQ8[_i8152][0]; v = _T10P735CQ8[_i8152][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735Q8 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228856: T10P735R: 208x92B sig d3830000 const, counter, M10 b20,21,22,23,24,25,80,81,82,83 + R6 b12,13,84,85,86,87 by row */
-    if ((272609) <= (n) && (n) <= (272816)) {
-        off = (((n) - (272609)));
-        if ((paylen) != (92)) {
-            return failf("T10P735R paylen");
-        }
-        if (((pay[4])) != (((((195) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((81) + ((off) >= (31)))) + ((off) >= (159))))) {
-            return failf("T10P735R counter");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8153[10];
-        _b8153[0] = (uint8_t)((pay[20]));
-        _b8153[1] = (uint8_t)((pay[21]));
-        _b8153[2] = (uint8_t)((pay[22]));
-        _b8153[3] = (uint8_t)((pay[23]));
-        _b8153[4] = (uint8_t)((pay[24]));
-        _b8153[5] = (uint8_t)((pay[25]));
-        _b8153[6] = (uint8_t)((pay[80]));
-        _b8153[7] = (uint8_t)((pay[81]));
-        _b8153[8] = (uint8_t)((pay[82]));
-        _b8153[9] = (uint8_t)((pay[83]));
-        hex_of(_b8153, 10, _s0); }
-        strcpy(_s1, _T10P735MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735R mtab");
-        }
-        { uint8_t _b8154[6];
-        _b8154[0] = (uint8_t)((pay[12]));
-        _b8154[1] = (uint8_t)((pay[13]));
-        _b8154[2] = (uint8_t)((pay[84]));
-        _b8154[3] = (uint8_t)((pay[85]));
-        _b8154[4] = (uint8_t)((pay[86]));
-        _b8154[5] = (uint8_t)((pay[87]));
-        hex_of(_b8154, 6, _s0); }
-        strcpy(_s1, _T10P735RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735R rtab");
-        }
-        for (long _i8155 = 0; _i8155 < _T10P735CR_N; _i8155++) {
-            b = _T10P735CR[_i8155][0]; v = _T10P735CR[_i8155][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P735R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P735R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228876: T10P7360 singleton 88B (sig b0c42841) */
-    if ((n) == (272865)) {
+    /* T232454: T10P775A3: IDENTICAL literal 92B (sig efd00000) */
+    if ((286444) <= (n) && (n) <= (286444)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P736S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7360 const");
-        }
-        printf("CLOSED T10P7360 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228881: T10P7361 singleton 92B (sig 90000000) */
-    if ((n) == (272866)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P736S1);
+        strcpy(_s1, _T10P775SA3);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7361 const");
+            return failf("T10P775A3 const");
         }
-        printf("CLOSED T10P7361 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P775A3 N=%ld off=%ld\n", (long)(n), (long)(((n) - (286444))));
         return 0;
     }
 
-    /* T228886: T10P736A: 16x92B sig 30080000 const, raw lencode exact l16, M7 b32,33,34,84,85,86,87 */
-    if ((272867) <= (n) && (n) <= (272882)) {
-        off = (((n) - (272867)));
+    /* T232459: T10P775A4: 6x92B sig ffd00000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((286445) <= (n) && (n) <= (286450)) {
+        off = (((n) - (286445)));
         if ((paylen) != (92)) {
-            return failf("T10P736A paylen");
+            return failf("T10P775A4 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P736A lencode");
+            return failf("T10P775A4 lencode");
         }
-        { uint8_t _b8156[7];
-        _b8156[0] = (uint8_t)((pay[32]));
-        _b8156[1] = (uint8_t)((pay[33]));
-        _b8156[2] = (uint8_t)((pay[34]));
-        _b8156[3] = (uint8_t)((pay[84]));
-        _b8156[4] = (uint8_t)((pay[85]));
-        _b8156[5] = (uint8_t)((pay[86]));
-        _b8156[6] = (uint8_t)((pay[87]));
-        hex_of(_b8156, 7, _s0); }
-        strcpy(_s1, _T10P736MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P736A mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MA4 + (off) * 6), 6) == 0))) {
+            return failf("T10P775A4 mtab");
         }
-        for (long _i8157 = 0; _i8157 < _T10P736CA_N; _i8157++) {
-            b = _T10P736CA[_i8157][0]; v = _T10P736CA[_i8157][1];
+        for (long _i3636 = 0; _i3636 < _T10P775CA4_N; _i3636++) {
+            b = _T10P775CA4[_i3636][0]; v = _T10P775CA4[_i3636][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P736A const %ld", (long)(b));
+                return failf("T10P775A4 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P736A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P775A4 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228901: T10P736C: 10x92B sig 90000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((272883) <= (n) && (n) <= (272892)) {
-        off = (((n) - (272883)));
+    /* T232474: T10P775A5: 4x92B sig 0fd10000 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((286451) <= (n) && (n) <= (286454)) {
+        off = (((n) - (286451)));
         if ((paylen) != (92)) {
-            return failf("T10P736C paylen");
+            return failf("T10P775A5 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P736C lencode");
+            return failf("T10P775A5 lencode");
         }
-        { uint8_t _b8158[4];
-        _b8158[0] = (uint8_t)((pay[88]));
-        _b8158[1] = (uint8_t)((pay[89]));
-        _b8158[2] = (uint8_t)((pay[90]));
-        _b8158[3] = (uint8_t)((pay[91]));
-        hex_of(_b8158, 4, _s0); }
-        strcpy(_s1, _T10P736MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P736C mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MA5 + (off) * 6), 6) == 0))) {
+            return failf("T10P775A5 mtab");
         }
-        for (long _i8159 = 0; _i8159 < _T10P736CC_N; _i8159++) {
-            b = _T10P736CC[_i8159][0]; v = _T10P736CC[_i8159][1];
+        for (long _i3637 = 0; _i3637 < _T10P775CA5_N; _i3637++) {
+            b = _T10P775CA5[_i3637][0]; v = _T10P775CA5[_i3637][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P736C const %ld", (long)(b));
+                return failf("T10P775A5 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P736C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P775A5 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228915: T10P736Q: 64x92B sig 500e0000 const, raw lencode exact l16, M8 b32,33,34,39,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((272893) <= (n) && (n) <= (272956)) {
-        off = (((n) - (272893)));
+    /* T232489: T10P775C: 10x92B sig 060e0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((286455) <= (n) && (n) <= (286464)) {
+        off = (((n) - (286455)));
         if ((paylen) != (92)) {
-            return failf("T10P736Q paylen");
+            return failf("T10P775C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P736Q lencode");
+            return failf("T10P775C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P775MC + (off) * 4), 4) == 0))) {
+            return failf("T10P775C mtab");
+        }
+        for (long _i3638 = 0; _i3638 < _T10P775CC_N; _i3638++) {
+            b = _T10P775CC[_i3638][0]; v = _T10P775CC[_i3638][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232503: T10P775Q: 6x92B sig 26b20000 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((286465) <= (n) && (n) <= (286470)) {
+        off = (((n) - (286465)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ + (off) * 8), 8) == 0))) {
+            return failf("T10P775Q mtab");
+        }
+        for (long _i3639 = 0; _i3639 < _T10P775CQ_N; _i3639++) {
+            b = _T10P775CQ[_i3639][0]; v = _T10P775CQ[_i3639][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232518: T10P775Q2: 7x92B sig 46b20000 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
+    if ((286471) <= (n) && (n) <= (286477)) {
+        off = (((n) - (286471)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ2 + (off) * 7), 7) == 0))) {
+            return failf("T10P775Q2 mtab");
+        }
+        for (long _i3640 = 0; _i3640 < _T10P775CQ2_N; _i3640++) {
+            b = _T10P775CQ2[_i3640][0]; v = _T10P775CQ2[_i3640][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232533: T10P775Q3: 3x92B sig 66b50000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((286478) <= (n) && (n) <= (286480)) {
+        off = (((n) - (286478)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q3 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q3 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ3 + (off) * 6), 6) == 0))) {
+            return failf("T10P775Q3 mtab");
+        }
+        for (long _i3641 = 0; _i3641 < _T10P775CQ3_N; _i3641++) {
+            b = _T10P775CQ3[_i3641][0]; v = _T10P775CQ3[_i3641][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q3 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232548: T10P775Q4: 6x92B sig 26b20000 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((286481) <= (n) && (n) <= (286486)) {
+        off = (((n) - (286481)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q4 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q4 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ4 + (off) * 8), 8) == 0))) {
+            return failf("T10P775Q4 mtab");
+        }
+        for (long _i3642 = 0; _i3642 < _T10P775CQ4_N; _i3642++) {
+            b = _T10P775CQ4[_i3642][0]; v = _T10P775CQ4[_i3642][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q4 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232563: T10P775Q5: 7x92B sig 46b20000 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
+    if ((286487) <= (n) && (n) <= (286493)) {
+        off = (((n) - (286487)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q5 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q5 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ5 + (off) * 7), 7) == 0))) {
+            return failf("T10P775Q5 mtab");
+        }
+        for (long _i3643 = 0; _i3643 < _T10P775CQ5_N; _i3643++) {
+            b = _T10P775CQ5[_i3643][0]; v = _T10P775CQ5[_i3643][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q5 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232578: T10P775Q6: 3x92B sig 66b50000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((286494) <= (n) && (n) <= (286496)) {
+        off = (((n) - (286494)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q6 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q6 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ6 + (off) * 6), 6) == 0))) {
+            return failf("T10P775Q6 mtab");
+        }
+        for (long _i3644 = 0; _i3644 < _T10P775CQ6_N; _i3644++) {
+            b = _T10P775CQ6[_i3644][0]; v = _T10P775CQ6[_i3644][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q6 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232593: T10P775Q7: 6x92B sig 26b20000 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((286497) <= (n) && (n) <= (286502)) {
+        off = (((n) - (286497)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q7 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q7 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ7 + (off) * 8), 8) == 0))) {
+            return failf("T10P775Q7 mtab");
+        }
+        for (long _i3645 = 0; _i3645 < _T10P775CQ7_N; _i3645++) {
+            b = _T10P775CQ7[_i3645][0]; v = _T10P775CQ7[_i3645][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q7 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q7 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232608: T10P775Q8: 7x92B sig 46b20000 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
+    if ((286503) <= (n) && (n) <= (286509)) {
+        off = (((n) - (286503)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q8 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q8 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ8 + (off) * 7), 7) == 0))) {
+            return failf("T10P775Q8 mtab");
+        }
+        for (long _i3646 = 0; _i3646 < _T10P775CQ8_N; _i3646++) {
+            b = _T10P775CQ8[_i3646][0]; v = _T10P775CQ8[_i3646][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q8 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232623: T10P775Q9: 3x92B sig 66b50000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((286510) <= (n) && (n) <= (286512)) {
+        off = (((n) - (286510)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q9 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q9 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ9 + (off) * 6), 6) == 0))) {
+            return failf("T10P775Q9 mtab");
+        }
+        for (long _i3647 = 0; _i3647 < _T10P775CQ9_N; _i3647++) {
+            b = _T10P775CQ9[_i3647][0]; v = _T10P775CQ9[_i3647][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q9 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q9 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232638: T10P775Q10: 6x92B sig 26b20000 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((286513) <= (n) && (n) <= (286518)) {
+        off = (((n) - (286513)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q10 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q10 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ10 + (off) * 8), 8) == 0))) {
+            return failf("T10P775Q10 mtab");
+        }
+        for (long _i3648 = 0; _i3648 < _T10P775CQ10_N; _i3648++) {
+            b = _T10P775CQ10[_i3648][0]; v = _T10P775CQ10[_i3648][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q10 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q10 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232653: T10P775Q11: 7x92B sig 46b20000 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
+    if ((286519) <= (n) && (n) <= (286525)) {
+        off = (((n) - (286519)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q11 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q11 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ11 + (off) * 7), 7) == 0))) {
+            return failf("T10P775Q11 mtab");
+        }
+        for (long _i3649 = 0; _i3649 < _T10P775CQ11_N; _i3649++) {
+            b = _T10P775CQ11[_i3649][0]; v = _T10P775CQ11[_i3649][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q11 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q11 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232668: T10P775Q12: 3x92B sig 66b50000 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((286526) <= (n) && (n) <= (286528)) {
+        off = (((n) - (286526)));
+        if ((paylen) != (92)) {
+            return failf("T10P775Q12 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775Q12 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MQ12 + (off) * 6), 6) == 0))) {
+            return failf("T10P775Q12 mtab");
+        }
+        for (long _i3650 = 0; _i3650 < _T10P775CQ12_N; _i3650++) {
+            b = _T10P775CQ12[_i3650][0]; v = _T10P775CQ12[_i3650][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P775Q12 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P775Q12 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232683: T10P775R: 256x92B sig multi(3) const, raw lencode exact l16, M8 b20,21,22,23,84,85,86,87 + R10 b0,1,12,13,14,15,80,81,82,83 by row */
+    if ((286529) <= (n) && (n) <= (286784)) {
+        off = (((n) - (286529)));
+        if ((paylen) != (92)) {
+            return failf("T10P775R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P775R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8160[8];
-        _b8160[0] = (uint8_t)((pay[32]));
-        _b8160[1] = (uint8_t)((pay[33]));
-        _b8160[2] = (uint8_t)((pay[34]));
-        _b8160[3] = (uint8_t)((pay[39]));
-        _b8160[4] = (uint8_t)((pay[84]));
-        _b8160[5] = (uint8_t)((pay[85]));
-        _b8160[6] = (uint8_t)((pay[86]));
-        _b8160[7] = (uint8_t)((pay[87]));
-        hex_of(_b8160, 8, _s0); }
-        strcpy(_s1, _T10P736MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P736Q mtab");
+        _s0[0] = (uint8_t)((pay[20]));
+        _s0[1] = (uint8_t)((pay[21]));
+        _s0[2] = (uint8_t)((pay[22]));
+        _s0[3] = (uint8_t)((pay[23]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P775MR + (m) * 8), 8) == 0))) {
+            return failf("T10P775R mtab");
         }
-        { uint8_t _b8161[4];
-        _b8161[0] = (uint8_t)((pay[88]));
-        _b8161[1] = (uint8_t)((pay[89]));
-        _b8161[2] = (uint8_t)((pay[90]));
-        _b8161[3] = (uint8_t)((pay[91]));
-        hex_of(_b8161, 4, _s0); }
-        strcpy(_s1, _T10P736RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P736Q rtab");
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[12]));
+        _s0[3] = (uint8_t)((pay[13]));
+        _s0[4] = (uint8_t)((pay[14]));
+        _s0[5] = (uint8_t)((pay[15]));
+        _s0[6] = (uint8_t)((pay[80]));
+        _s0[7] = (uint8_t)((pay[81]));
+        _s0[8] = (uint8_t)((pay[82]));
+        _s0[9] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P775RR + (q) * 10), 10) == 0))) {
+            return failf("T10P775R rtab");
         }
-        for (long _i8162 = 0; _i8162 < _T10P736CQ_N; _i8162++) {
-            b = _T10P736CQ[_i8162][0]; v = _T10P736CQ[_i8162][1];
+        for (long _i3651 = 0; _i3651 < _T10P775CR_N; _i3651++) {
+            b = _T10P775CR[_i3651][0]; v = _T10P775CR[_i3651][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P736Q const %ld", (long)(b));
+                return failf("T10P775R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P736Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P775R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T228934: T10P736R: 256x92B sig 50860000 const, counter, M8 b44,45,46,47,80,81,82,83 + R8 b32,33,34,39,84,85,86,87 by row */
-    if ((272957) <= (n) && (n) <= (273212)) {
-        off = (((n) - (272957)));
-        if ((paylen) != (92)) {
-            return failf("T10P736R paylen");
-        }
-        if (((pay[4])) != (((((123) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((84) + ((off) >= (67)))) + ((off) >= (195))))) {
-            return failf("T10P736R counter");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8163[8];
-        _b8163[0] = (uint8_t)((pay[44]));
-        _b8163[1] = (uint8_t)((pay[45]));
-        _b8163[2] = (uint8_t)((pay[46]));
-        _b8163[3] = (uint8_t)((pay[47]));
-        _b8163[4] = (uint8_t)((pay[80]));
-        _b8163[5] = (uint8_t)((pay[81]));
-        _b8163[6] = (uint8_t)((pay[82]));
-        _b8163[7] = (uint8_t)((pay[83]));
-        hex_of(_b8163, 8, _s0); }
-        strcpy(_s1, _T10P736MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P736R mtab");
-        }
-        { uint8_t _b8164[8];
-        _b8164[0] = (uint8_t)((pay[32]));
-        _b8164[1] = (uint8_t)((pay[33]));
-        _b8164[2] = (uint8_t)((pay[34]));
-        _b8164[3] = (uint8_t)((pay[39]));
-        _b8164[4] = (uint8_t)((pay[84]));
-        _b8164[5] = (uint8_t)((pay[85]));
-        _b8164[6] = (uint8_t)((pay[86]));
-        _b8164[7] = (uint8_t)((pay[87]));
-        hex_of(_b8164, 8, _s0); }
-        strcpy(_s1, _T10P736RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P736R rtab");
-        }
-        for (long _i8165 = 0; _i8165 < _T10P736CR_N; _i8165++) {
-            b = _T10P736CR[_i8165][0]; v = _T10P736CR[_i8165][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P736R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P736R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228953: T10P7370 singleton 88B (sig b0062f41) */
-    if ((n) == (273213)) {
+    /* T232704: T10P7760 singleton 92B (sig 07000000) */
+    if ((n) == (286785)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P737S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7370 const");
-        }
-        printf("CLOSED T10P7370 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T228958: T10P7371 singleton 92B (sig 90000000) */
-    if ((n) == (273214)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P737S1);
+        strcpy(_s1, _T10P776S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7371 const");
+            return failf("T10P7760 const");
         }
-        printf("CLOSED T10P7371 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7760 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T228963: T10P737A: 16x92B sig f00b0000 const, raw lencode exact l16, M7 b52,53,54,84,85,86,87 */
-    if ((273215) <= (n) && (n) <= (273230)) {
-        off = (((n) - (273215)));
-        if ((paylen) != (92)) {
-            return failf("T10P737A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P737A lencode");
-        }
-        { uint8_t _b8166[7];
-        _b8166[0] = (uint8_t)((pay[52]));
-        _b8166[1] = (uint8_t)((pay[53]));
-        _b8166[2] = (uint8_t)((pay[54]));
-        _b8166[3] = (uint8_t)((pay[84]));
-        _b8166[4] = (uint8_t)((pay[85]));
-        _b8166[5] = (uint8_t)((pay[86]));
-        _b8166[6] = (uint8_t)((pay[87]));
-        hex_of(_b8166, 7, _s0); }
-        strcpy(_s1, _T10P737MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737A mtab");
-        }
-        for (long _i8167 = 0; _i8167 < _T10P737CA_N; _i8167++) {
-            b = _T10P737CA[_i8167][0]; v = _T10P737CA[_i8167][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228978: T10P737C: 10x92B sig 90000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((273231) <= (n) && (n) <= (273240)) {
-        off = (((n) - (273231)));
-        if ((paylen) != (92)) {
-            return failf("T10P737C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P737C lencode");
-        }
-        { uint8_t _b8168[4];
-        _b8168[0] = (uint8_t)((pay[88]));
-        _b8168[1] = (uint8_t)((pay[89]));
-        _b8168[2] = (uint8_t)((pay[90]));
-        _b8168[3] = (uint8_t)((pay[91]));
-        hex_of(_b8168, 4, _s0); }
-        strcpy(_s1, _T10P737MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737C mtab");
-        }
-        for (long _i8169 = 0; _i8169 < _T10P737CC_N; _i8169++) {
-            b = _T10P737CC[_i8169][0]; v = _T10P737CC[_i8169][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T228992: T10P737Q: 64x92B sig 03090000 const, raw lencode exact l16, M7 b56,57,58,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((273241) <= (n) && (n) <= (273304)) {
-        off = (((n) - (273241)));
-        if ((paylen) != (92)) {
-            return failf("T10P737Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P737Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8170[7];
-        _b8170[0] = (uint8_t)((pay[56]));
-        _b8170[1] = (uint8_t)((pay[57]));
-        _b8170[2] = (uint8_t)((pay[58]));
-        _b8170[3] = (uint8_t)((pay[84]));
-        _b8170[4] = (uint8_t)((pay[85]));
-        _b8170[5] = (uint8_t)((pay[86]));
-        _b8170[6] = (uint8_t)((pay[87]));
-        hex_of(_b8170, 7, _s0); }
-        strcpy(_s1, _T10P737MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737Q mtab");
-        }
-        { uint8_t _b8171[4];
-        _b8171[0] = (uint8_t)((pay[88]));
-        _b8171[1] = (uint8_t)((pay[89]));
-        _b8171[2] = (uint8_t)((pay[90]));
-        _b8171[3] = (uint8_t)((pay[91]));
-        hex_of(_b8171, 4, _s0); }
-        strcpy(_s1, _T10P737RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737Q rtab");
-        }
-        for (long _i8172 = 0; _i8172 < _T10P737CQ_N; _i8172++) {
-            b = _T10P737CQ[_i8172][0]; v = _T10P737CQ[_i8172][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229011: T10P737R: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273305) <= (n) && (n) <= (273310)) {
-        off = (((n) - (273305)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R paylen");
-        }
-        if (((pay[4])) != (((((51) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R counter");
-        }
-        { uint8_t _b8173[6];
-        _b8173[0] = (uint8_t)((pay[10]));
-        _b8173[1] = (uint8_t)((pay[11]));
-        _b8173[2] = (uint8_t)((pay[84]));
-        _b8173[3] = (uint8_t)((pay[85]));
-        _b8173[4] = (uint8_t)((pay[86]));
-        _b8173[5] = (uint8_t)((pay[87]));
-        hex_of(_b8173, 6, _s0); }
-        strcpy(_s1, _T10P737MR[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R mtab");
-        }
-        for (long _i8174 = 0; _i8174 < _T10P737CR_N; _i8174++) {
-            b = _T10P737CR[_i8174][0]; v = _T10P737CR[_i8174][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229025: T10P7380 singleton 88B (sig b0060f43) */
-    if ((n) == (273561)) {
+    /* T232709: T10P7761 singleton 92B (sig 120b0000) */
+    if ((n) == (286786)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P738S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7380 const");
-        }
-        printf("CLOSED T10P7380 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T229030: T10P7381 singleton 92B (sig 95000000) */
-    if ((n) == (273562)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P738S1);
+        strcpy(_s1, _T10P776S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7381 const");
+            return failf("T10P7761 const");
         }
-        printf("CLOSED T10P7381 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7761 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T229035: T10P738A: 16x92B sig f50b0000 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
-    if ((273563) <= (n) && (n) <= (273578)) {
-        off = (((n) - (273563)));
+    /* T232714: T10P776A: 16x92B sig 12b10000 const, raw lencode exact l16, M7 b32,33,34,84,85,86,87 */
+    if ((286787) <= (n) && (n) <= (286802)) {
+        off = (((n) - (286787)));
         if ((paylen) != (92)) {
-            return failf("T10P738A paylen");
+            return failf("T10P776A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P738A lencode");
+            return failf("T10P776A lencode");
         }
-        { uint8_t _b8175[8];
-        _b8175[0] = (uint8_t)((pay[12]));
-        _b8175[1] = (uint8_t)((pay[13]));
-        _b8175[2] = (uint8_t)((pay[14]));
-        _b8175[3] = (uint8_t)((pay[15]));
-        _b8175[4] = (uint8_t)((pay[84]));
-        _b8175[5] = (uint8_t)((pay[85]));
-        _b8175[6] = (uint8_t)((pay[86]));
-        _b8175[7] = (uint8_t)((pay[87]));
-        hex_of(_b8175, 8, _s0); }
-        strcpy(_s1, _T10P738MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P738A mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P776MA + (off) * 7), 7) == 0))) {
+            return failf("T10P776A mtab");
         }
-        for (long _i8176 = 0; _i8176 < _T10P738CA_N; _i8176++) {
-            b = _T10P738CA[_i8176][0]; v = _T10P738CA[_i8176][1];
+        for (long _i3652 = 0; _i3652 < _T10P776CA_N; _i3652++) {
+            b = _T10P776CA[_i3652][0]; v = _T10P776CA[_i3652][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P738A const %ld", (long)(b));
+                return failf("T10P776A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P738A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P776A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229050: T10P738C: 10x92B sig 8f000000 const, raw lencode exact l16, M5 b18,88,89,90,91 */
-    if ((273579) <= (n) && (n) <= (273588)) {
-        off = (((n) - (273579)));
+    /* T232729: T10P776C: 10x92B sig 120b0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((286803) <= (n) && (n) <= (286812)) {
+        off = (((n) - (286803)));
         if ((paylen) != (92)) {
-            return failf("T10P738C paylen");
+            return failf("T10P776C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P738C lencode");
+            return failf("T10P776C lencode");
         }
-        { uint8_t _b8177[5];
-        _b8177[0] = (uint8_t)((pay[18]));
-        _b8177[1] = (uint8_t)((pay[88]));
-        _b8177[2] = (uint8_t)((pay[89]));
-        _b8177[3] = (uint8_t)((pay[90]));
-        _b8177[4] = (uint8_t)((pay[91]));
-        hex_of(_b8177, 5, _s0); }
-        strcpy(_s1, _T10P738MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P738C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P776MC + (off) * 4), 4) == 0))) {
+            return failf("T10P776C mtab");
         }
-        for (long _i8178 = 0; _i8178 < _T10P738CC_N; _i8178++) {
-            b = _T10P738CC[_i8178][0]; v = _T10P738CC[_i8178][1];
+        for (long _i3653 = 0; _i3653 < _T10P776CC_N; _i3653++) {
+            b = _T10P776CC[_i3653][0]; v = _T10P776CC[_i3653][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P738C const %ld", (long)(b));
+                return failf("T10P776C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P738C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P776C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229065: T10P738Q: 64x92B sig 6f080000 const, raw lencode exact l16, M8 b24,25,26,27,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((273589) <= (n) && (n) <= (273652)) {
-        off = (((n) - (273589)));
+    /* T232743: T10P776Q: 64x92B sig 12a90000 const, raw lencode exact l16, M7 b32,33,39,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((286813) <= (n) && (n) <= (286876)) {
+        off = (((n) - (286813)));
         if ((paylen) != (92)) {
-            return failf("T10P738Q paylen");
+            return failf("T10P776Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P738Q lencode");
+            return failf("T10P776Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8179[8];
-        _b8179[0] = (uint8_t)((pay[24]));
-        _b8179[1] = (uint8_t)((pay[25]));
-        _b8179[2] = (uint8_t)((pay[26]));
-        _b8179[3] = (uint8_t)((pay[27]));
-        _b8179[4] = (uint8_t)((pay[84]));
-        _b8179[5] = (uint8_t)((pay[85]));
-        _b8179[6] = (uint8_t)((pay[86]));
-        _b8179[7] = (uint8_t)((pay[87]));
-        hex_of(_b8179, 8, _s0); }
-        strcpy(_s1, _T10P738MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P738Q mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[39]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P776MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P776Q mtab");
         }
-        { uint8_t _b8180[4];
-        _b8180[0] = (uint8_t)((pay[88]));
-        _b8180[1] = (uint8_t)((pay[89]));
-        _b8180[2] = (uint8_t)((pay[90]));
-        _b8180[3] = (uint8_t)((pay[91]));
-        hex_of(_b8180, 4, _s0); }
-        strcpy(_s1, _T10P738RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P738Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P776RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P776Q rtab");
         }
-        for (long _i8181 = 0; _i8181 < _T10P738CQ_N; _i8181++) {
-            b = _T10P738CQ[_i8181][0]; v = _T10P738CQ[_i8181][1];
+        for (long _i3654 = 0; _i3654 < _T10P776CQ_N; _i3654++) {
+            b = _T10P776CQ[_i3654][0]; v = _T10P776CQ[_i3654][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P738Q const %ld", (long)(b));
+                return failf("T10P776Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P738Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P776Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229084: T10P738R: 256x92B sig 2f860000 const, counter, M7 b32,33,34,84,85,86,87 + R8 b24,25,26,27,80,81,82,83 by row */
-    if ((273653) <= (n) && (n) <= (273908)) {
-        off = (((n) - (273653)));
+    /* T232762: T10P776R: 256x92B sig 12090b00 const, counter, M7 b44,45,46,80,81,82,83 + R6 b36,37,84,85,86,87 by row */
+    if ((286877) <= (n) && (n) <= (287132)) {
+        off = (((n) - (286877)));
         if ((paylen) != (92)) {
-            return failf("T10P738R paylen");
+            return failf("T10P776R paylen");
         }
-        if (((pay[4])) != (((((235) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((89) + ((off) >= (11)))) + ((off) >= (139))))) {
-            return failf("T10P738R counter");
+        if (((pay[4])) != (((((59) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((193) + ((off) >= (99)))) + ((off) >= (227))))) {
+            return failf("T10P776R counter");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8182[7];
-        _b8182[0] = (uint8_t)((pay[32]));
-        _b8182[1] = (uint8_t)((pay[33]));
-        _b8182[2] = (uint8_t)((pay[34]));
-        _b8182[3] = (uint8_t)((pay[84]));
-        _b8182[4] = (uint8_t)((pay[85]));
-        _b8182[5] = (uint8_t)((pay[86]));
-        _b8182[6] = (uint8_t)((pay[87]));
-        hex_of(_b8182, 7, _s0); }
-        strcpy(_s1, _T10P738MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P738R mtab");
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P776MR + (m) * 7), 7) == 0))) {
+            return failf("T10P776R mtab");
         }
-        { uint8_t _b8183[8];
-        _b8183[0] = (uint8_t)((pay[24]));
-        _b8183[1] = (uint8_t)((pay[25]));
-        _b8183[2] = (uint8_t)((pay[26]));
-        _b8183[3] = (uint8_t)((pay[27]));
-        _b8183[4] = (uint8_t)((pay[80]));
-        _b8183[5] = (uint8_t)((pay[81]));
-        _b8183[6] = (uint8_t)((pay[82]));
-        _b8183[7] = (uint8_t)((pay[83]));
-        hex_of(_b8183, 8, _s0); }
-        strcpy(_s1, _T10P738RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P738R rtab");
+        _s0[0] = (uint8_t)((pay[36]));
+        _s0[1] = (uint8_t)((pay[37]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P776RR + (q) * 6), 6) == 0))) {
+            return failf("T10P776R rtab");
         }
-        for (long _i8184 = 0; _i8184 < _T10P738CR_N; _i8184++) {
-            b = _T10P738CR[_i8184][0]; v = _T10P738CR[_i8184][1];
+        for (long _i3655 = 0; _i3655 < _T10P776CR_N; _i3655++) {
+            b = _T10P776CR[_i3655][0]; v = _T10P776CR[_i3655][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P738R const %ld", (long)(b));
+                return failf("T10P776R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P738R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P776R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229103: T10P7390 singleton 88B (sig af060f43) */
-    if ((n) == (273909)) {
+    /* T232781: T10P7770 singleton 92B (sig 06000000) */
+    if ((n) == (287133)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P739S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7390 const");
-        }
-        printf("CLOSED T10P7390 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T229108: T10P7391 singleton 92B (sig 8f000000) */
-    if ((n) == (273910)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P739S1);
+        strcpy(_s1, _T10P777S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7391 const");
+            return failf("T10P7770 const");
         }
-        printf("CLOSED T10P7391 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7770 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T229113: T10P739A: 16x92B sig ef0c0000 const, raw lencode exact l16, M6 b32,39,84,85,86,87 */
-    if ((273911) <= (n) && (n) <= (273926)) {
-        off = (((n) - (273911)));
-        if ((paylen) != (92)) {
-            return failf("T10P739A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P739A lencode");
-        }
-        { uint8_t _b8185[6];
-        _b8185[0] = (uint8_t)((pay[32]));
-        _b8185[1] = (uint8_t)((pay[39]));
-        _b8185[2] = (uint8_t)((pay[84]));
-        _b8185[3] = (uint8_t)((pay[85]));
-        _b8185[4] = (uint8_t)((pay[86]));
-        _b8185[5] = (uint8_t)((pay[87]));
-        hex_of(_b8185, 6, _s0); }
-        strcpy(_s1, _T10P739MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P739A mtab");
-        }
-        for (long _i8186 = 0; _i8186 < _T10P739CA_N; _i8186++) {
-            b = _T10P739CA[_i8186][0]; v = _T10P739CA[_i8186][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P739A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P739A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229128: T10P739C: 10x92B sig 8f000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((273927) <= (n) && (n) <= (273936)) {
-        off = (((n) - (273927)));
-        if ((paylen) != (92)) {
-            return failf("T10P739C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P739C lencode");
-        }
-        { uint8_t _b8187[4];
-        _b8187[0] = (uint8_t)((pay[88]));
-        _b8187[1] = (uint8_t)((pay[89]));
-        _b8187[2] = (uint8_t)((pay[90]));
-        _b8187[3] = (uint8_t)((pay[91]));
-        hex_of(_b8187, 4, _s0); }
-        strcpy(_s1, _T10P739MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P739C mtab");
-        }
-        for (long _i8188 = 0; _i8188 < _T10P739CC_N; _i8188++) {
-            b = _T10P739CC[_i8188][0]; v = _T10P739CC[_i8188][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P739C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P739C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229142: T10P739Q: 64x92B sig 2f0a0000 const, raw lencode exact l16, M8 b44,45,46,47,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((273937) <= (n) && (n) <= (274000)) {
-        off = (((n) - (273937)));
-        if ((paylen) != (92)) {
-            return failf("T10P739Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P739Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8189[8];
-        _b8189[0] = (uint8_t)((pay[44]));
-        _b8189[1] = (uint8_t)((pay[45]));
-        _b8189[2] = (uint8_t)((pay[46]));
-        _b8189[3] = (uint8_t)((pay[47]));
-        _b8189[4] = (uint8_t)((pay[84]));
-        _b8189[5] = (uint8_t)((pay[85]));
-        _b8189[6] = (uint8_t)((pay[86]));
-        _b8189[7] = (uint8_t)((pay[87]));
-        hex_of(_b8189, 8, _s0); }
-        strcpy(_s1, _T10P739MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P739Q mtab");
-        }
-        { uint8_t _b8190[4];
-        _b8190[0] = (uint8_t)((pay[88]));
-        _b8190[1] = (uint8_t)((pay[89]));
-        _b8190[2] = (uint8_t)((pay[90]));
-        _b8190[3] = (uint8_t)((pay[91]));
-        hex_of(_b8190, 4, _s0); }
-        strcpy(_s1, _T10P739RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P739Q rtab");
-        }
-        for (long _i8191 = 0; _i8191 < _T10P739CQ_N; _i8191++) {
-            b = _T10P739CQ[_i8191][0]; v = _T10P739CQ[_i8191][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P739Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P739Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229161: T10P739R: 256x92B sig 2f820000 const, counter, M10 b43,51,52,53,54,55,84,85,86,87 + R8 b44,45,46,47,80,81,82,83 by row */
-    if ((274001) <= (n) && (n) <= (274256)) {
-        off = (((n) - (274001)));
-        if ((paylen) != (92)) {
-            return failf("T10P739R paylen");
-        }
-        if (((pay[4])) != (((((163) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((92) + ((off) >= (47)))) + ((off) >= (175))))) {
-            return failf("T10P739R counter");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8192[10];
-        _b8192[0] = (uint8_t)((pay[43]));
-        _b8192[1] = (uint8_t)((pay[51]));
-        _b8192[2] = (uint8_t)((pay[52]));
-        _b8192[3] = (uint8_t)((pay[53]));
-        _b8192[4] = (uint8_t)((pay[54]));
-        _b8192[5] = (uint8_t)((pay[55]));
-        _b8192[6] = (uint8_t)((pay[84]));
-        _b8192[7] = (uint8_t)((pay[85]));
-        _b8192[8] = (uint8_t)((pay[86]));
-        _b8192[9] = (uint8_t)((pay[87]));
-        hex_of(_b8192, 10, _s0); }
-        strcpy(_s1, _T10P739MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P739R mtab");
-        }
-        { uint8_t _b8193[8];
-        _b8193[0] = (uint8_t)((pay[44]));
-        _b8193[1] = (uint8_t)((pay[45]));
-        _b8193[2] = (uint8_t)((pay[46]));
-        _b8193[3] = (uint8_t)((pay[47]));
-        _b8193[4] = (uint8_t)((pay[80]));
-        _b8193[5] = (uint8_t)((pay[81]));
-        _b8193[6] = (uint8_t)((pay[82]));
-        _b8193[7] = (uint8_t)((pay[83]));
-        hex_of(_b8193, 8, _s0); }
-        strcpy(_s1, _T10P739RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P739R rtab");
-        }
-        for (long _i8194 = 0; _i8194 < _T10P739CR_N; _i8194++) {
-            b = _T10P739CR[_i8194][0]; v = _T10P739CR[_i8194][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P739R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P739R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229181: T10P7400 singleton 88B (sig 4fd81e43) */
-    if ((n) == (274257)) {
+    /* T232786: T10P7771 singleton 92B (sig 120b0000) */
+    if ((n) == (287134)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P740S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7400 const");
-        }
-        printf("CLOSED T10P7400 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T229186: T10P7401 singleton 92B (sig 8f000000) */
-    if ((n) == (274258)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P740S1);
+        strcpy(_s1, _T10P777S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7401 const");
+            return failf("T10P7771 const");
         }
-        printf("CLOSED T10P7401 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7771 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T229191: T10P740A: 16x92B sig f1080000 const, raw lencode exact l16, M8 b56,57,58,59,84,85,86,87 */
-    if ((274259) <= (n) && (n) <= (274274)) {
-        off = (((n) - (274259)));
+    /* T232791: T10P777A: 16x92B sig b2b40000 const, raw lencode exact l16, M7 b52,53,54,84,85,86,87 */
+    if ((287135) <= (n) && (n) <= (287150)) {
+        off = (((n) - (287135)));
         if ((paylen) != (92)) {
-            return failf("T10P740A paylen");
+            return failf("T10P777A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P740A lencode");
+            return failf("T10P777A lencode");
         }
-        { uint8_t _b8195[8];
-        _b8195[0] = (uint8_t)((pay[56]));
-        _b8195[1] = (uint8_t)((pay[57]));
-        _b8195[2] = (uint8_t)((pay[58]));
-        _b8195[3] = (uint8_t)((pay[59]));
-        _b8195[4] = (uint8_t)((pay[84]));
-        _b8195[5] = (uint8_t)((pay[85]));
-        _b8195[6] = (uint8_t)((pay[86]));
-        _b8195[7] = (uint8_t)((pay[87]));
-        hex_of(_b8195, 8, _s0); }
-        strcpy(_s1, _T10P740MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740A mtab");
+        _s0[0] = (uint8_t)((pay[52]));
+        _s0[1] = (uint8_t)((pay[53]));
+        _s0[2] = (uint8_t)((pay[54]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P777MA + (off) * 7), 7) == 0))) {
+            return failf("T10P777A mtab");
         }
-        for (long _i8196 = 0; _i8196 < _T10P740CA_N; _i8196++) {
-            b = _T10P740CA[_i8196][0]; v = _T10P740CA[_i8196][1];
+        for (long _i3656 = 0; _i3656 < _T10P777CA_N; _i3656++) {
+            b = _T10P777CA[_i3656][0]; v = _T10P777CA[_i3656][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P740A const %ld", (long)(b));
+                return failf("T10P777A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P740A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P777A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229206: T10P740C: 10x92B sig 8a000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((274275) <= (n) && (n) <= (274284)) {
-        off = (((n) - (274275)));
+    /* T232806: T10P777C: 10x92B sig 120b0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((287151) <= (n) && (n) <= (287160)) {
+        off = (((n) - (287151)));
         if ((paylen) != (92)) {
-            return failf("T10P740C paylen");
+            return failf("T10P777C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P740C lencode");
+            return failf("T10P777C lencode");
         }
-        { uint8_t _b8197[4];
-        _b8197[0] = (uint8_t)((pay[88]));
-        _b8197[1] = (uint8_t)((pay[89]));
-        _b8197[2] = (uint8_t)((pay[90]));
-        _b8197[3] = (uint8_t)((pay[91]));
-        hex_of(_b8197, 4, _s0); }
-        strcpy(_s1, _T10P740MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740C mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P777MC + (off) * 4), 4) == 0))) {
+            return failf("T10P777C mtab");
         }
-        for (long _i8198 = 0; _i8198 < _T10P740CC_N; _i8198++) {
-            b = _T10P740CC[_i8198][0]; v = _T10P740CC[_i8198][1];
+        for (long _i3657 = 0; _i3657 < _T10P777CC_N; _i3657++) {
+            b = _T10P777CC[_i3657][0]; v = _T10P777CC[_i3657][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P740C const %ld", (long)(b));
+                return failf("T10P777C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P740C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P777C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229220: T10P740Q: 64x92B sig a7080000 const, raw lencode exact l16, M9 b13,14,15,16,17,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((274285) <= (n) && (n) <= (274348)) {
-        off = (((n) - (274285)));
+    /* T232820: T10P777Q: 64x92B sig 25b10000 const, raw lencode exact l16, M7 b56,57,58,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((287161) <= (n) && (n) <= (287224)) {
+        off = (((n) - (287161)));
         if ((paylen) != (92)) {
-            return failf("T10P740Q paylen");
+            return failf("T10P777Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P740Q lencode");
+            return failf("T10P777Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8199[9];
-        _b8199[0] = (uint8_t)((pay[13]));
-        _b8199[1] = (uint8_t)((pay[14]));
-        _b8199[2] = (uint8_t)((pay[15]));
-        _b8199[3] = (uint8_t)((pay[16]));
-        _b8199[4] = (uint8_t)((pay[17]));
-        _b8199[5] = (uint8_t)((pay[84]));
-        _b8199[6] = (uint8_t)((pay[85]));
-        _b8199[7] = (uint8_t)((pay[86]));
-        _b8199[8] = (uint8_t)((pay[87]));
-        hex_of(_b8199, 9, _s0); }
-        strcpy(_s1, _T10P740MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740Q mtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P777MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P777Q mtab");
         }
-        { uint8_t _b8200[4];
-        _b8200[0] = (uint8_t)((pay[88]));
-        _b8200[1] = (uint8_t)((pay[89]));
-        _b8200[2] = (uint8_t)((pay[90]));
-        _b8200[3] = (uint8_t)((pay[91]));
-        hex_of(_b8200, 4, _s0); }
-        strcpy(_s1, _T10P740RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P777RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P777Q rtab");
         }
-        for (long _i8201 = 0; _i8201 < _T10P740CQ_N; _i8201++) {
-            b = _T10P740CQ[_i8201][0]; v = _T10P740CQ[_i8201][1];
+        for (long _i3658 = 0; _i3658 < _T10P777CQ_N; _i3658++) {
+            b = _T10P777CQ[_i3658][0]; v = _T10P777CQ[_i3658][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P740Q const %ld", (long)(b));
+                return failf("T10P777Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P740Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P777Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229240: T10P740R: 64x92B sig 0fbe0000 const, counter, M8 b12,13,14,19,84,85,86,87 + R6 b10,11,80,81,82,83 by row */
-    if ((274349) <= (n) && (n) <= (274412)) {
-        off = (((n) - (274349)));
+    /* T232839: T10P777R: 256x92B sig multi(32) const, raw lencode exact l16, M7 b0,10,11,80,81,82,83 + R7 b56,57,58,84,85,86,87 by row */
+    if ((287225) <= (n) && (n) <= (287480)) {
+        off = (((n) - (287225)));
         if ((paylen) != (92)) {
-            return failf("T10P740R paylen");
+            return failf("T10P777R paylen");
         }
-        if (((pay[4])) != (((((91) + (((2) * (off))))) & (255))) || ((pay[5])) != (95)) {
-            return failf("T10P740R counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P777R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8202[8];
-        _b8202[0] = (uint8_t)((pay[12]));
-        _b8202[1] = (uint8_t)((pay[13]));
-        _b8202[2] = (uint8_t)((pay[14]));
-        _b8202[3] = (uint8_t)((pay[19]));
-        _b8202[4] = (uint8_t)((pay[84]));
-        _b8202[5] = (uint8_t)((pay[85]));
-        _b8202[6] = (uint8_t)((pay[86]));
-        _b8202[7] = (uint8_t)((pay[87]));
-        hex_of(_b8202, 8, _s0); }
-        strcpy(_s1, _T10P740MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740R mtab");
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[10]));
+        _s0[2] = (uint8_t)((pay[11]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P777MR + (m) * 7), 7) == 0))) {
+            return failf("T10P777R mtab");
         }
-        { uint8_t _b8203[6];
-        _b8203[0] = (uint8_t)((pay[10]));
-        _b8203[1] = (uint8_t)((pay[11]));
-        _b8203[2] = (uint8_t)((pay[80]));
-        _b8203[3] = (uint8_t)((pay[81]));
-        _b8203[4] = (uint8_t)((pay[82]));
-        _b8203[5] = (uint8_t)((pay[83]));
-        hex_of(_b8203, 6, _s0); }
-        strcpy(_s1, _T10P740RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740R rtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P777RR + (q) * 7), 7) == 0))) {
+            return failf("T10P777R rtab");
         }
-        for (long _i8204 = 0; _i8204 < _T10P740CR_N; _i8204++) {
-            b = _T10P740CR[_i8204][0]; v = _T10P740CR[_i8204][1];
+        for (long _i3659 = 0; _i3659 < _T10P777CR_N; _i3659++) {
+            b = _T10P777CR[_i3659][0]; v = _T10P777CR[_i3659][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P740R const %ld", (long)(b));
+                return failf("T10P777R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P740R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P777R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229259: T10P7410 singleton 88B (sig 4fd83e45) */
-    if ((n) == (274605)) {
+    /* T232859: T10P7780 singleton 92B (sig 06000000) */
+    if ((n) == (287481)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P741S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7410 const");
-        }
-        printf("CLOSED T10P7410 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T229264: T10P7411 singleton 92B (sig 8c000000) */
-    if ((n) == (274606)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P741S1);
+        strcpy(_s1, _T10P778S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7411 const");
+            return failf("T10P7780 const");
         }
-        printf("CLOSED T10P7411 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7780 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T229269: T10P741A: 16x92B sig ac080000 const, raw lencode exact l16, M7 b24,25,26,84,85,86,87 */
-    if ((274607) <= (n) && (n) <= (274622)) {
-        off = (((n) - (274607)));
-        if ((paylen) != (92)) {
-            return failf("T10P741A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P741A lencode");
-        }
-        { uint8_t _b8205[7];
-        _b8205[0] = (uint8_t)((pay[24]));
-        _b8205[1] = (uint8_t)((pay[25]));
-        _b8205[2] = (uint8_t)((pay[26]));
-        _b8205[3] = (uint8_t)((pay[84]));
-        _b8205[4] = (uint8_t)((pay[85]));
-        _b8205[5] = (uint8_t)((pay[86]));
-        _b8205[6] = (uint8_t)((pay[87]));
-        hex_of(_b8205, 7, _s0); }
-        strcpy(_s1, _T10P741MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P741A mtab");
-        }
-        for (long _i8206 = 0; _i8206 < _T10P741CA_N; _i8206++) {
-            b = _T10P741CA[_i8206][0]; v = _T10P741CA[_i8206][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P741A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P741A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229284: T10P741C: 10x92B sig 8c000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((274623) <= (n) && (n) <= (274632)) {
-        off = (((n) - (274623)));
-        if ((paylen) != (92)) {
-            return failf("T10P741C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P741C lencode");
-        }
-        { uint8_t _b8207[4];
-        _b8207[0] = (uint8_t)((pay[88]));
-        _b8207[1] = (uint8_t)((pay[89]));
-        _b8207[2] = (uint8_t)((pay[90]));
-        _b8207[3] = (uint8_t)((pay[91]));
-        hex_of(_b8207, 4, _s0); }
-        strcpy(_s1, _T10P741MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P741C mtab");
-        }
-        for (long _i8208 = 0; _i8208 < _T10P741CC_N; _i8208++) {
-            b = _T10P741CC[_i8208][0]; v = _T10P741CC[_i8208][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P741C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P741C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229298: T10P741Q: 64x92B sig ac080000 const, raw lencode exact l16, M9 b32,33,34,35,36,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((274633) <= (n) && (n) <= (274696)) {
-        off = (((n) - (274633)));
-        if ((paylen) != (92)) {
-            return failf("T10P741Q paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P741Q lencode");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8209[9];
-        _b8209[0] = (uint8_t)((pay[32]));
-        _b8209[1] = (uint8_t)((pay[33]));
-        _b8209[2] = (uint8_t)((pay[34]));
-        _b8209[3] = (uint8_t)((pay[35]));
-        _b8209[4] = (uint8_t)((pay[36]));
-        _b8209[5] = (uint8_t)((pay[84]));
-        _b8209[6] = (uint8_t)((pay[85]));
-        _b8209[7] = (uint8_t)((pay[86]));
-        _b8209[8] = (uint8_t)((pay[87]));
-        hex_of(_b8209, 9, _s0); }
-        strcpy(_s1, _T10P741MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P741Q mtab");
-        }
-        { uint8_t _b8210[4];
-        _b8210[0] = (uint8_t)((pay[88]));
-        _b8210[1] = (uint8_t)((pay[89]));
-        _b8210[2] = (uint8_t)((pay[90]));
-        _b8210[3] = (uint8_t)((pay[91]));
-        hex_of(_b8210, 4, _s0); }
-        strcpy(_s1, _T10P741RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P741Q rtab");
-        }
-        for (long _i8211 = 0; _i8211 < _T10P741CQ_N; _i8211++) {
-            b = _T10P741CQ[_i8211][0]; v = _T10P741CQ[_i8211][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P741Q const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P741Q N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229318: T10P741R: 256x92B sig 6ca60000 const, counter, M7 b22,31,39,84,85,86,87 + R9 b32,33,34,35,36,80,81,82,83 by row */
-    if ((274697) <= (n) && (n) <= (274952)) {
-        off = (((n) - (274697)));
-        if ((paylen) != (92)) {
-            return failf("T10P741R paylen");
-        }
-        if (((pay[4])) != (((((19) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((98) + ((off) >= (119)))) + ((off) >= (247))))) {
-            return failf("T10P741R counter");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8212[7];
-        _b8212[0] = (uint8_t)((pay[22]));
-        _b8212[1] = (uint8_t)((pay[31]));
-        _b8212[2] = (uint8_t)((pay[39]));
-        _b8212[3] = (uint8_t)((pay[84]));
-        _b8212[4] = (uint8_t)((pay[85]));
-        _b8212[5] = (uint8_t)((pay[86]));
-        _b8212[6] = (uint8_t)((pay[87]));
-        hex_of(_b8212, 7, _s0); }
-        strcpy(_s1, _T10P741MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P741R mtab");
-        }
-        { uint8_t _b8213[9];
-        _b8213[0] = (uint8_t)((pay[32]));
-        _b8213[1] = (uint8_t)((pay[33]));
-        _b8213[2] = (uint8_t)((pay[34]));
-        _b8213[3] = (uint8_t)((pay[35]));
-        _b8213[4] = (uint8_t)((pay[36]));
-        _b8213[5] = (uint8_t)((pay[80]));
-        _b8213[6] = (uint8_t)((pay[81]));
-        _b8213[7] = (uint8_t)((pay[82]));
-        _b8213[8] = (uint8_t)((pay[83]));
-        hex_of(_b8213, 9, _s0); }
-        strcpy(_s1, _T10P741RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P741R rtab");
-        }
-        for (long _i8214 = 0; _i8214 < _T10P741CR_N; _i8214++) {
-            b = _T10P741CR[_i8214][0]; v = _T10P741CR[_i8214][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P741R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P741R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229338: T10P7420 singleton 88B (sig 8c9a2045) */
-    if ((n) == (274953)) {
+    /* T232864: T10P7781 singleton 92B (sig 680d0000) */
+    if ((n) == (287482)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P742S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7420 const");
-        }
-        printf("CLOSED T10P7420 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T229343: T10P7421 singleton 92B (sig 8c000000) */
-    if ((n) == (274954)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P742S1);
+        strcpy(_s1, _T10P778S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7421 const");
+            return failf("T10P7781 const");
         }
-        printf("CLOSED T10P7421 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7781 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T229348: T10P742A: 16x92B sig ac0e0000 const, raw lencode exact l16, M8 b44,45,46,47,84,85,86,87 */
-    if ((274955) <= (n) && (n) <= (274970)) {
-        off = (((n) - (274955)));
+    /* T232869: T10P778A: 16x92B sig 88b40000 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((287483) <= (n) && (n) <= (287498)) {
+        off = (((n) - (287483)));
         if ((paylen) != (92)) {
-            return failf("T10P742A paylen");
+            return failf("T10P778A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P742A lencode");
+            return failf("T10P778A lencode");
         }
-        { uint8_t _b8215[8];
-        _b8215[0] = (uint8_t)((pay[44]));
-        _b8215[1] = (uint8_t)((pay[45]));
-        _b8215[2] = (uint8_t)((pay[46]));
-        _b8215[3] = (uint8_t)((pay[47]));
-        _b8215[4] = (uint8_t)((pay[84]));
-        _b8215[5] = (uint8_t)((pay[85]));
-        _b8215[6] = (uint8_t)((pay[86]));
-        _b8215[7] = (uint8_t)((pay[87]));
-        hex_of(_b8215, 8, _s0); }
-        strcpy(_s1, _T10P742MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P742A mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P778MA + (off) * 8), 8) == 0))) {
+            return failf("T10P778A mtab");
         }
-        for (long _i8216 = 0; _i8216 < _T10P742CA_N; _i8216++) {
-            b = _T10P742CA[_i8216][0]; v = _T10P742CA[_i8216][1];
+        for (long _i3660 = 0; _i3660 < _T10P778CA_N; _i3660++) {
+            b = _T10P778CA[_i3660][0]; v = _T10P778CA[_i3660][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P742A const %ld", (long)(b));
+                return failf("T10P778A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P742A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P778A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229363: T10P742C: 10x92B sig 8c000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((274971) <= (n) && (n) <= (274980)) {
-        off = (((n) - (274971)));
+    /* T232884: T10P778C: 10x92B sig 7a0b0000 const, raw lencode exact l16, M5 b16,88,89,90,91 */
+    if ((287499) <= (n) && (n) <= (287508)) {
+        off = (((n) - (287499)));
         if ((paylen) != (92)) {
-            return failf("T10P742C paylen");
+            return failf("T10P778C paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P742C lencode");
+            return failf("T10P778C lencode");
         }
-        { uint8_t _b8217[4];
-        _b8217[0] = (uint8_t)((pay[88]));
-        _b8217[1] = (uint8_t)((pay[89]));
-        _b8217[2] = (uint8_t)((pay[90]));
-        _b8217[3] = (uint8_t)((pay[91]));
-        hex_of(_b8217, 4, _s0); }
-        strcpy(_s1, _T10P742MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P742C mtab");
+        _s0[0] = (uint8_t)((pay[16]));
+        _s0[1] = (uint8_t)((pay[88]));
+        _s0[2] = (uint8_t)((pay[89]));
+        _s0[3] = (uint8_t)((pay[90]));
+        _s0[4] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P778MC + (off) * 5), 5) == 0))) {
+            return failf("T10P778C mtab");
         }
-        for (long _i8218 = 0; _i8218 < _T10P742CC_N; _i8218++) {
-            b = _T10P742CC[_i8218][0]; v = _T10P742CC[_i8218][1];
+        for (long _i3661 = 0; _i3661 < _T10P778CC_N; _i3661++) {
+            b = _T10P778CC[_i3661][0]; v = _T10P778CC[_i3661][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P742C const %ld", (long)(b));
+                return failf("T10P778C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P742C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P778C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229377: T10P742Q: 64x92B sig ac0e0000 const, raw lencode exact l16, M8 b52,53,54,55,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((274981) <= (n) && (n) <= (275044)) {
-        off = (((n) - (274981)));
+    /* T232899: T10P778Q: 64x92B sig 7ab60000 const, raw lencode exact l16, M8 b24,25,26,27,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((287509) <= (n) && (n) <= (287572)) {
+        off = (((n) - (287509)));
         if ((paylen) != (92)) {
-            return failf("T10P742Q paylen");
+            return failf("T10P778Q paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P742Q lencode");
+            return failf("T10P778Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8219[8];
-        _b8219[0] = (uint8_t)((pay[52]));
-        _b8219[1] = (uint8_t)((pay[53]));
-        _b8219[2] = (uint8_t)((pay[54]));
-        _b8219[3] = (uint8_t)((pay[55]));
-        _b8219[4] = (uint8_t)((pay[84]));
-        _b8219[5] = (uint8_t)((pay[85]));
-        _b8219[6] = (uint8_t)((pay[86]));
-        _b8219[7] = (uint8_t)((pay[87]));
-        hex_of(_b8219, 8, _s0); }
-        strcpy(_s1, _T10P742MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P742Q mtab");
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P778MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P778Q mtab");
         }
-        { uint8_t _b8220[4];
-        _b8220[0] = (uint8_t)((pay[88]));
-        _b8220[1] = (uint8_t)((pay[89]));
-        _b8220[2] = (uint8_t)((pay[90]));
-        _b8220[3] = (uint8_t)((pay[91]));
-        hex_of(_b8220, 4, _s0); }
-        strcpy(_s1, _T10P742RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P742Q rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P778RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P778Q rtab");
         }
-        for (long _i8221 = 0; _i8221 < _T10P742CQ_N; _i8221++) {
-            b = _T10P742CQ[_i8221][0]; v = _T10P742CQ[_i8221][1];
+        for (long _i3662 = 0; _i3662 < _T10P778CQ_N; _i3662++) {
+            b = _T10P778CQ[_i3662][0]; v = _T10P778CQ[_i3662][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P742Q const %ld", (long)(b));
+                return failf("T10P778Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P742Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P778Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229396: T10P742R: 256x92B sig cdea0000 const, counter, M8 b56,57,58,59,84,85,86,87 + R8 b52,53,54,55,80,81,82,83 by row */
-    if ((275045) <= (n) && (n) <= (275300)) {
-        off = (((n) - (275045)));
+    /* T232918: T10P778R: 256x92B sig 7a660b00 const, raw lencode exact l16, M9 b32,33,34,35,36,84,85,86,87 + R8 b24,25,26,27,80,81,82,83 by row */
+    if ((287573) <= (n) && (n) <= (287828)) {
+        off = (((n) - (287573)));
         if ((paylen) != (92)) {
-            return failf("T10P742R paylen");
+            return failf("T10P778R paylen");
         }
-        if (((pay[4])) != (((((203) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((100) + ((off) >= (27)))) + ((off) >= (155))))) {
-            return failf("T10P742R counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P778R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8222[8];
-        _b8222[0] = (uint8_t)((pay[56]));
-        _b8222[1] = (uint8_t)((pay[57]));
-        _b8222[2] = (uint8_t)((pay[58]));
-        _b8222[3] = (uint8_t)((pay[59]));
-        _b8222[4] = (uint8_t)((pay[84]));
-        _b8222[5] = (uint8_t)((pay[85]));
-        _b8222[6] = (uint8_t)((pay[86]));
-        _b8222[7] = (uint8_t)((pay[87]));
-        hex_of(_b8222, 8, _s0); }
-        strcpy(_s1, _T10P742MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P742R mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[36]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P778MR + (m) * 9), 9) == 0))) {
+            return failf("T10P778R mtab");
         }
-        { uint8_t _b8223[8];
-        _b8223[0] = (uint8_t)((pay[52]));
-        _b8223[1] = (uint8_t)((pay[53]));
-        _b8223[2] = (uint8_t)((pay[54]));
-        _b8223[3] = (uint8_t)((pay[55]));
-        _b8223[4] = (uint8_t)((pay[80]));
-        _b8223[5] = (uint8_t)((pay[81]));
-        _b8223[6] = (uint8_t)((pay[82]));
-        _b8223[7] = (uint8_t)((pay[83]));
-        hex_of(_b8223, 8, _s0); }
-        strcpy(_s1, _T10P742RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P742R rtab");
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[80]));
+        _s0[5] = (uint8_t)((pay[81]));
+        _s0[6] = (uint8_t)((pay[82]));
+        _s0[7] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P778RR + (q) * 8), 8) == 0))) {
+            return failf("T10P778R rtab");
         }
-        for (long _i8224 = 0; _i8224 < _T10P742CR_N; _i8224++) {
-            b = _T10P742CR[_i8224][0]; v = _T10P742CR[_i8224][1];
+        for (long _i3663 = 0; _i3663 < _T10P778CR_N; _i3663++) {
+            b = _T10P778CR[_i3663][0]; v = _T10P778CR[_i3663][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P742R const %ld", (long)(b));
+                return failf("T10P778R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P742R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P778R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229415: T10P7430 singleton 88B (sig 8c9a2045) */
-    if ((n) == (275301)) {
+    /* T232939: T10P7790 singleton 92B (sig 0b000000) */
+    if ((n) == (287829)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P743S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7430 const");
-        }
-        printf("CLOSED T10P7430 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T229420: T10P7431 singleton 92B (sig 8a000000) */
-    if ((n) == (275302)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P743S1);
+        strcpy(_s1, _T10P779S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7431 const");
+            return failf("T10P7790 const");
         }
-        printf("CLOSED T10P7431 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P7790 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T229425: T10P743A: 16x92B sig a8080000 const, raw lencode exact l16, M6 b13,14,84,85,86,87 */
-    if ((275303) <= (n) && (n) <= (275318)) {
-        off = (((n) - (275303)));
-        if ((paylen) != (92)) {
-            return failf("T10P743A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P743A lencode");
-        }
-        { uint8_t _b8225[6];
-        _b8225[0] = (uint8_t)((pay[13]));
-        _b8225[1] = (uint8_t)((pay[14]));
-        _b8225[2] = (uint8_t)((pay[84]));
-        _b8225[3] = (uint8_t)((pay[85]));
-        _b8225[4] = (uint8_t)((pay[86]));
-        _b8225[5] = (uint8_t)((pay[87]));
-        hex_of(_b8225, 6, _s0); }
-        strcpy(_s1, _T10P743MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743A mtab");
-        }
-        for (long _i8226 = 0; _i8226 < _T10P743CA_N; _i8226++) {
-            b = _T10P743CA[_i8226][0]; v = _T10P743CA[_i8226][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P743A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P743A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229440: T10P743C: 10x92B sig 97000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((275319) <= (n) && (n) <= (275328)) {
-        off = (((n) - (275319)));
-        if ((paylen) != (92)) {
-            return failf("T10P743C paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P743C lencode");
-        }
-        { uint8_t _b8227[4];
-        _b8227[0] = (uint8_t)((pay[88]));
-        _b8227[1] = (uint8_t)((pay[89]));
-        _b8227[2] = (uint8_t)((pay[90]));
-        _b8227[3] = (uint8_t)((pay[91]));
-        hex_of(_b8227, 4, _s0); }
-        strcpy(_s1, _T10P743MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743C mtab");
-        }
-        for (long _i8228 = 0; _i8228 < _T10P743CC_N; _i8228++) {
-            b = _T10P743CC[_i8228][0]; v = _T10P743CC[_i8228][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P743C const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P743C N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229454: T10P743Q: IDENTICAL literal 92B (sig 170a0000) */
-    if ((275329) <= (n) && (n) <= (275329)) {
+    /* T232944: T10P7791 singleton 92B (sig da160000) */
+    if ((n) == (287830)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P743SQ);
+        strcpy(_s1, _T10P779S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743Q const");
+            return failf("T10P7791 const");
         }
-        printf("CLOSED T10P743Q N=%ld off=%ld\n", (long)(n), (long)(((n) - (275329))));
+        printf("CLOSED T10P7791 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T229459: T10P743Q2: 15x92B sig 770a0000 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
-    if ((275330) <= (n) && (n) <= (275344)) {
-        off = (((n) - (275330)));
+    /* T232949: T10P779A: 16x92B sig fa560100 const, raw lencode exact l16, M8 b32,33,34,39,84,85,86,87 */
+    if ((287831) <= (n) && (n) <= (287846)) {
+        off = (((n) - (287831)));
         if ((paylen) != (92)) {
-            return failf("T10P743Q2 paylen");
+            return failf("T10P779A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P743Q2 lencode");
+            return failf("T10P779A lencode");
         }
-        { uint8_t _b8229[7];
-        _b8229[0] = (uint8_t)((pay[12]));
-        _b8229[1] = (uint8_t)((pay[13]));
-        _b8229[2] = (uint8_t)((pay[14]));
-        _b8229[3] = (uint8_t)((pay[84]));
-        _b8229[4] = (uint8_t)((pay[85]));
-        _b8229[5] = (uint8_t)((pay[86]));
-        _b8229[6] = (uint8_t)((pay[87]));
-        hex_of(_b8229, 7, _s0); }
-        strcpy(_s1, _T10P743MQ2[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743Q2 mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[39]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P779MA + (off) * 8), 8) == 0))) {
+            return failf("T10P779A mtab");
         }
-        for (long _i8230 = 0; _i8230 < _T10P743CQ2_N; _i8230++) {
-            b = _T10P743CQ2[_i8230][0]; v = _T10P743CQ2[_i8230][1];
+        for (long _i3664 = 0; _i3664 < _T10P779CA_N; _i3664++) {
+            b = _T10P779CA[_i3664][0]; v = _T10P779CA[_i3664][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P743Q2 const %ld", (long)(b));
+                return failf("T10P779A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P743Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P779A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229474: T10P743Q3: IDENTICAL literal 92B (sig 170a0000) */
-    if ((275345) <= (n) && (n) <= (275345)) {
+    /* T232964: T10P779C: 10x92B sig da160000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((287847) <= (n) && (n) <= (287856)) {
+        off = (((n) - (287847)));
+        if ((paylen) != (92)) {
+            return failf("T10P779C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P779C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P779MC + (off) * 4), 4) == 0))) {
+            return failf("T10P779C mtab");
+        }
+        for (long _i3665 = 0; _i3665 < _T10P779CC_N; _i3665++) {
+            b = _T10P779CC[_i3665][0]; v = _T10P779CC[_i3665][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P779C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P779C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232978: T10P779Q: 64x92B sig 5a660100 const, raw lencode exact l16, M8 b44,45,46,47,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((287857) <= (n) && (n) <= (287920)) {
+        off = (((n) - (287857)));
+        if ((paylen) != (92)) {
+            return failf("T10P779Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P779Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P779MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P779Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P779RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P779Q rtab");
+        }
+        for (long _i3666 = 0; _i3666 < _T10P779CQ_N; _i3666++) {
+            b = _T10P779CQ[_i3666][0]; v = _T10P779CQ[_i3666][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P779Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P779Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T232997: T10P779R: 256x92B sig 5ae61600 const, raw lencode exact l16, M7 b52,53,55,84,85,86,87 + R8 b44,45,46,47,80,81,82,83 by row */
+    if ((287921) <= (n) && (n) <= (288176)) {
+        off = (((n) - (287921)));
+        if ((paylen) != (92)) {
+            return failf("T10P779R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P779R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[52]));
+        _s0[1] = (uint8_t)((pay[53]));
+        _s0[2] = (uint8_t)((pay[55]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P779MR + (m) * 7), 7) == 0))) {
+            return failf("T10P779R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[80]));
+        _s0[5] = (uint8_t)((pay[81]));
+        _s0[6] = (uint8_t)((pay[82]));
+        _s0[7] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P779RR + (q) * 8), 8) == 0))) {
+            return failf("T10P779R rtab");
+        }
+        for (long _i3667 = 0; _i3667 < _T10P779CR_N; _i3667++) {
+            b = _T10P779CR[_i3667][0]; v = _T10P779CR[_i3667][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P779R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P779R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233017: T10P7800 singleton 92B (sig 0b000000) */
+    if ((n) == (288177)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P743SQ3);
+        strcpy(_s1, _T10P780S0);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743Q3 const");
+            return failf("T10P7800 const");
         }
-        printf("CLOSED T10P743Q3 N=%ld off=%ld\n", (long)(n), (long)(((n) - (275345))));
+        printf("CLOSED T10P7800 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T229479: T10P743Q4: 15x92B sig 770a0000 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
-    if ((275346) <= (n) && (n) <= (275360)) {
-        off = (((n) - (275346)));
-        if ((paylen) != (92)) {
-            return failf("T10P743Q4 paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P743Q4 lencode");
-        }
-        { uint8_t _b8231[7];
-        _b8231[0] = (uint8_t)((pay[12]));
-        _b8231[1] = (uint8_t)((pay[13]));
-        _b8231[2] = (uint8_t)((pay[14]));
-        _b8231[3] = (uint8_t)((pay[84]));
-        _b8231[4] = (uint8_t)((pay[85]));
-        _b8231[5] = (uint8_t)((pay[86]));
-        _b8231[6] = (uint8_t)((pay[87]));
-        hex_of(_b8231, 7, _s0); }
-        strcpy(_s1, _T10P743MQ4[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743Q4 mtab");
-        }
-        for (long _i8232 = 0; _i8232 < _T10P743CQ4_N; _i8232++) {
-            b = _T10P743CQ4[_i8232][0]; v = _T10P743CQ4[_i8232][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P743Q4 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P743Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229494: T10P743Q5: IDENTICAL literal 92B (sig 170a0000) */
-    if ((275361) <= (n) && (n) <= (275361)) {
+    /* T233022: T10P7801 singleton 92B (sig da160000) */
+    if ((n) == (288178)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P743SQ5);
+        strcpy(_s1, _T10P780S1);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743Q5 const");
+            return failf("T10P7801 const");
         }
-        printf("CLOSED T10P743Q5 N=%ld off=%ld\n", (long)(n), (long)(((n) - (275361))));
+        printf("CLOSED T10P7801 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T229499: T10P743Q6: 15x92B sig 770a0000 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
-    if ((275362) <= (n) && (n) <= (275376)) {
-        off = (((n) - (275362)));
+    /* T233027: T10P780A: 16x92B sig a06d0100 const, raw lencode exact l16, M8 b56,57,58,59,84,85,86,87 */
+    if ((288179) <= (n) && (n) <= (288194)) {
+        off = (((n) - (288179)));
         if ((paylen) != (92)) {
-            return failf("T10P743Q6 paylen");
+            return failf("T10P780A paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P743Q6 lencode");
+            return failf("T10P780A lencode");
         }
-        { uint8_t _b8233[7];
-        _b8233[0] = (uint8_t)((pay[12]));
-        _b8233[1] = (uint8_t)((pay[13]));
-        _b8233[2] = (uint8_t)((pay[14]));
-        _b8233[3] = (uint8_t)((pay[84]));
-        _b8233[4] = (uint8_t)((pay[85]));
-        _b8233[5] = (uint8_t)((pay[86]));
-        _b8233[6] = (uint8_t)((pay[87]));
-        hex_of(_b8233, 7, _s0); }
-        strcpy(_s1, _T10P743MQ6[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743Q6 mtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[59]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MA + (off) * 8), 8) == 0))) {
+            return failf("T10P780A mtab");
         }
-        for (long _i8234 = 0; _i8234 < _T10P743CQ6_N; _i8234++) {
-            b = _T10P743CQ6[_i8234][0]; v = _T10P743CQ6[_i8234][1];
+        for (long _i3668 = 0; _i3668 < _T10P780CA_N; _i3668++) {
+            b = _T10P780CA[_i3668][0]; v = _T10P780CA[_i3668][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P743Q6 const %ld", (long)(b));
+                return failf("T10P780A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P743Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P780A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229514: T10P743Q7: IDENTICAL literal 92B (sig 170a0000) */
-    if ((275377) <= (n) && (n) <= (275377)) {
+    /* T233042: T10P780C: 10x92B sig 7e170000 const, raw lencode exact l16, M5 b56,88,89,90,91 */
+    if ((288195) <= (n) && (n) <= (288204)) {
+        off = (((n) - (288195)));
+        if ((paylen) != (92)) {
+            return failf("T10P780C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P780C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[88]));
+        _s0[2] = (uint8_t)((pay[89]));
+        _s0[3] = (uint8_t)((pay[90]));
+        _s0[4] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P780MC + (off) * 5), 5) == 0))) {
+            return failf("T10P780C mtab");
+        }
+        for (long _i3669 = 0; _i3669 < _T10P780CC_N; _i3669++) {
+            b = _T10P780CC[_i3669][0]; v = _T10P780CC[_i3669][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P780C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P780C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233057: T10P780Q: 4x92B sig ff490100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288205) <= (n) && (n) <= (288208)) {
+        off = (((n) - (288205)));
+        if ((paylen) != (92)) {
+            return failf("T10P780Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P780Q lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q mtab");
+        }
+        for (long _i3670 = 0; _i3670 < _T10P780CQ_N; _i3670++) {
+            b = _T10P780CQ[_i3670][0]; v = _T10P780CQ[_i3670][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P780Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P780Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233072: T10P780Q2: 4x92B sig 0f4a0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288209) <= (n) && (n) <= (288212)) {
+        off = (((n) - (288209)));
+        if ((paylen) != (92)) {
+            return failf("T10P780Q2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P780Q2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ2 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q2 mtab");
+        }
+        for (long _i3671 = 0; _i3671 < _T10P780CQ2_N; _i3671++) {
+            b = _T10P780CQ2[_i3671][0]; v = _T10P780CQ2[_i3671][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P780Q2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P780Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233087: T10P780Q3: IDENTICAL literal 92B (sig 8f700100) */
+    if ((288213) <= (n) && (n) <= (288213)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P743SQ7);
+        strcpy(_s1, _T10P780SQ3);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743Q7 const");
+            return failf("T10P780Q3 const");
         }
-        printf("CLOSED T10P743Q7 N=%ld off=%ld\n", (long)(n), (long)(((n) - (275377))));
+        printf("CLOSED T10P780Q3 N=%ld off=%ld\n", (long)(n), (long)(((n) - (288213))));
         return 0;
     }
 
-    /* T229519: T10P743Q8: 15x92B sig 770a0000 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
-    if ((275378) <= (n) && (n) <= (275392)) {
-        off = (((n) - (275378)));
+    /* T233092: T10P780Q4: 7x92B sig 9f700100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288214) <= (n) && (n) <= (288220)) {
+        off = (((n) - (288214)));
         if ((paylen) != (92)) {
-            return failf("T10P743Q8 paylen");
+            return failf("T10P780Q4 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P743Q8 lencode");
+            return failf("T10P780Q4 lencode");
         }
-        { uint8_t _b8235[7];
-        _b8235[0] = (uint8_t)((pay[12]));
-        _b8235[1] = (uint8_t)((pay[13]));
-        _b8235[2] = (uint8_t)((pay[14]));
-        _b8235[3] = (uint8_t)((pay[84]));
-        _b8235[4] = (uint8_t)((pay[85]));
-        _b8235[5] = (uint8_t)((pay[86]));
-        _b8235[6] = (uint8_t)((pay[87]));
-        hex_of(_b8235, 7, _s0); }
-        strcpy(_s1, _T10P743MQ8[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743Q8 mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ4 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q4 mtab");
         }
-        for (long _i8236 = 0; _i8236 < _T10P743CQ8_N; _i8236++) {
-            b = _T10P743CQ8[_i8236][0]; v = _T10P743CQ8[_i8236][1];
+        for (long _i3672 = 0; _i3672 < _T10P780CQ4_N; _i3672++) {
+            b = _T10P780CQ4[_i3672][0]; v = _T10P780CQ4[_i3672][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P743Q8 const %ld", (long)(b));
+                return failf("T10P780Q4 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P743Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P780Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229534: T10P743R: 16x92B sig 178a0000 const, counter, M9 b20,21,22,23,24,80,81,82,83 */
-    if ((275393) <= (n) && (n) <= (275408)) {
-        off = (((n) - (275393)));
+    /* T233107: T10P780Q5: 4x92B sig ff490100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288221) <= (n) && (n) <= (288224)) {
+        off = (((n) - (288221)));
         if ((paylen) != (92)) {
-            return failf("T10P743R paylen");
+            return failf("T10P780Q5 paylen");
         }
-        if (((pay[4])) != (((((131) + (((2) * (off))))) & (255))) || ((pay[5])) != (103)) {
-            return failf("T10P743R counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P780Q5 lencode");
         }
-        { uint8_t _b8237[9];
-        _b8237[0] = (uint8_t)((pay[20]));
-        _b8237[1] = (uint8_t)((pay[21]));
-        _b8237[2] = (uint8_t)((pay[22]));
-        _b8237[3] = (uint8_t)((pay[23]));
-        _b8237[4] = (uint8_t)((pay[24]));
-        _b8237[5] = (uint8_t)((pay[80]));
-        _b8237[6] = (uint8_t)((pay[81]));
-        _b8237[7] = (uint8_t)((pay[82]));
-        _b8237[8] = (uint8_t)((pay[83]));
-        hex_of(_b8237, 9, _s0); }
-        strcpy(_s1, _T10P743MR[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743R mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ5 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q5 mtab");
         }
-        for (long _i8238 = 0; _i8238 < _T10P743CR_N; _i8238++) {
-            b = _T10P743CR[_i8238][0]; v = _T10P743CR[_i8238][1];
+        for (long _i3673 = 0; _i3673 < _T10P780CQ5_N; _i3673++) {
+            b = _T10P780CQ5[_i3673][0]; v = _T10P780CQ5[_i3673][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P743R const %ld", (long)(b));
+                return failf("T10P780Q5 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P743R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P780Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229549: T10P7440 singleton 88B (sig 829a4045) */
-    if ((n) == (275649)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P744S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7440 const");
+    /* T233122: T10P780Q6: 4x92B sig 0f4a0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288225) <= (n) && (n) <= (288228)) {
+        off = (((n) - (288225)));
+        if ((paylen) != (92)) {
+            return failf("T10P780Q6 paylen");
         }
-        printf("CLOSED T10P7440 N=%ld off=0\n", (long)(n));
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P780Q6 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ6 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q6 mtab");
+        }
+        for (long _i3674 = 0; _i3674 < _T10P780CQ6_N; _i3674++) {
+            b = _T10P780CQ6[_i3674][0]; v = _T10P780CQ6[_i3674][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P780Q6 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P780Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229554: T10P7441 singleton 92B (sig 82000000) */
-    if ((n) == (275650)) {
+    /* T233137: T10P780Q7: IDENTICAL literal 92B (sig 8f700100) */
+    if ((288229) <= (n) && (n) <= (288229)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P744S1);
+        strcpy(_s1, _T10P780SQ7);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7441 const");
+            return failf("T10P780Q7 const");
         }
-        printf("CLOSED T10P7441 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P780Q7 N=%ld off=%ld\n", (long)(n), (long)(((n) - (288229))));
         return 0;
     }
 
-    /* T229559: T10P744A: 16x92B sig a2080000 const, raw lencode exact l16, M8 b32,33,34,35,84,85,86,87 */
-    if ((275651) <= (n) && (n) <= (275666)) {
-        off = (((n) - (275651)));
+    /* T233142: T10P780Q8: 7x92B sig 9f700100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288230) <= (n) && (n) <= (288236)) {
+        off = (((n) - (288230)));
         if ((paylen) != (92)) {
-            return failf("T10P744A paylen");
+            return failf("T10P780Q8 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P744A lencode");
+            return failf("T10P780Q8 lencode");
         }
-        { uint8_t _b8239[8];
-        _b8239[0] = (uint8_t)((pay[32]));
-        _b8239[1] = (uint8_t)((pay[33]));
-        _b8239[2] = (uint8_t)((pay[34]));
-        _b8239[3] = (uint8_t)((pay[35]));
-        _b8239[4] = (uint8_t)((pay[84]));
-        _b8239[5] = (uint8_t)((pay[85]));
-        _b8239[6] = (uint8_t)((pay[86]));
-        _b8239[7] = (uint8_t)((pay[87]));
-        hex_of(_b8239, 8, _s0); }
-        strcpy(_s1, _T10P744MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P744A mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ8 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q8 mtab");
         }
-        for (long _i8240 = 0; _i8240 < _T10P744CA_N; _i8240++) {
-            b = _T10P744CA[_i8240][0]; v = _T10P744CA[_i8240][1];
+        for (long _i3675 = 0; _i3675 < _T10P780CQ8_N; _i3675++) {
+            b = _T10P780CQ8[_i3675][0]; v = _T10P780CQ8[_i3675][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P744A const %ld", (long)(b));
+                return failf("T10P780Q8 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P744A N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P780Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229574: T10P744C: 10x92B sig 82000000 const, raw lencode exact l16, M5 b32,88,89,90,91 */
-    if ((275667) <= (n) && (n) <= (275676)) {
-        off = (((n) - (275667)));
+    /* T233157: T10P780Q9: 4x92B sig ff490100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288237) <= (n) && (n) <= (288240)) {
+        off = (((n) - (288237)));
         if ((paylen) != (92)) {
-            return failf("T10P744C paylen");
+            return failf("T10P780Q9 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P744C lencode");
+            return failf("T10P780Q9 lencode");
         }
-        { uint8_t _b8241[5];
-        _b8241[0] = (uint8_t)((pay[32]));
-        _b8241[1] = (uint8_t)((pay[88]));
-        _b8241[2] = (uint8_t)((pay[89]));
-        _b8241[3] = (uint8_t)((pay[90]));
-        _b8241[4] = (uint8_t)((pay[91]));
-        hex_of(_b8241, 5, _s0); }
-        strcpy(_s1, _T10P744MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P744C mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ9 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q9 mtab");
         }
-        for (long _i8242 = 0; _i8242 < _T10P744CC_N; _i8242++) {
-            b = _T10P744CC[_i8242][0]; v = _T10P744CC[_i8242][1];
+        for (long _i3676 = 0; _i3676 < _T10P780CQ9_N; _i3676++) {
+            b = _T10P780CQ9[_i3676][0]; v = _T10P780CQ9[_i3676][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P744C const %ld", (long)(b));
+                return failf("T10P780Q9 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P744C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P780Q9 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229589: T10P744Q: 64x92B sig e20a0000 const, raw lencode exact l16, M9 b32,33,34,35,39,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((275677) <= (n) && (n) <= (275740)) {
-        off = (((n) - (275677)));
+    /* T233172: T10P780Q10: 4x92B sig 0f4a0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288241) <= (n) && (n) <= (288244)) {
+        off = (((n) - (288241)));
         if ((paylen) != (92)) {
-            return failf("T10P744Q paylen");
+            return failf("T10P780Q10 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P744Q lencode");
+            return failf("T10P780Q10 lencode");
         }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8243[9];
-        _b8243[0] = (uint8_t)((pay[32]));
-        _b8243[1] = (uint8_t)((pay[33]));
-        _b8243[2] = (uint8_t)((pay[34]));
-        _b8243[3] = (uint8_t)((pay[35]));
-        _b8243[4] = (uint8_t)((pay[39]));
-        _b8243[5] = (uint8_t)((pay[84]));
-        _b8243[6] = (uint8_t)((pay[85]));
-        _b8243[7] = (uint8_t)((pay[86]));
-        _b8243[8] = (uint8_t)((pay[87]));
-        hex_of(_b8243, 9, _s0); }
-        strcpy(_s1, _T10P744MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P744Q mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ10 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q10 mtab");
         }
-        { uint8_t _b8244[4];
-        _b8244[0] = (uint8_t)((pay[88]));
-        _b8244[1] = (uint8_t)((pay[89]));
-        _b8244[2] = (uint8_t)((pay[90]));
-        _b8244[3] = (uint8_t)((pay[91]));
-        hex_of(_b8244, 4, _s0); }
-        strcpy(_s1, _T10P744RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P744Q rtab");
-        }
-        for (long _i8245 = 0; _i8245 < _T10P744CQ_N; _i8245++) {
-            b = _T10P744CQ[_i8245][0]; v = _T10P744CQ[_i8245][1];
+        for (long _i3677 = 0; _i3677 < _T10P780CQ10_N; _i3677++) {
+            b = _T10P780CQ10[_i3677][0]; v = _T10P780CQ10[_i3677][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P744Q const %ld", (long)(b));
+                return failf("T10P780Q10 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P744Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P780Q10 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229609: T10P744R: 256x92B sig e28a0000 const, counter, M7 b44,45,46,80,81,82,83 + R9 b32,33,34,35,39,84,85,86,87 by row */
-    if ((275741) <= (n) && (n) <= (275996)) {
-        off = (((n) - (275741)));
-        if ((paylen) != (92)) {
-            return failf("T10P744R paylen");
-        }
-        if (((pay[4])) != (((((59) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((106) + ((off) >= (99)))) + ((off) >= (227))))) {
-            return failf("T10P744R counter");
-        }
-        m = (((off) & (15)));
-        q = (((off) >> (4)));
-        { uint8_t _b8246[7];
-        _b8246[0] = (uint8_t)((pay[44]));
-        _b8246[1] = (uint8_t)((pay[45]));
-        _b8246[2] = (uint8_t)((pay[46]));
-        _b8246[3] = (uint8_t)((pay[80]));
-        _b8246[4] = (uint8_t)((pay[81]));
-        _b8246[5] = (uint8_t)((pay[82]));
-        _b8246[6] = (uint8_t)((pay[83]));
-        hex_of(_b8246, 7, _s0); }
-        strcpy(_s1, _T10P744MR[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P744R mtab");
-        }
-        { uint8_t _b8247[9];
-        _b8247[0] = (uint8_t)((pay[32]));
-        _b8247[1] = (uint8_t)((pay[33]));
-        _b8247[2] = (uint8_t)((pay[34]));
-        _b8247[3] = (uint8_t)((pay[35]));
-        _b8247[4] = (uint8_t)((pay[39]));
-        _b8247[5] = (uint8_t)((pay[84]));
-        _b8247[6] = (uint8_t)((pay[85]));
-        _b8247[7] = (uint8_t)((pay[86]));
-        _b8247[8] = (uint8_t)((pay[87]));
-        hex_of(_b8247, 9, _s0); }
-        strcpy(_s1, _T10P744RR[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P744R rtab");
-        }
-        for (long _i8248 = 0; _i8248 < _T10P744CR_N; _i8248++) {
-            b = _T10P744CR[_i8248][0]; v = _T10P744CR[_i8248][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P744R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P744R N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229629: T10P7450 singleton 88B (sig 62225c45) */
-    if ((n) == (275997)) {
+    /* T233187: T10P780Q11: IDENTICAL literal 92B (sig 8f700100) */
+    if ((288245) <= (n) && (n) <= (288245)) {
         hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P745S0);
-        if ((paylen) != (88) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7450 const");
-        }
-        printf("CLOSED T10P7450 N=%ld off=0\n", (long)(n));
-        return 0;
-    }
-
-    /* T229634: T10P7451 singleton 92B (sig 82000000) */
-    if ((n) == (275998)) {
-        hex_of(pay, paylen, _s0);
-        strcpy(_s1, _T10P745S1);
+        strcpy(_s1, _T10P780SQ11);
         if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P7451 const");
+            return failf("T10P780Q11 const");
         }
-        printf("CLOSED T10P7451 N=%ld off=%ld\n", (long)(n), (long)(1));
+        printf("CLOSED T10P780Q11 N=%ld off=%ld\n", (long)(n), (long)(((n) - (288245))));
         return 0;
     }
 
-    /* T229639: T10P745A: 16x92B sig e20d0000 const, raw lencode exact l16, M8 b52,53,54,55,84,85,86,87 */
-    if ((275999) <= (n) && (n) <= (276014)) {
-        off = (((n) - (275999)));
+    /* T233192: T10P780Q12: 7x92B sig 9f700100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288246) <= (n) && (n) <= (288252)) {
+        off = (((n) - (288246)));
         if ((paylen) != (92)) {
-            return failf("T10P745A paylen");
-        }
-        l16 = (((((((n) << (1))) | (1))) & (65535)));
-        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P745A lencode");
-        }
-        { uint8_t _b8249[8];
-        _b8249[0] = (uint8_t)((pay[52]));
-        _b8249[1] = (uint8_t)((pay[53]));
-        _b8249[2] = (uint8_t)((pay[54]));
-        _b8249[3] = (uint8_t)((pay[55]));
-        _b8249[4] = (uint8_t)((pay[84]));
-        _b8249[5] = (uint8_t)((pay[85]));
-        _b8249[6] = (uint8_t)((pay[86]));
-        _b8249[7] = (uint8_t)((pay[87]));
-        hex_of(_b8249, 8, _s0); }
-        strcpy(_s1, _T10P745MA[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745A mtab");
-        }
-        for (long _i8250 = 0; _i8250 < _T10P745CA_N; _i8250++) {
-            b = _T10P745CA[_i8250][0]; v = _T10P745CA[_i8250][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745A const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745A N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T229654: T10P745C: 10x92B sig 82000000 const, raw lencode exact l16, M4 b88,89,90,91 */
-    if ((276015) <= (n) && (n) <= (276024)) {
-        off = (((n) - (276015)));
-        if ((paylen) != (92)) {
-            return failf("T10P745C paylen");
+            return failf("T10P780Q12 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P745C lencode");
+            return failf("T10P780Q12 lencode");
         }
-        { uint8_t _b8251[4];
-        _b8251[0] = (uint8_t)((pay[88]));
-        _b8251[1] = (uint8_t)((pay[89]));
-        _b8251[2] = (uint8_t)((pay[90]));
-        _b8251[3] = (uint8_t)((pay[91]));
-        hex_of(_b8251, 4, _s0); }
-        strcpy(_s1, _T10P745MC[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745C mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ12 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q12 mtab");
         }
-        for (long _i8252 = 0; _i8252 < _T10P745CC_N; _i8252++) {
-            b = _T10P745CC[_i8252][0]; v = _T10P745CC[_i8252][1];
+        for (long _i3678 = 0; _i3678 < _T10P780CQ12_N; _i3678++) {
+            b = _T10P780CQ12[_i3678][0]; v = _T10P780CQ12[_i3678][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P745C const %ld", (long)(b));
+                return failf("T10P780Q12 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P745C N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P780Q12 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229668: T10P745Q: 64x92B sig 23080000 const, raw lencode exact l16, M8 b56,57,58,59,84,85,86,87 + R4 b88,89,90,91 by row */
-    if ((276025) <= (n) && (n) <= (276088)) {
-        off = (((n) - (276025)));
+    /* T233207: T10P780Q13: 4x92B sig ff490100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288253) <= (n) && (n) <= (288256)) {
+        off = (((n) - (288253)));
         if ((paylen) != (92)) {
-            return failf("T10P745Q paylen");
+            return failf("T10P780Q13 paylen");
         }
         l16 = (((((((n) << (1))) | (1))) & (65535)));
         if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
-            return failf("T10P745Q lencode");
+            return failf("T10P780Q13 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ13 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q13 mtab");
+        }
+        for (long _i3679 = 0; _i3679 < _T10P780CQ13_N; _i3679++) {
+            b = _T10P780CQ13[_i3679][0]; v = _T10P780CQ13[_i3679][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P780Q13 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P780Q13 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233222: T10P780Q14: 4x92B sig 0f4a0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288257) <= (n) && (n) <= (288260)) {
+        off = (((n) - (288257)));
+        if ((paylen) != (92)) {
+            return failf("T10P780Q14 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P780Q14 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ14 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q14 mtab");
+        }
+        for (long _i3680 = 0; _i3680 < _T10P780CQ14_N; _i3680++) {
+            b = _T10P780CQ14[_i3680][0]; v = _T10P780CQ14[_i3680][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P780Q14 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P780Q14 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233237: T10P780Q15: IDENTICAL literal 92B (sig 8f700100) */
+    if ((288261) <= (n) && (n) <= (288261)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P780SQ15);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P780Q15 const");
+        }
+        printf("CLOSED T10P780Q15 N=%ld off=%ld\n", (long)(n), (long)(((n) - (288261))));
+        return 0;
+    }
+
+    /* T233242: T10P780Q16: 7x92B sig 9f700100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((288262) <= (n) && (n) <= (288268)) {
+        off = (((n) - (288262)));
+        if ((paylen) != (92)) {
+            return failf("T10P780Q16 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P780Q16 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MQ16 + (off) * 6), 6) == 0))) {
+            return failf("T10P780Q16 mtab");
+        }
+        for (long _i3681 = 0; _i3681 < _T10P780CQ16_N; _i3681++) {
+            b = _T10P780CQ16[_i3681][0]; v = _T10P780CQ16[_i3681][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P780Q16 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P780Q16 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233257: T10P780R: 256x92B sig multi(4) const, raw lencode exact l16, M7 b16,17,18,84,85,86,87 + R8 b0,1,10,11,80,81,82,83 by row */
+    if ((288269) <= (n) && (n) <= (288524)) {
+        off = (((n) - (288269)));
+        if ((paylen) != (92)) {
+            return failf("T10P780R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P780R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b8253[8];
-        _b8253[0] = (uint8_t)((pay[56]));
-        _b8253[1] = (uint8_t)((pay[57]));
-        _b8253[2] = (uint8_t)((pay[58]));
-        _b8253[3] = (uint8_t)((pay[59]));
-        _b8253[4] = (uint8_t)((pay[84]));
-        _b8253[5] = (uint8_t)((pay[85]));
-        _b8253[6] = (uint8_t)((pay[86]));
-        _b8253[7] = (uint8_t)((pay[87]));
-        hex_of(_b8253, 8, _s0); }
-        strcpy(_s1, _T10P745MQ[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745Q mtab");
+        _s0[0] = (uint8_t)((pay[16]));
+        _s0[1] = (uint8_t)((pay[17]));
+        _s0[2] = (uint8_t)((pay[18]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P780MR + (m) * 7), 7) == 0))) {
+            return failf("T10P780R mtab");
         }
-        { uint8_t _b8254[4];
-        _b8254[0] = (uint8_t)((pay[88]));
-        _b8254[1] = (uint8_t)((pay[89]));
-        _b8254[2] = (uint8_t)((pay[90]));
-        _b8254[3] = (uint8_t)((pay[91]));
-        hex_of(_b8254, 4, _s0); }
-        strcpy(_s1, _T10P745RQ[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745Q rtab");
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[10]));
+        _s0[3] = (uint8_t)((pay[11]));
+        _s0[4] = (uint8_t)((pay[80]));
+        _s0[5] = (uint8_t)((pay[81]));
+        _s0[6] = (uint8_t)((pay[82]));
+        _s0[7] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P780RR + (q) * 8), 8) == 0))) {
+            return failf("T10P780R rtab");
         }
-        for (long _i8255 = 0; _i8255 < _T10P745CQ_N; _i8255++) {
-            b = _T10P745CQ[_i8255][0]; v = _T10P745CQ[_i8255][1];
+        for (long _i3682 = 0; _i3682 < _T10P780CR_N; _i3682++) {
+            b = _T10P780CR[_i3682][0]; v = _T10P780CR[_i3682][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P745Q const %ld", (long)(b));
+                return failf("T10P780R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P745Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P780R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T229687: T10P745R: 3x92B sig 468b0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276089) <= (n) && (n) <= (276091)) {
-        off = (((n) - (276089)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R paylen");
+    /* T233277: T10P7810 singleton 92B (sig 0b000000) */
+    if ((n) == (288525)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P781S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7810 const");
         }
-        if (((pay[4])) != (((((243) + (((2) * (off))))) & (255))) || ((pay[5])) != (108)) {
-            return failf("T10P745R counter");
-        }
-        { uint8_t _b8256[6];
-        _b8256[0] = (uint8_t)((pay[10]));
-        _b8256[1] = (uint8_t)((pay[11]));
-        _b8256[2] = (uint8_t)((pay[84]));
-        _b8256[3] = (uint8_t)((pay[85]));
-        _b8256[4] = (uint8_t)((pay[86]));
-        _b8256[5] = (uint8_t)((pay[87]));
-        hex_of(_b8256, 6, _s0); }
-        strcpy(_s1, _T10P745MR[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R mtab");
-        }
-        for (long _i8257 = 0; _i8257 < _T10P745CR_N; _i8257++) {
-            b = _T10P745CR[_i8257][0]; v = _T10P745CR[_i8257][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P7810 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T258964: T10P745R2: 13x92B sig 6c8a0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276092) <= (n) && (n) <= (276104)) {
-        off = (((n) - (276092)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R2 paylen");
+    /* T233282: T10P7811 singleton 92B (sig 68170000) */
+    if ((n) == (288526)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P781S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7811 const");
         }
-        if (((pay[4])) != (((((249) + (((2) * (off))))) & (255))) || ((pay[5])) != (((108) + ((off) >= (4))))) {
-            return failf("T10P745R2 counter");
-        }
-        { uint8_t _b11908[6];
-        _b11908[0] = (uint8_t)((pay[10]));
-        _b11908[1] = (uint8_t)((pay[11]));
-        _b11908[2] = (uint8_t)((pay[84]));
-        _b11908[3] = (uint8_t)((pay[85]));
-        _b11908[4] = (uint8_t)((pay[86]));
-        _b11908[5] = (uint8_t)((pay[87]));
-        hex_of(_b11908, 6, _s0); }
-        strcpy(_s1, _T10P745MR2[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R2 mtab");
-        }
-        for (long _i11909 = 0; _i11909 < _T10P745CR2_N; _i11909++) {
-            b = _T10P745CR2[_i11909][0]; v = _T10P745CR2[_i11909][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R2 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P7811 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T258978: T10P745R3: 3x92B sig 468b0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276105) <= (n) && (n) <= (276107)) {
-        off = (((n) - (276105)));
+    /* T233287: T10P781A: 16x92B sig c8770100 const, raw lencode exact l16, M10 b24,25,26,27,28,29,84,85,86,87 */
+    if ((288527) <= (n) && (n) <= (288542)) {
+        off = (((n) - (288527)));
         if ((paylen) != (92)) {
-            return failf("T10P745R3 paylen");
+            return failf("T10P781A paylen");
         }
-        if (((pay[4])) != (((((19) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R3 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P781A lencode");
         }
-        { uint8_t _b11910[6];
-        _b11910[0] = (uint8_t)((pay[10]));
-        _b11910[1] = (uint8_t)((pay[11]));
-        _b11910[2] = (uint8_t)((pay[84]));
-        _b11910[3] = (uint8_t)((pay[85]));
-        _b11910[4] = (uint8_t)((pay[86]));
-        _b11910[5] = (uint8_t)((pay[87]));
-        hex_of(_b11910, 6, _s0); }
-        strcpy(_s1, _T10P745MR3[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R3 mtab");
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[28]));
+        _s0[5] = (uint8_t)((pay[29]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P781MA + (off) * 10), 10) == 0))) {
+            return failf("T10P781A mtab");
         }
-        for (long _i11911 = 0; _i11911 < _T10P745CR3_N; _i11911++) {
-            b = _T10P745CR3[_i11911][0]; v = _T10P745CR3[_i11911][1];
+        for (long _i3683 = 0; _i3683 < _T10P781CA_N; _i3683++) {
+            b = _T10P781CA[_i3683][0]; v = _T10P781CA[_i3683][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P745R3 const %ld", (long)(b));
+                return failf("T10P781A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P745R3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P781A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T258992: T10P745R4: 13x92B sig 6c8a0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276108) <= (n) && (n) <= (276120)) {
-        off = (((n) - (276108)));
+    /* T233303: T10P781C: 10x92B sig 68170000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((288543) <= (n) && (n) <= (288552)) {
+        off = (((n) - (288543)));
         if ((paylen) != (92)) {
-            return failf("T10P745R4 paylen");
+            return failf("T10P781C paylen");
         }
-        if (((pay[4])) != (((((25) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R4 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P781C lencode");
         }
-        { uint8_t _b11912[6];
-        _b11912[0] = (uint8_t)((pay[10]));
-        _b11912[1] = (uint8_t)((pay[11]));
-        _b11912[2] = (uint8_t)((pay[84]));
-        _b11912[3] = (uint8_t)((pay[85]));
-        _b11912[4] = (uint8_t)((pay[86]));
-        _b11912[5] = (uint8_t)((pay[87]));
-        hex_of(_b11912, 6, _s0); }
-        strcpy(_s1, _T10P745MR4[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R4 mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P781MC + (off) * 4), 4) == 0))) {
+            return failf("T10P781C mtab");
         }
-        for (long _i11913 = 0; _i11913 < _T10P745CR4_N; _i11913++) {
-            b = _T10P745CR4[_i11913][0]; v = _T10P745CR4[_i11913][1];
+        for (long _i3684 = 0; _i3684 < _T10P781CC_N; _i3684++) {
+            b = _T10P781CC[_i3684][0]; v = _T10P781CC[_i3684][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P745R4 const %ld", (long)(b));
+                return failf("T10P781C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P745R4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P781C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T259006: T10P745R5: 3x92B sig 468b0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276121) <= (n) && (n) <= (276123)) {
-        off = (((n) - (276121)));
+    /* T233317: T10P781Q: 64x92B sig c8770100 const, raw lencode exact l16, M7 b32,33,34,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((288553) <= (n) && (n) <= (288616)) {
+        off = (((n) - (288553)));
         if ((paylen) != (92)) {
-            return failf("T10P745R5 paylen");
+            return failf("T10P781Q paylen");
         }
-        if (((pay[4])) != (((((51) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R5 counter");
-        }
-        { uint8_t _b11914[6];
-        _b11914[0] = (uint8_t)((pay[10]));
-        _b11914[1] = (uint8_t)((pay[11]));
-        _b11914[2] = (uint8_t)((pay[84]));
-        _b11914[3] = (uint8_t)((pay[85]));
-        _b11914[4] = (uint8_t)((pay[86]));
-        _b11914[5] = (uint8_t)((pay[87]));
-        hex_of(_b11914, 6, _s0); }
-        strcpy(_s1, _T10P745MR5[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R5 mtab");
-        }
-        for (long _i11915 = 0; _i11915 < _T10P745CR5_N; _i11915++) {
-            b = _T10P745CR5[_i11915][0]; v = _T10P745CR5[_i11915][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R5 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R5 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259020: T10P745R6: 13x92B sig 6c8a0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276124) <= (n) && (n) <= (276136)) {
-        off = (((n) - (276124)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R6 paylen");
-        }
-        if (((pay[4])) != (((((57) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R6 counter");
-        }
-        { uint8_t _b11916[6];
-        _b11916[0] = (uint8_t)((pay[10]));
-        _b11916[1] = (uint8_t)((pay[11]));
-        _b11916[2] = (uint8_t)((pay[84]));
-        _b11916[3] = (uint8_t)((pay[85]));
-        _b11916[4] = (uint8_t)((pay[86]));
-        _b11916[5] = (uint8_t)((pay[87]));
-        hex_of(_b11916, 6, _s0); }
-        strcpy(_s1, _T10P745MR6[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R6 mtab");
-        }
-        for (long _i11917 = 0; _i11917 < _T10P745CR6_N; _i11917++) {
-            b = _T10P745CR6[_i11917][0]; v = _T10P745CR6[_i11917][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R6 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R6 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259034: T10P745R7: 3x92B sig 468b0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276137) <= (n) && (n) <= (276139)) {
-        off = (((n) - (276137)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R7 paylen");
-        }
-        if (((pay[4])) != (((((83) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R7 counter");
-        }
-        { uint8_t _b11918[6];
-        _b11918[0] = (uint8_t)((pay[10]));
-        _b11918[1] = (uint8_t)((pay[11]));
-        _b11918[2] = (uint8_t)((pay[84]));
-        _b11918[3] = (uint8_t)((pay[85]));
-        _b11918[4] = (uint8_t)((pay[86]));
-        _b11918[5] = (uint8_t)((pay[87]));
-        hex_of(_b11918, 6, _s0); }
-        strcpy(_s1, _T10P745MR7[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R7 mtab");
-        }
-        for (long _i11919 = 0; _i11919 < _T10P745CR7_N; _i11919++) {
-            b = _T10P745CR7[_i11919][0]; v = _T10P745CR7[_i11919][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R7 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R7 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259048: T10P745R8: 13x92B sig 6c8a0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276140) <= (n) && (n) <= (276152)) {
-        off = (((n) - (276140)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R8 paylen");
-        }
-        if (((pay[4])) != (((((89) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R8 counter");
-        }
-        { uint8_t _b11920[6];
-        _b11920[0] = (uint8_t)((pay[10]));
-        _b11920[1] = (uint8_t)((pay[11]));
-        _b11920[2] = (uint8_t)((pay[84]));
-        _b11920[3] = (uint8_t)((pay[85]));
-        _b11920[4] = (uint8_t)((pay[86]));
-        _b11920[5] = (uint8_t)((pay[87]));
-        hex_of(_b11920, 6, _s0); }
-        strcpy(_s1, _T10P745MR8[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R8 mtab");
-        }
-        for (long _i11921 = 0; _i11921 < _T10P745CR8_N; _i11921++) {
-            b = _T10P745CR8[_i11921][0]; v = _T10P745CR8[_i11921][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R8 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R8 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259062: T10P745R9: 3x92B sig 468b0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276153) <= (n) && (n) <= (276155)) {
-        off = (((n) - (276153)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R9 paylen");
-        }
-        if (((pay[4])) != (((((115) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R9 counter");
-        }
-        { uint8_t _b11922[6];
-        _b11922[0] = (uint8_t)((pay[10]));
-        _b11922[1] = (uint8_t)((pay[11]));
-        _b11922[2] = (uint8_t)((pay[84]));
-        _b11922[3] = (uint8_t)((pay[85]));
-        _b11922[4] = (uint8_t)((pay[86]));
-        _b11922[5] = (uint8_t)((pay[87]));
-        hex_of(_b11922, 6, _s0); }
-        strcpy(_s1, _T10P745MR9[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R9 mtab");
-        }
-        for (long _i11923 = 0; _i11923 < _T10P745CR9_N; _i11923++) {
-            b = _T10P745CR9[_i11923][0]; v = _T10P745CR9[_i11923][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R9 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R9 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259076: T10P745R10: 13x92B sig 6c8a0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276156) <= (n) && (n) <= (276168)) {
-        off = (((n) - (276156)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R10 paylen");
-        }
-        if (((pay[4])) != (((((121) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R10 counter");
-        }
-        { uint8_t _b11924[6];
-        _b11924[0] = (uint8_t)((pay[10]));
-        _b11924[1] = (uint8_t)((pay[11]));
-        _b11924[2] = (uint8_t)((pay[84]));
-        _b11924[3] = (uint8_t)((pay[85]));
-        _b11924[4] = (uint8_t)((pay[86]));
-        _b11924[5] = (uint8_t)((pay[87]));
-        hex_of(_b11924, 6, _s0); }
-        strcpy(_s1, _T10P745MR10[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R10 mtab");
-        }
-        for (long _i11925 = 0; _i11925 < _T10P745CR10_N; _i11925++) {
-            b = _T10P745CR10[_i11925][0]; v = _T10P745CR10[_i11925][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R10 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R10 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259090: T10P745R11: 3x92B sig 468b0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276169) <= (n) && (n) <= (276171)) {
-        off = (((n) - (276169)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R11 paylen");
-        }
-        if (((pay[4])) != (((((147) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R11 counter");
-        }
-        { uint8_t _b11926[6];
-        _b11926[0] = (uint8_t)((pay[10]));
-        _b11926[1] = (uint8_t)((pay[11]));
-        _b11926[2] = (uint8_t)((pay[84]));
-        _b11926[3] = (uint8_t)((pay[85]));
-        _b11926[4] = (uint8_t)((pay[86]));
-        _b11926[5] = (uint8_t)((pay[87]));
-        hex_of(_b11926, 6, _s0); }
-        strcpy(_s1, _T10P745MR11[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R11 mtab");
-        }
-        for (long _i11927 = 0; _i11927 < _T10P745CR11_N; _i11927++) {
-            b = _T10P745CR11[_i11927][0]; v = _T10P745CR11[_i11927][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R11 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R11 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259104: T10P745R12: 13x92B sig 6c8a0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276172) <= (n) && (n) <= (276184)) {
-        off = (((n) - (276172)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R12 paylen");
-        }
-        if (((pay[4])) != (((((153) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R12 counter");
-        }
-        { uint8_t _b11928[6];
-        _b11928[0] = (uint8_t)((pay[10]));
-        _b11928[1] = (uint8_t)((pay[11]));
-        _b11928[2] = (uint8_t)((pay[84]));
-        _b11928[3] = (uint8_t)((pay[85]));
-        _b11928[4] = (uint8_t)((pay[86]));
-        _b11928[5] = (uint8_t)((pay[87]));
-        hex_of(_b11928, 6, _s0); }
-        strcpy(_s1, _T10P745MR12[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R12 mtab");
-        }
-        for (long _i11929 = 0; _i11929 < _T10P745CR12_N; _i11929++) {
-            b = _T10P745CR12[_i11929][0]; v = _T10P745CR12[_i11929][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R12 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R12 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259118: T10P745R13: 3x92B sig 468b0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276185) <= (n) && (n) <= (276187)) {
-        off = (((n) - (276185)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R13 paylen");
-        }
-        if (((pay[4])) != (((((179) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R13 counter");
-        }
-        { uint8_t _b11930[6];
-        _b11930[0] = (uint8_t)((pay[10]));
-        _b11930[1] = (uint8_t)((pay[11]));
-        _b11930[2] = (uint8_t)((pay[84]));
-        _b11930[3] = (uint8_t)((pay[85]));
-        _b11930[4] = (uint8_t)((pay[86]));
-        _b11930[5] = (uint8_t)((pay[87]));
-        hex_of(_b11930, 6, _s0); }
-        strcpy(_s1, _T10P745MR13[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R13 mtab");
-        }
-        for (long _i11931 = 0; _i11931 < _T10P745CR13_N; _i11931++) {
-            b = _T10P745CR13[_i11931][0]; v = _T10P745CR13[_i11931][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R13 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R13 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259132: T10P745R14: 13x92B sig 6c8a0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276188) <= (n) && (n) <= (276200)) {
-        off = (((n) - (276188)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R14 paylen");
-        }
-        if (((pay[4])) != (((((185) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R14 counter");
-        }
-        { uint8_t _b11932[6];
-        _b11932[0] = (uint8_t)((pay[10]));
-        _b11932[1] = (uint8_t)((pay[11]));
-        _b11932[2] = (uint8_t)((pay[84]));
-        _b11932[3] = (uint8_t)((pay[85]));
-        _b11932[4] = (uint8_t)((pay[86]));
-        _b11932[5] = (uint8_t)((pay[87]));
-        hex_of(_b11932, 6, _s0); }
-        strcpy(_s1, _T10P745MR14[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R14 mtab");
-        }
-        for (long _i11933 = 0; _i11933 < _T10P745CR14_N; _i11933++) {
-            b = _T10P745CR14[_i11933][0]; v = _T10P745CR14[_i11933][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R14 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R14 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259146: T10P745R15: 3x92B sig 468b0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276201) <= (n) && (n) <= (276203)) {
-        off = (((n) - (276201)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R15 paylen");
-        }
-        if (((pay[4])) != (((((211) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R15 counter");
-        }
-        { uint8_t _b11934[6];
-        _b11934[0] = (uint8_t)((pay[10]));
-        _b11934[1] = (uint8_t)((pay[11]));
-        _b11934[2] = (uint8_t)((pay[84]));
-        _b11934[3] = (uint8_t)((pay[85]));
-        _b11934[4] = (uint8_t)((pay[86]));
-        _b11934[5] = (uint8_t)((pay[87]));
-        hex_of(_b11934, 6, _s0); }
-        strcpy(_s1, _T10P745MR15[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R15 mtab");
-        }
-        for (long _i11935 = 0; _i11935 < _T10P745CR15_N; _i11935++) {
-            b = _T10P745CR15[_i11935][0]; v = _T10P745CR15[_i11935][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R15 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R15 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259160: T10P745R16: 13x92B sig 6c8a0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276204) <= (n) && (n) <= (276216)) {
-        off = (((n) - (276204)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R16 paylen");
-        }
-        if (((pay[4])) != (((((217) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R16 counter");
-        }
-        { uint8_t _b11936[6];
-        _b11936[0] = (uint8_t)((pay[10]));
-        _b11936[1] = (uint8_t)((pay[11]));
-        _b11936[2] = (uint8_t)((pay[84]));
-        _b11936[3] = (uint8_t)((pay[85]));
-        _b11936[4] = (uint8_t)((pay[86]));
-        _b11936[5] = (uint8_t)((pay[87]));
-        hex_of(_b11936, 6, _s0); }
-        strcpy(_s1, _T10P745MR16[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R16 mtab");
-        }
-        for (long _i11937 = 0; _i11937 < _T10P745CR16_N; _i11937++) {
-            b = _T10P745CR16[_i11937][0]; v = _T10P745CR16[_i11937][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R16 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R16 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259174: T10P745R17: 3x92B sig 468b0000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((276217) <= (n) && (n) <= (276219)) {
-        off = (((n) - (276217)));
-        if ((paylen) != (92)) {
-            return failf("T10P745R17 paylen");
-        }
-        if (((pay[4])) != (((((243) + (((2) * (off))))) & (255))) || ((pay[5])) != (109)) {
-            return failf("T10P745R17 counter");
-        }
-        { uint8_t _b11938[6];
-        _b11938[0] = (uint8_t)((pay[10]));
-        _b11938[1] = (uint8_t)((pay[11]));
-        _b11938[2] = (uint8_t)((pay[84]));
-        _b11938[3] = (uint8_t)((pay[85]));
-        _b11938[4] = (uint8_t)((pay[86]));
-        _b11938[5] = (uint8_t)((pay[87]));
-        hex_of(_b11938, 6, _s0); }
-        strcpy(_s1, _T10P745MR17[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P745R17 mtab");
-        }
-        for (long _i11939 = 0; _i11939 < _T10P745CR17_N; _i11939++) {
-            b = _T10P745CR17[_i11939][0]; v = _T10P745CR17[_i11939][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P745R17 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P745R17 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259398: T10P743R2: 240x92B sig 778a0000 const, counter, M9 b20,21,22,23,24,80,81,82,83 + R7 b12,13,14,84,85,86,87 by row */
-    if ((275409) <= (n) && (n) <= (275648)) {
-        off = (((n) - (275409)));
-        if ((paylen) != (92)) {
-            return failf("T10P743R2 paylen");
-        }
-        if (((pay[4])) != (((((163) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((103) + ((off) >= (47)))) + ((off) >= (175))))) {
-            return failf("T10P743R2 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P781Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b11970[9];
-        _b11970[0] = (uint8_t)((pay[20]));
-        _b11970[1] = (uint8_t)((pay[21]));
-        _b11970[2] = (uint8_t)((pay[22]));
-        _b11970[3] = (uint8_t)((pay[23]));
-        _b11970[4] = (uint8_t)((pay[24]));
-        _b11970[5] = (uint8_t)((pay[80]));
-        _b11970[6] = (uint8_t)((pay[81]));
-        _b11970[7] = (uint8_t)((pay[82]));
-        _b11970[8] = (uint8_t)((pay[83]));
-        hex_of(_b11970, 9, _s0); }
-        strcpy(_s1, _T10P743MR2[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743R2 mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P781MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P781Q mtab");
         }
-        { uint8_t _b11971[7];
-        _b11971[0] = (uint8_t)((pay[12]));
-        _b11971[1] = (uint8_t)((pay[13]));
-        _b11971[2] = (uint8_t)((pay[14]));
-        _b11971[3] = (uint8_t)((pay[84]));
-        _b11971[4] = (uint8_t)((pay[85]));
-        _b11971[5] = (uint8_t)((pay[86]));
-        _b11971[6] = (uint8_t)((pay[87]));
-        hex_of(_b11971, 7, _s0); }
-        strcpy(_s1, _T10P743RR2[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P743R2 rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P781RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P781Q rtab");
         }
-        for (long _i11972 = 0; _i11972 < _T10P743CR2_N; _i11972++) {
-            b = _T10P743CR2[_i11972][0]; v = _T10P743CR2[_i11972][1];
+        for (long _i3685 = 0; _i3685 < _T10P781CQ_N; _i3685++) {
+            b = _T10P781CQ[_i3685][0]; v = _T10P781CQ[_i3685][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P743R2 const %ld", (long)(b));
+                return failf("T10P781Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P743R2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P781Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T259418: T10P740R2: 144x92B sig 1fbe0000 const, counter, M8 b12,13,14,19,84,85,86,87 + R6 b10,11,80,81,82,83 by row */
-    if ((274413) <= (n) && (n) <= (274556)) {
-        off = (((n) - (274413)));
+    /* T233336: T10P781R: 256x92B sig multi(32) const, raw lencode exact l16, M9 b0,1,22,23,39,84,85,86,87 + R7 b32,33,34,80,81,82,83 by row */
+    if ((288617) <= (n) && (n) <= (288872)) {
+        off = (((n) - (288617)));
         if ((paylen) != (92)) {
-            return failf("T10P740R2 paylen");
+            return failf("T10P781R paylen");
         }
-        if (((pay[4])) != (((((219) + (((2) * (off))))) & (255))) || ((pay[5])) != (((95) + ((off) >= (19))))) {
-            return failf("T10P740R2 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P781R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b11973[8];
-        _b11973[0] = (uint8_t)((pay[12]));
-        _b11973[1] = (uint8_t)((pay[13]));
-        _b11973[2] = (uint8_t)((pay[14]));
-        _b11973[3] = (uint8_t)((pay[19]));
-        _b11973[4] = (uint8_t)((pay[84]));
-        _b11973[5] = (uint8_t)((pay[85]));
-        _b11973[6] = (uint8_t)((pay[86]));
-        _b11973[7] = (uint8_t)((pay[87]));
-        hex_of(_b11973, 8, _s0); }
-        strcpy(_s1, _T10P740MR2[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740R2 mtab");
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[22]));
+        _s0[3] = (uint8_t)((pay[23]));
+        _s0[4] = (uint8_t)((pay[39]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P781MR + (m) * 9), 9) == 0))) {
+            return failf("T10P781R mtab");
         }
-        { uint8_t _b11974[6];
-        _b11974[0] = (uint8_t)((pay[10]));
-        _b11974[1] = (uint8_t)((pay[11]));
-        _b11974[2] = (uint8_t)((pay[80]));
-        _b11974[3] = (uint8_t)((pay[81]));
-        _b11974[4] = (uint8_t)((pay[82]));
-        _b11974[5] = (uint8_t)((pay[83]));
-        hex_of(_b11974, 6, _s0); }
-        strcpy(_s1, _T10P740RR2[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740R2 rtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P781RR + (q) * 7), 7) == 0))) {
+            return failf("T10P781R rtab");
         }
-        for (long _i11975 = 0; _i11975 < _T10P740CR2_N; _i11975++) {
-            b = _T10P740CR2[_i11975][0]; v = _T10P740CR2[_i11975][1];
+        for (long _i3686 = 0; _i3686 < _T10P781CR_N; _i3686++) {
+            b = _T10P781CR[_i3686][0]; v = _T10P781CR[_i3686][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P740R2 const %ld", (long)(b));
+                return failf("T10P781R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P740R2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P781R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T259437: T10P740R3: 16x92B sig 2fbe0000 const, counter, M8 b12,13,14,19,84,85,86,87 */
-    if ((274557) <= (n) && (n) <= (274572)) {
-        off = (((n) - (274557)));
-        if ((paylen) != (92)) {
-            return failf("T10P740R3 paylen");
+    /* T233357: T10P7820 singleton 92B (sig 0b000000) */
+    if ((n) == (288873)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P782S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7820 const");
         }
-        if (((pay[4])) != (((((251) + (((2) * (off))))) & (255))) || ((pay[5])) != (((96) + ((off) >= (3))))) {
-            return failf("T10P740R3 counter");
-        }
-        { uint8_t _b11976[8];
-        _b11976[0] = (uint8_t)((pay[12]));
-        _b11976[1] = (uint8_t)((pay[13]));
-        _b11976[2] = (uint8_t)((pay[14]));
-        _b11976[3] = (uint8_t)((pay[19]));
-        _b11976[4] = (uint8_t)((pay[84]));
-        _b11976[5] = (uint8_t)((pay[85]));
-        _b11976[6] = (uint8_t)((pay[86]));
-        _b11976[7] = (uint8_t)((pay[87]));
-        hex_of(_b11976, 8, _s0); }
-        strcpy(_s1, _T10P740MR3[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740R3 mtab");
-        }
-        for (long _i11977 = 0; _i11977 < _T10P740CR3_N; _i11977++) {
-            b = _T10P740CR3[_i11977][0]; v = _T10P740CR3[_i11977][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P740R3 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P740R3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P7820 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T259451: T10P740R4: 32x92B sig dfb90000 const, counter, M8 b12,13,14,19,84,85,86,87 + R6 b10,11,80,81,82,83 by row */
-    if ((274573) <= (n) && (n) <= (274604)) {
-        off = (((n) - (274573)));
-        if ((paylen) != (92)) {
-            return failf("T10P740R4 paylen");
+    /* T233362: T10P7821 singleton 92B (sig 68170000) */
+    if ((n) == (288874)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P782S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7821 const");
         }
-        if (((pay[4])) != (((((27) + (((2) * (off))))) & (255))) || ((pay[5])) != (97)) {
-            return failf("T10P740R4 counter");
+        printf("CLOSED T10P7821 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T233367: T10P782A: 16x92B sig 88410100 const, raw lencode exact l16, M8 b44,45,46,47,84,85,86,87 */
+    if ((288875) <= (n) && (n) <= (288890)) {
+        off = (((n) - (288875)));
+        if ((paylen) != (92)) {
+            return failf("T10P782A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P782A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P782MA + (off) * 8), 8) == 0))) {
+            return failf("T10P782A mtab");
+        }
+        for (long _i3687 = 0; _i3687 < _T10P782CA_N; _i3687++) {
+            b = _T10P782CA[_i3687][0]; v = _T10P782CA[_i3687][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P782A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P782A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233382: T10P782C: 10x92B sig 68170000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((288891) <= (n) && (n) <= (288900)) {
+        off = (((n) - (288891)));
+        if ((paylen) != (92)) {
+            return failf("T10P782C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P782C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P782MC + (off) * 4), 4) == 0))) {
+            return failf("T10P782C mtab");
+        }
+        for (long _i3688 = 0; _i3688 < _T10P782CC_N; _i3688++) {
+            b = _T10P782CC[_i3688][0]; v = _T10P782CC[_i3688][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P782C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P782C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233396: T10P782Q: 64x92B sig 88410100 const, raw lencode exact l16, M9 b42,52,53,54,55,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((288901) <= (n) && (n) <= (288964)) {
+        off = (((n) - (288901)));
+        if ((paylen) != (92)) {
+            return failf("T10P782Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P782Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b11978[8];
-        _b11978[0] = (uint8_t)((pay[12]));
-        _b11978[1] = (uint8_t)((pay[13]));
-        _b11978[2] = (uint8_t)((pay[14]));
-        _b11978[3] = (uint8_t)((pay[19]));
-        _b11978[4] = (uint8_t)((pay[84]));
-        _b11978[5] = (uint8_t)((pay[85]));
-        _b11978[6] = (uint8_t)((pay[86]));
-        _b11978[7] = (uint8_t)((pay[87]));
-        hex_of(_b11978, 8, _s0); }
-        strcpy(_s1, _T10P740MR4[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740R4 mtab");
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[52]));
+        _s0[2] = (uint8_t)((pay[53]));
+        _s0[3] = (uint8_t)((pay[54]));
+        _s0[4] = (uint8_t)((pay[55]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P782MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P782Q mtab");
         }
-        { uint8_t _b11979[6];
-        _b11979[0] = (uint8_t)((pay[10]));
-        _b11979[1] = (uint8_t)((pay[11]));
-        _b11979[2] = (uint8_t)((pay[80]));
-        _b11979[3] = (uint8_t)((pay[81]));
-        _b11979[4] = (uint8_t)((pay[82]));
-        _b11979[5] = (uint8_t)((pay[83]));
-        hex_of(_b11979, 6, _s0); }
-        strcpy(_s1, _T10P740RR4[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P740R4 rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P782RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P782Q rtab");
         }
-        for (long _i11980 = 0; _i11980 < _T10P740CR4_N; _i11980++) {
-            b = _T10P740CR4[_i11980][0]; v = _T10P740CR4[_i11980][1];
+        for (long _i3689 = 0; _i3689 < _T10P782CQ_N; _i3689++) {
+            b = _T10P782CQ[_i3689][0]; v = _T10P782CQ[_i3689][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P740R4 const %ld", (long)(b));
+                return failf("T10P782Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P740R4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P782Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T259470: T10P737R2: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273311) <= (n) && (n) <= (273317)) {
-        off = (((n) - (273311)));
+    /* T233416: T10P782R: 256x92B sig 86181400 const, raw lencode exact l16, M8 b56,57,58,59,84,85,86,87 + R9 b42,52,53,54,55,80,81,82,83 by row */
+    if ((288965) <= (n) && (n) <= (289220)) {
+        off = (((n) - (288965)));
         if ((paylen) != (92)) {
-            return failf("T10P737R2 paylen");
-        }
-        if (((pay[4])) != (((((63) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R2 counter");
-        }
-        { uint8_t _b11981[6];
-        _b11981[0] = (uint8_t)((pay[10]));
-        _b11981[1] = (uint8_t)((pay[11]));
-        _b11981[2] = (uint8_t)((pay[84]));
-        _b11981[3] = (uint8_t)((pay[85]));
-        _b11981[4] = (uint8_t)((pay[86]));
-        _b11981[5] = (uint8_t)((pay[87]));
-        hex_of(_b11981, 6, _s0); }
-        strcpy(_s1, _T10P737MR2[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R2 mtab");
-        }
-        for (long _i11982 = 0; _i11982 < _T10P737CR2_N; _i11982++) {
-            b = _T10P737CR2[_i11982][0]; v = _T10P737CR2[_i11982][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R2 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R2 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259484: T10P737R3: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273318) <= (n) && (n) <= (273320)) {
-        off = (((n) - (273318)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R3 paylen");
-        }
-        if (((pay[4])) != (((((77) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R3 counter");
-        }
-        { uint8_t _b11983[5];
-        _b11983[0] = (uint8_t)((pay[10]));
-        _b11983[1] = (uint8_t)((pay[84]));
-        _b11983[2] = (uint8_t)((pay[85]));
-        _b11983[3] = (uint8_t)((pay[86]));
-        _b11983[4] = (uint8_t)((pay[87]));
-        hex_of(_b11983, 5, _s0); }
-        strcpy(_s1, _T10P737MR3[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R3 mtab");
-        }
-        for (long _i11984 = 0; _i11984 < _T10P737CR3_N; _i11984++) {
-            b = _T10P737CR3[_i11984][0]; v = _T10P737CR3[_i11984][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R3 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R3 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259498: T10P737R4: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273321) <= (n) && (n) <= (273326)) {
-        off = (((n) - (273321)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R4 paylen");
-        }
-        if (((pay[4])) != (((((83) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R4 counter");
-        }
-        { uint8_t _b11985[6];
-        _b11985[0] = (uint8_t)((pay[10]));
-        _b11985[1] = (uint8_t)((pay[11]));
-        _b11985[2] = (uint8_t)((pay[84]));
-        _b11985[3] = (uint8_t)((pay[85]));
-        _b11985[4] = (uint8_t)((pay[86]));
-        _b11985[5] = (uint8_t)((pay[87]));
-        hex_of(_b11985, 6, _s0); }
-        strcpy(_s1, _T10P737MR4[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R4 mtab");
-        }
-        for (long _i11986 = 0; _i11986 < _T10P737CR4_N; _i11986++) {
-            b = _T10P737CR4[_i11986][0]; v = _T10P737CR4[_i11986][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R4 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R4 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259512: T10P737R5: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273327) <= (n) && (n) <= (273333)) {
-        off = (((n) - (273327)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R5 paylen");
-        }
-        if (((pay[4])) != (((((95) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R5 counter");
-        }
-        { uint8_t _b11987[6];
-        _b11987[0] = (uint8_t)((pay[10]));
-        _b11987[1] = (uint8_t)((pay[11]));
-        _b11987[2] = (uint8_t)((pay[84]));
-        _b11987[3] = (uint8_t)((pay[85]));
-        _b11987[4] = (uint8_t)((pay[86]));
-        _b11987[5] = (uint8_t)((pay[87]));
-        hex_of(_b11987, 6, _s0); }
-        strcpy(_s1, _T10P737MR5[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R5 mtab");
-        }
-        for (long _i11988 = 0; _i11988 < _T10P737CR5_N; _i11988++) {
-            b = _T10P737CR5[_i11988][0]; v = _T10P737CR5[_i11988][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R5 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R5 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259526: T10P737R6: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273334) <= (n) && (n) <= (273336)) {
-        off = (((n) - (273334)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R6 paylen");
-        }
-        if (((pay[4])) != (((((109) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R6 counter");
-        }
-        { uint8_t _b11989[5];
-        _b11989[0] = (uint8_t)((pay[10]));
-        _b11989[1] = (uint8_t)((pay[84]));
-        _b11989[2] = (uint8_t)((pay[85]));
-        _b11989[3] = (uint8_t)((pay[86]));
-        _b11989[4] = (uint8_t)((pay[87]));
-        hex_of(_b11989, 5, _s0); }
-        strcpy(_s1, _T10P737MR6[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R6 mtab");
-        }
-        for (long _i11990 = 0; _i11990 < _T10P737CR6_N; _i11990++) {
-            b = _T10P737CR6[_i11990][0]; v = _T10P737CR6[_i11990][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R6 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R6 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259540: T10P737R7: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273337) <= (n) && (n) <= (273342)) {
-        off = (((n) - (273337)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R7 paylen");
-        }
-        if (((pay[4])) != (((((115) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R7 counter");
-        }
-        { uint8_t _b11991[6];
-        _b11991[0] = (uint8_t)((pay[10]));
-        _b11991[1] = (uint8_t)((pay[11]));
-        _b11991[2] = (uint8_t)((pay[84]));
-        _b11991[3] = (uint8_t)((pay[85]));
-        _b11991[4] = (uint8_t)((pay[86]));
-        _b11991[5] = (uint8_t)((pay[87]));
-        hex_of(_b11991, 6, _s0); }
-        strcpy(_s1, _T10P737MR7[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R7 mtab");
-        }
-        for (long _i11992 = 0; _i11992 < _T10P737CR7_N; _i11992++) {
-            b = _T10P737CR7[_i11992][0]; v = _T10P737CR7[_i11992][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R7 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R7 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259554: T10P737R8: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273343) <= (n) && (n) <= (273349)) {
-        off = (((n) - (273343)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R8 paylen");
-        }
-        if (((pay[4])) != (((((127) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R8 counter");
-        }
-        { uint8_t _b11993[6];
-        _b11993[0] = (uint8_t)((pay[10]));
-        _b11993[1] = (uint8_t)((pay[11]));
-        _b11993[2] = (uint8_t)((pay[84]));
-        _b11993[3] = (uint8_t)((pay[85]));
-        _b11993[4] = (uint8_t)((pay[86]));
-        _b11993[5] = (uint8_t)((pay[87]));
-        hex_of(_b11993, 6, _s0); }
-        strcpy(_s1, _T10P737MR8[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R8 mtab");
-        }
-        for (long _i11994 = 0; _i11994 < _T10P737CR8_N; _i11994++) {
-            b = _T10P737CR8[_i11994][0]; v = _T10P737CR8[_i11994][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R8 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R8 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259568: T10P737R9: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273350) <= (n) && (n) <= (273352)) {
-        off = (((n) - (273350)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R9 paylen");
-        }
-        if (((pay[4])) != (((((141) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R9 counter");
-        }
-        { uint8_t _b11995[5];
-        _b11995[0] = (uint8_t)((pay[10]));
-        _b11995[1] = (uint8_t)((pay[84]));
-        _b11995[2] = (uint8_t)((pay[85]));
-        _b11995[3] = (uint8_t)((pay[86]));
-        _b11995[4] = (uint8_t)((pay[87]));
-        hex_of(_b11995, 5, _s0); }
-        strcpy(_s1, _T10P737MR9[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R9 mtab");
-        }
-        for (long _i11996 = 0; _i11996 < _T10P737CR9_N; _i11996++) {
-            b = _T10P737CR9[_i11996][0]; v = _T10P737CR9[_i11996][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R9 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R9 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259582: T10P737R10: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273353) <= (n) && (n) <= (273358)) {
-        off = (((n) - (273353)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R10 paylen");
-        }
-        if (((pay[4])) != (((((147) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R10 counter");
-        }
-        { uint8_t _b11997[6];
-        _b11997[0] = (uint8_t)((pay[10]));
-        _b11997[1] = (uint8_t)((pay[11]));
-        _b11997[2] = (uint8_t)((pay[84]));
-        _b11997[3] = (uint8_t)((pay[85]));
-        _b11997[4] = (uint8_t)((pay[86]));
-        _b11997[5] = (uint8_t)((pay[87]));
-        hex_of(_b11997, 6, _s0); }
-        strcpy(_s1, _T10P737MR10[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R10 mtab");
-        }
-        for (long _i11998 = 0; _i11998 < _T10P737CR10_N; _i11998++) {
-            b = _T10P737CR10[_i11998][0]; v = _T10P737CR10[_i11998][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R10 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R10 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259596: T10P737R11: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273359) <= (n) && (n) <= (273365)) {
-        off = (((n) - (273359)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R11 paylen");
-        }
-        if (((pay[4])) != (((((159) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R11 counter");
-        }
-        { uint8_t _b11999[6];
-        _b11999[0] = (uint8_t)((pay[10]));
-        _b11999[1] = (uint8_t)((pay[11]));
-        _b11999[2] = (uint8_t)((pay[84]));
-        _b11999[3] = (uint8_t)((pay[85]));
-        _b11999[4] = (uint8_t)((pay[86]));
-        _b11999[5] = (uint8_t)((pay[87]));
-        hex_of(_b11999, 6, _s0); }
-        strcpy(_s1, _T10P737MR11[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R11 mtab");
-        }
-        for (long _i12000 = 0; _i12000 < _T10P737CR11_N; _i12000++) {
-            b = _T10P737CR11[_i12000][0]; v = _T10P737CR11[_i12000][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R11 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R11 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259610: T10P737R12: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273366) <= (n) && (n) <= (273368)) {
-        off = (((n) - (273366)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R12 paylen");
-        }
-        if (((pay[4])) != (((((173) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R12 counter");
-        }
-        { uint8_t _b12001[5];
-        _b12001[0] = (uint8_t)((pay[10]));
-        _b12001[1] = (uint8_t)((pay[84]));
-        _b12001[2] = (uint8_t)((pay[85]));
-        _b12001[3] = (uint8_t)((pay[86]));
-        _b12001[4] = (uint8_t)((pay[87]));
-        hex_of(_b12001, 5, _s0); }
-        strcpy(_s1, _T10P737MR12[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R12 mtab");
-        }
-        for (long _i12002 = 0; _i12002 < _T10P737CR12_N; _i12002++) {
-            b = _T10P737CR12[_i12002][0]; v = _T10P737CR12[_i12002][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R12 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R12 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259624: T10P737R13: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273369) <= (n) && (n) <= (273374)) {
-        off = (((n) - (273369)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R13 paylen");
-        }
-        if (((pay[4])) != (((((179) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R13 counter");
-        }
-        { uint8_t _b12003[6];
-        _b12003[0] = (uint8_t)((pay[10]));
-        _b12003[1] = (uint8_t)((pay[11]));
-        _b12003[2] = (uint8_t)((pay[84]));
-        _b12003[3] = (uint8_t)((pay[85]));
-        _b12003[4] = (uint8_t)((pay[86]));
-        _b12003[5] = (uint8_t)((pay[87]));
-        hex_of(_b12003, 6, _s0); }
-        strcpy(_s1, _T10P737MR13[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R13 mtab");
-        }
-        for (long _i12004 = 0; _i12004 < _T10P737CR13_N; _i12004++) {
-            b = _T10P737CR13[_i12004][0]; v = _T10P737CR13[_i12004][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R13 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R13 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259638: T10P737R14: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273375) <= (n) && (n) <= (273381)) {
-        off = (((n) - (273375)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R14 paylen");
-        }
-        if (((pay[4])) != (((((191) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R14 counter");
-        }
-        { uint8_t _b12005[6];
-        _b12005[0] = (uint8_t)((pay[10]));
-        _b12005[1] = (uint8_t)((pay[11]));
-        _b12005[2] = (uint8_t)((pay[84]));
-        _b12005[3] = (uint8_t)((pay[85]));
-        _b12005[4] = (uint8_t)((pay[86]));
-        _b12005[5] = (uint8_t)((pay[87]));
-        hex_of(_b12005, 6, _s0); }
-        strcpy(_s1, _T10P737MR14[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R14 mtab");
-        }
-        for (long _i12006 = 0; _i12006 < _T10P737CR14_N; _i12006++) {
-            b = _T10P737CR14[_i12006][0]; v = _T10P737CR14[_i12006][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R14 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R14 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259652: T10P737R15: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273382) <= (n) && (n) <= (273384)) {
-        off = (((n) - (273382)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R15 paylen");
-        }
-        if (((pay[4])) != (((((205) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R15 counter");
-        }
-        { uint8_t _b12007[5];
-        _b12007[0] = (uint8_t)((pay[10]));
-        _b12007[1] = (uint8_t)((pay[84]));
-        _b12007[2] = (uint8_t)((pay[85]));
-        _b12007[3] = (uint8_t)((pay[86]));
-        _b12007[4] = (uint8_t)((pay[87]));
-        hex_of(_b12007, 5, _s0); }
-        strcpy(_s1, _T10P737MR15[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R15 mtab");
-        }
-        for (long _i12008 = 0; _i12008 < _T10P737CR15_N; _i12008++) {
-            b = _T10P737CR15[_i12008][0]; v = _T10P737CR15[_i12008][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R15 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R15 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259666: T10P737R16: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273385) <= (n) && (n) <= (273390)) {
-        off = (((n) - (273385)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R16 paylen");
-        }
-        if (((pay[4])) != (((((211) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R16 counter");
-        }
-        { uint8_t _b12009[6];
-        _b12009[0] = (uint8_t)((pay[10]));
-        _b12009[1] = (uint8_t)((pay[11]));
-        _b12009[2] = (uint8_t)((pay[84]));
-        _b12009[3] = (uint8_t)((pay[85]));
-        _b12009[4] = (uint8_t)((pay[86]));
-        _b12009[5] = (uint8_t)((pay[87]));
-        hex_of(_b12009, 6, _s0); }
-        strcpy(_s1, _T10P737MR16[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R16 mtab");
-        }
-        for (long _i12010 = 0; _i12010 < _T10P737CR16_N; _i12010++) {
-            b = _T10P737CR16[_i12010][0]; v = _T10P737CR16[_i12010][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R16 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R16 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259680: T10P737R17: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273391) <= (n) && (n) <= (273397)) {
-        off = (((n) - (273391)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R17 paylen");
-        }
-        if (((pay[4])) != (((((223) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R17 counter");
-        }
-        { uint8_t _b12011[6];
-        _b12011[0] = (uint8_t)((pay[10]));
-        _b12011[1] = (uint8_t)((pay[11]));
-        _b12011[2] = (uint8_t)((pay[84]));
-        _b12011[3] = (uint8_t)((pay[85]));
-        _b12011[4] = (uint8_t)((pay[86]));
-        _b12011[5] = (uint8_t)((pay[87]));
-        hex_of(_b12011, 6, _s0); }
-        strcpy(_s1, _T10P737MR17[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R17 mtab");
-        }
-        for (long _i12012 = 0; _i12012 < _T10P737CR17_N; _i12012++) {
-            b = _T10P737CR17[_i12012][0]; v = _T10P737CR17[_i12012][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R17 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R17 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259694: T10P737R18: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273398) <= (n) && (n) <= (273400)) {
-        off = (((n) - (273398)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R18 paylen");
-        }
-        if (((pay[4])) != (((((237) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R18 counter");
-        }
-        { uint8_t _b12013[5];
-        _b12013[0] = (uint8_t)((pay[10]));
-        _b12013[1] = (uint8_t)((pay[84]));
-        _b12013[2] = (uint8_t)((pay[85]));
-        _b12013[3] = (uint8_t)((pay[86]));
-        _b12013[4] = (uint8_t)((pay[87]));
-        hex_of(_b12013, 5, _s0); }
-        strcpy(_s1, _T10P737MR18[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R18 mtab");
-        }
-        for (long _i12014 = 0; _i12014 < _T10P737CR18_N; _i12014++) {
-            b = _T10P737CR18[_i12014][0]; v = _T10P737CR18[_i12014][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R18 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R18 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259708: T10P737R19: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273401) <= (n) && (n) <= (273406)) {
-        off = (((n) - (273401)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R19 paylen");
-        }
-        if (((pay[4])) != (((((243) + (((2) * (off))))) & (255))) || ((pay[5])) != (87)) {
-            return failf("T10P737R19 counter");
-        }
-        { uint8_t _b12015[6];
-        _b12015[0] = (uint8_t)((pay[10]));
-        _b12015[1] = (uint8_t)((pay[11]));
-        _b12015[2] = (uint8_t)((pay[84]));
-        _b12015[3] = (uint8_t)((pay[85]));
-        _b12015[4] = (uint8_t)((pay[86]));
-        _b12015[5] = (uint8_t)((pay[87]));
-        hex_of(_b12015, 6, _s0); }
-        strcpy(_s1, _T10P737MR19[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R19 mtab");
-        }
-        for (long _i12016 = 0; _i12016 < _T10P737CR19_N; _i12016++) {
-            b = _T10P737CR19[_i12016][0]; v = _T10P737CR19[_i12016][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R19 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R19 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259722: T10P737R20: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273407) <= (n) && (n) <= (273413)) {
-        off = (((n) - (273407)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R20 paylen");
-        }
-        if (((pay[4])) != (((((255) + (((2) * (off))))) & (255))) || ((pay[5])) != (((87) + ((off) >= (1))))) {
-            return failf("T10P737R20 counter");
-        }
-        { uint8_t _b12017[6];
-        _b12017[0] = (uint8_t)((pay[10]));
-        _b12017[1] = (uint8_t)((pay[11]));
-        _b12017[2] = (uint8_t)((pay[84]));
-        _b12017[3] = (uint8_t)((pay[85]));
-        _b12017[4] = (uint8_t)((pay[86]));
-        _b12017[5] = (uint8_t)((pay[87]));
-        hex_of(_b12017, 6, _s0); }
-        strcpy(_s1, _T10P737MR20[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R20 mtab");
-        }
-        for (long _i12018 = 0; _i12018 < _T10P737CR20_N; _i12018++) {
-            b = _T10P737CR20[_i12018][0]; v = _T10P737CR20[_i12018][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R20 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R20 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259736: T10P737R21: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273414) <= (n) && (n) <= (273416)) {
-        off = (((n) - (273414)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R21 paylen");
-        }
-        if (((pay[4])) != (((((13) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R21 counter");
-        }
-        { uint8_t _b12019[5];
-        _b12019[0] = (uint8_t)((pay[10]));
-        _b12019[1] = (uint8_t)((pay[84]));
-        _b12019[2] = (uint8_t)((pay[85]));
-        _b12019[3] = (uint8_t)((pay[86]));
-        _b12019[4] = (uint8_t)((pay[87]));
-        hex_of(_b12019, 5, _s0); }
-        strcpy(_s1, _T10P737MR21[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R21 mtab");
-        }
-        for (long _i12020 = 0; _i12020 < _T10P737CR21_N; _i12020++) {
-            b = _T10P737CR21[_i12020][0]; v = _T10P737CR21[_i12020][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R21 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R21 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259750: T10P737R22: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273417) <= (n) && (n) <= (273422)) {
-        off = (((n) - (273417)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R22 paylen");
-        }
-        if (((pay[4])) != (((((19) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R22 counter");
-        }
-        { uint8_t _b12021[6];
-        _b12021[0] = (uint8_t)((pay[10]));
-        _b12021[1] = (uint8_t)((pay[11]));
-        _b12021[2] = (uint8_t)((pay[84]));
-        _b12021[3] = (uint8_t)((pay[85]));
-        _b12021[4] = (uint8_t)((pay[86]));
-        _b12021[5] = (uint8_t)((pay[87]));
-        hex_of(_b12021, 6, _s0); }
-        strcpy(_s1, _T10P737MR22[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R22 mtab");
-        }
-        for (long _i12022 = 0; _i12022 < _T10P737CR22_N; _i12022++) {
-            b = _T10P737CR22[_i12022][0]; v = _T10P737CR22[_i12022][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R22 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R22 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259764: T10P737R23: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273423) <= (n) && (n) <= (273429)) {
-        off = (((n) - (273423)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R23 paylen");
-        }
-        if (((pay[4])) != (((((31) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R23 counter");
-        }
-        { uint8_t _b12023[6];
-        _b12023[0] = (uint8_t)((pay[10]));
-        _b12023[1] = (uint8_t)((pay[11]));
-        _b12023[2] = (uint8_t)((pay[84]));
-        _b12023[3] = (uint8_t)((pay[85]));
-        _b12023[4] = (uint8_t)((pay[86]));
-        _b12023[5] = (uint8_t)((pay[87]));
-        hex_of(_b12023, 6, _s0); }
-        strcpy(_s1, _T10P737MR23[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R23 mtab");
-        }
-        for (long _i12024 = 0; _i12024 < _T10P737CR23_N; _i12024++) {
-            b = _T10P737CR23[_i12024][0]; v = _T10P737CR23[_i12024][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R23 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R23 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259778: T10P737R24: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273430) <= (n) && (n) <= (273432)) {
-        off = (((n) - (273430)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R24 paylen");
-        }
-        if (((pay[4])) != (((((45) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R24 counter");
-        }
-        { uint8_t _b12025[5];
-        _b12025[0] = (uint8_t)((pay[10]));
-        _b12025[1] = (uint8_t)((pay[84]));
-        _b12025[2] = (uint8_t)((pay[85]));
-        _b12025[3] = (uint8_t)((pay[86]));
-        _b12025[4] = (uint8_t)((pay[87]));
-        hex_of(_b12025, 5, _s0); }
-        strcpy(_s1, _T10P737MR24[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R24 mtab");
-        }
-        for (long _i12026 = 0; _i12026 < _T10P737CR24_N; _i12026++) {
-            b = _T10P737CR24[_i12026][0]; v = _T10P737CR24[_i12026][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R24 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R24 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259792: T10P737R25: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273433) <= (n) && (n) <= (273438)) {
-        off = (((n) - (273433)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R25 paylen");
-        }
-        if (((pay[4])) != (((((51) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R25 counter");
-        }
-        { uint8_t _b12027[6];
-        _b12027[0] = (uint8_t)((pay[10]));
-        _b12027[1] = (uint8_t)((pay[11]));
-        _b12027[2] = (uint8_t)((pay[84]));
-        _b12027[3] = (uint8_t)((pay[85]));
-        _b12027[4] = (uint8_t)((pay[86]));
-        _b12027[5] = (uint8_t)((pay[87]));
-        hex_of(_b12027, 6, _s0); }
-        strcpy(_s1, _T10P737MR25[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R25 mtab");
-        }
-        for (long _i12028 = 0; _i12028 < _T10P737CR25_N; _i12028++) {
-            b = _T10P737CR25[_i12028][0]; v = _T10P737CR25[_i12028][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R25 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R25 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259806: T10P737R26: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273439) <= (n) && (n) <= (273445)) {
-        off = (((n) - (273439)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R26 paylen");
-        }
-        if (((pay[4])) != (((((63) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R26 counter");
-        }
-        { uint8_t _b12029[6];
-        _b12029[0] = (uint8_t)((pay[10]));
-        _b12029[1] = (uint8_t)((pay[11]));
-        _b12029[2] = (uint8_t)((pay[84]));
-        _b12029[3] = (uint8_t)((pay[85]));
-        _b12029[4] = (uint8_t)((pay[86]));
-        _b12029[5] = (uint8_t)((pay[87]));
-        hex_of(_b12029, 6, _s0); }
-        strcpy(_s1, _T10P737MR26[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R26 mtab");
-        }
-        for (long _i12030 = 0; _i12030 < _T10P737CR26_N; _i12030++) {
-            b = _T10P737CR26[_i12030][0]; v = _T10P737CR26[_i12030][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R26 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R26 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259820: T10P737R27: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273446) <= (n) && (n) <= (273448)) {
-        off = (((n) - (273446)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R27 paylen");
-        }
-        if (((pay[4])) != (((((77) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R27 counter");
-        }
-        { uint8_t _b12031[5];
-        _b12031[0] = (uint8_t)((pay[10]));
-        _b12031[1] = (uint8_t)((pay[84]));
-        _b12031[2] = (uint8_t)((pay[85]));
-        _b12031[3] = (uint8_t)((pay[86]));
-        _b12031[4] = (uint8_t)((pay[87]));
-        hex_of(_b12031, 5, _s0); }
-        strcpy(_s1, _T10P737MR27[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R27 mtab");
-        }
-        for (long _i12032 = 0; _i12032 < _T10P737CR27_N; _i12032++) {
-            b = _T10P737CR27[_i12032][0]; v = _T10P737CR27[_i12032][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R27 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R27 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259834: T10P737R28: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273449) <= (n) && (n) <= (273454)) {
-        off = (((n) - (273449)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R28 paylen");
-        }
-        if (((pay[4])) != (((((83) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R28 counter");
-        }
-        { uint8_t _b12033[6];
-        _b12033[0] = (uint8_t)((pay[10]));
-        _b12033[1] = (uint8_t)((pay[11]));
-        _b12033[2] = (uint8_t)((pay[84]));
-        _b12033[3] = (uint8_t)((pay[85]));
-        _b12033[4] = (uint8_t)((pay[86]));
-        _b12033[5] = (uint8_t)((pay[87]));
-        hex_of(_b12033, 6, _s0); }
-        strcpy(_s1, _T10P737MR28[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R28 mtab");
-        }
-        for (long _i12034 = 0; _i12034 < _T10P737CR28_N; _i12034++) {
-            b = _T10P737CR28[_i12034][0]; v = _T10P737CR28[_i12034][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R28 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R28 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259848: T10P737R29: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273455) <= (n) && (n) <= (273461)) {
-        off = (((n) - (273455)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R29 paylen");
-        }
-        if (((pay[4])) != (((((95) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R29 counter");
-        }
-        { uint8_t _b12035[6];
-        _b12035[0] = (uint8_t)((pay[10]));
-        _b12035[1] = (uint8_t)((pay[11]));
-        _b12035[2] = (uint8_t)((pay[84]));
-        _b12035[3] = (uint8_t)((pay[85]));
-        _b12035[4] = (uint8_t)((pay[86]));
-        _b12035[5] = (uint8_t)((pay[87]));
-        hex_of(_b12035, 6, _s0); }
-        strcpy(_s1, _T10P737MR29[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R29 mtab");
-        }
-        for (long _i12036 = 0; _i12036 < _T10P737CR29_N; _i12036++) {
-            b = _T10P737CR29[_i12036][0]; v = _T10P737CR29[_i12036][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R29 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R29 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259862: T10P737R30: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273462) <= (n) && (n) <= (273464)) {
-        off = (((n) - (273462)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R30 paylen");
-        }
-        if (((pay[4])) != (((((109) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R30 counter");
-        }
-        { uint8_t _b12037[5];
-        _b12037[0] = (uint8_t)((pay[10]));
-        _b12037[1] = (uint8_t)((pay[84]));
-        _b12037[2] = (uint8_t)((pay[85]));
-        _b12037[3] = (uint8_t)((pay[86]));
-        _b12037[4] = (uint8_t)((pay[87]));
-        hex_of(_b12037, 5, _s0); }
-        strcpy(_s1, _T10P737MR30[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R30 mtab");
-        }
-        for (long _i12038 = 0; _i12038 < _T10P737CR30_N; _i12038++) {
-            b = _T10P737CR30[_i12038][0]; v = _T10P737CR30[_i12038][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R30 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R30 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259876: T10P737R31: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273465) <= (n) && (n) <= (273470)) {
-        off = (((n) - (273465)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R31 paylen");
-        }
-        if (((pay[4])) != (((((115) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R31 counter");
-        }
-        { uint8_t _b12039[6];
-        _b12039[0] = (uint8_t)((pay[10]));
-        _b12039[1] = (uint8_t)((pay[11]));
-        _b12039[2] = (uint8_t)((pay[84]));
-        _b12039[3] = (uint8_t)((pay[85]));
-        _b12039[4] = (uint8_t)((pay[86]));
-        _b12039[5] = (uint8_t)((pay[87]));
-        hex_of(_b12039, 6, _s0); }
-        strcpy(_s1, _T10P737MR31[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R31 mtab");
-        }
-        for (long _i12040 = 0; _i12040 < _T10P737CR31_N; _i12040++) {
-            b = _T10P737CR31[_i12040][0]; v = _T10P737CR31[_i12040][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R31 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R31 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259890: T10P737R32: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273471) <= (n) && (n) <= (273477)) {
-        off = (((n) - (273471)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R32 paylen");
-        }
-        if (((pay[4])) != (((((127) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R32 counter");
-        }
-        { uint8_t _b12041[6];
-        _b12041[0] = (uint8_t)((pay[10]));
-        _b12041[1] = (uint8_t)((pay[11]));
-        _b12041[2] = (uint8_t)((pay[84]));
-        _b12041[3] = (uint8_t)((pay[85]));
-        _b12041[4] = (uint8_t)((pay[86]));
-        _b12041[5] = (uint8_t)((pay[87]));
-        hex_of(_b12041, 6, _s0); }
-        strcpy(_s1, _T10P737MR32[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R32 mtab");
-        }
-        for (long _i12042 = 0; _i12042 < _T10P737CR32_N; _i12042++) {
-            b = _T10P737CR32[_i12042][0]; v = _T10P737CR32[_i12042][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R32 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R32 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259904: T10P737R33: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273478) <= (n) && (n) <= (273480)) {
-        off = (((n) - (273478)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R33 paylen");
-        }
-        if (((pay[4])) != (((((141) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R33 counter");
-        }
-        { uint8_t _b12043[5];
-        _b12043[0] = (uint8_t)((pay[10]));
-        _b12043[1] = (uint8_t)((pay[84]));
-        _b12043[2] = (uint8_t)((pay[85]));
-        _b12043[3] = (uint8_t)((pay[86]));
-        _b12043[4] = (uint8_t)((pay[87]));
-        hex_of(_b12043, 5, _s0); }
-        strcpy(_s1, _T10P737MR33[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R33 mtab");
-        }
-        for (long _i12044 = 0; _i12044 < _T10P737CR33_N; _i12044++) {
-            b = _T10P737CR33[_i12044][0]; v = _T10P737CR33[_i12044][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R33 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R33 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259918: T10P737R34: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273481) <= (n) && (n) <= (273486)) {
-        off = (((n) - (273481)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R34 paylen");
-        }
-        if (((pay[4])) != (((((147) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R34 counter");
-        }
-        { uint8_t _b12045[6];
-        _b12045[0] = (uint8_t)((pay[10]));
-        _b12045[1] = (uint8_t)((pay[11]));
-        _b12045[2] = (uint8_t)((pay[84]));
-        _b12045[3] = (uint8_t)((pay[85]));
-        _b12045[4] = (uint8_t)((pay[86]));
-        _b12045[5] = (uint8_t)((pay[87]));
-        hex_of(_b12045, 6, _s0); }
-        strcpy(_s1, _T10P737MR34[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R34 mtab");
-        }
-        for (long _i12046 = 0; _i12046 < _T10P737CR34_N; _i12046++) {
-            b = _T10P737CR34[_i12046][0]; v = _T10P737CR34[_i12046][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R34 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R34 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259932: T10P737R35: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273487) <= (n) && (n) <= (273493)) {
-        off = (((n) - (273487)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R35 paylen");
-        }
-        if (((pay[4])) != (((((159) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R35 counter");
-        }
-        { uint8_t _b12047[6];
-        _b12047[0] = (uint8_t)((pay[10]));
-        _b12047[1] = (uint8_t)((pay[11]));
-        _b12047[2] = (uint8_t)((pay[84]));
-        _b12047[3] = (uint8_t)((pay[85]));
-        _b12047[4] = (uint8_t)((pay[86]));
-        _b12047[5] = (uint8_t)((pay[87]));
-        hex_of(_b12047, 6, _s0); }
-        strcpy(_s1, _T10P737MR35[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R35 mtab");
-        }
-        for (long _i12048 = 0; _i12048 < _T10P737CR35_N; _i12048++) {
-            b = _T10P737CR35[_i12048][0]; v = _T10P737CR35[_i12048][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R35 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R35 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259946: T10P737R36: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273494) <= (n) && (n) <= (273496)) {
-        off = (((n) - (273494)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R36 paylen");
-        }
-        if (((pay[4])) != (((((173) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R36 counter");
-        }
-        { uint8_t _b12049[5];
-        _b12049[0] = (uint8_t)((pay[10]));
-        _b12049[1] = (uint8_t)((pay[84]));
-        _b12049[2] = (uint8_t)((pay[85]));
-        _b12049[3] = (uint8_t)((pay[86]));
-        _b12049[4] = (uint8_t)((pay[87]));
-        hex_of(_b12049, 5, _s0); }
-        strcpy(_s1, _T10P737MR36[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R36 mtab");
-        }
-        for (long _i12050 = 0; _i12050 < _T10P737CR36_N; _i12050++) {
-            b = _T10P737CR36[_i12050][0]; v = _T10P737CR36[_i12050][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R36 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R36 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259960: T10P737R37: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273497) <= (n) && (n) <= (273502)) {
-        off = (((n) - (273497)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R37 paylen");
-        }
-        if (((pay[4])) != (((((179) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R37 counter");
-        }
-        { uint8_t _b12051[6];
-        _b12051[0] = (uint8_t)((pay[10]));
-        _b12051[1] = (uint8_t)((pay[11]));
-        _b12051[2] = (uint8_t)((pay[84]));
-        _b12051[3] = (uint8_t)((pay[85]));
-        _b12051[4] = (uint8_t)((pay[86]));
-        _b12051[5] = (uint8_t)((pay[87]));
-        hex_of(_b12051, 6, _s0); }
-        strcpy(_s1, _T10P737MR37[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R37 mtab");
-        }
-        for (long _i12052 = 0; _i12052 < _T10P737CR37_N; _i12052++) {
-            b = _T10P737CR37[_i12052][0]; v = _T10P737CR37[_i12052][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R37 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R37 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259974: T10P737R38: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273503) <= (n) && (n) <= (273509)) {
-        off = (((n) - (273503)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R38 paylen");
-        }
-        if (((pay[4])) != (((((191) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R38 counter");
-        }
-        { uint8_t _b12053[6];
-        _b12053[0] = (uint8_t)((pay[10]));
-        _b12053[1] = (uint8_t)((pay[11]));
-        _b12053[2] = (uint8_t)((pay[84]));
-        _b12053[3] = (uint8_t)((pay[85]));
-        _b12053[4] = (uint8_t)((pay[86]));
-        _b12053[5] = (uint8_t)((pay[87]));
-        hex_of(_b12053, 6, _s0); }
-        strcpy(_s1, _T10P737MR38[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R38 mtab");
-        }
-        for (long _i12054 = 0; _i12054 < _T10P737CR38_N; _i12054++) {
-            b = _T10P737CR38[_i12054][0]; v = _T10P737CR38[_i12054][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R38 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R38 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T259988: T10P737R39: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273510) <= (n) && (n) <= (273512)) {
-        off = (((n) - (273510)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R39 paylen");
-        }
-        if (((pay[4])) != (((((205) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R39 counter");
-        }
-        { uint8_t _b12055[5];
-        _b12055[0] = (uint8_t)((pay[10]));
-        _b12055[1] = (uint8_t)((pay[84]));
-        _b12055[2] = (uint8_t)((pay[85]));
-        _b12055[3] = (uint8_t)((pay[86]));
-        _b12055[4] = (uint8_t)((pay[87]));
-        hex_of(_b12055, 5, _s0); }
-        strcpy(_s1, _T10P737MR39[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R39 mtab");
-        }
-        for (long _i12056 = 0; _i12056 < _T10P737CR39_N; _i12056++) {
-            b = _T10P737CR39[_i12056][0]; v = _T10P737CR39[_i12056][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R39 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R39 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260002: T10P737R40: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273513) <= (n) && (n) <= (273518)) {
-        off = (((n) - (273513)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R40 paylen");
-        }
-        if (((pay[4])) != (((((211) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R40 counter");
-        }
-        { uint8_t _b12057[6];
-        _b12057[0] = (uint8_t)((pay[10]));
-        _b12057[1] = (uint8_t)((pay[11]));
-        _b12057[2] = (uint8_t)((pay[84]));
-        _b12057[3] = (uint8_t)((pay[85]));
-        _b12057[4] = (uint8_t)((pay[86]));
-        _b12057[5] = (uint8_t)((pay[87]));
-        hex_of(_b12057, 6, _s0); }
-        strcpy(_s1, _T10P737MR40[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R40 mtab");
-        }
-        for (long _i12058 = 0; _i12058 < _T10P737CR40_N; _i12058++) {
-            b = _T10P737CR40[_i12058][0]; v = _T10P737CR40[_i12058][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R40 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R40 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260016: T10P737R41: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273519) <= (n) && (n) <= (273525)) {
-        off = (((n) - (273519)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R41 paylen");
-        }
-        if (((pay[4])) != (((((223) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R41 counter");
-        }
-        { uint8_t _b12059[6];
-        _b12059[0] = (uint8_t)((pay[10]));
-        _b12059[1] = (uint8_t)((pay[11]));
-        _b12059[2] = (uint8_t)((pay[84]));
-        _b12059[3] = (uint8_t)((pay[85]));
-        _b12059[4] = (uint8_t)((pay[86]));
-        _b12059[5] = (uint8_t)((pay[87]));
-        hex_of(_b12059, 6, _s0); }
-        strcpy(_s1, _T10P737MR41[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R41 mtab");
-        }
-        for (long _i12060 = 0; _i12060 < _T10P737CR41_N; _i12060++) {
-            b = _T10P737CR41[_i12060][0]; v = _T10P737CR41[_i12060][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R41 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R41 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260030: T10P737R42: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273526) <= (n) && (n) <= (273528)) {
-        off = (((n) - (273526)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R42 paylen");
-        }
-        if (((pay[4])) != (((((237) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R42 counter");
-        }
-        { uint8_t _b12061[5];
-        _b12061[0] = (uint8_t)((pay[10]));
-        _b12061[1] = (uint8_t)((pay[84]));
-        _b12061[2] = (uint8_t)((pay[85]));
-        _b12061[3] = (uint8_t)((pay[86]));
-        _b12061[4] = (uint8_t)((pay[87]));
-        hex_of(_b12061, 5, _s0); }
-        strcpy(_s1, _T10P737MR42[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R42 mtab");
-        }
-        for (long _i12062 = 0; _i12062 < _T10P737CR42_N; _i12062++) {
-            b = _T10P737CR42[_i12062][0]; v = _T10P737CR42[_i12062][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R42 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R42 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260044: T10P737R43: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273529) <= (n) && (n) <= (273534)) {
-        off = (((n) - (273529)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R43 paylen");
-        }
-        if (((pay[4])) != (((((243) + (((2) * (off))))) & (255))) || ((pay[5])) != (88)) {
-            return failf("T10P737R43 counter");
-        }
-        { uint8_t _b12063[6];
-        _b12063[0] = (uint8_t)((pay[10]));
-        _b12063[1] = (uint8_t)((pay[11]));
-        _b12063[2] = (uint8_t)((pay[84]));
-        _b12063[3] = (uint8_t)((pay[85]));
-        _b12063[4] = (uint8_t)((pay[86]));
-        _b12063[5] = (uint8_t)((pay[87]));
-        hex_of(_b12063, 6, _s0); }
-        strcpy(_s1, _T10P737MR43[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R43 mtab");
-        }
-        for (long _i12064 = 0; _i12064 < _T10P737CR43_N; _i12064++) {
-            b = _T10P737CR43[_i12064][0]; v = _T10P737CR43[_i12064][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R43 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R43 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260058: T10P737R44: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273535) <= (n) && (n) <= (273541)) {
-        off = (((n) - (273535)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R44 paylen");
-        }
-        if (((pay[4])) != (((((255) + (((2) * (off))))) & (255))) || ((pay[5])) != (((88) + ((off) >= (1))))) {
-            return failf("T10P737R44 counter");
-        }
-        { uint8_t _b12065[6];
-        _b12065[0] = (uint8_t)((pay[10]));
-        _b12065[1] = (uint8_t)((pay[11]));
-        _b12065[2] = (uint8_t)((pay[84]));
-        _b12065[3] = (uint8_t)((pay[85]));
-        _b12065[4] = (uint8_t)((pay[86]));
-        _b12065[5] = (uint8_t)((pay[87]));
-        hex_of(_b12065, 6, _s0); }
-        strcpy(_s1, _T10P737MR44[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R44 mtab");
-        }
-        for (long _i12066 = 0; _i12066 < _T10P737CR44_N; _i12066++) {
-            b = _T10P737CR44[_i12066][0]; v = _T10P737CR44[_i12066][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R44 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R44 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260072: T10P737R45: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273542) <= (n) && (n) <= (273544)) {
-        off = (((n) - (273542)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R45 paylen");
-        }
-        if (((pay[4])) != (((((13) + (((2) * (off))))) & (255))) || ((pay[5])) != (89)) {
-            return failf("T10P737R45 counter");
-        }
-        { uint8_t _b12067[5];
-        _b12067[0] = (uint8_t)((pay[10]));
-        _b12067[1] = (uint8_t)((pay[84]));
-        _b12067[2] = (uint8_t)((pay[85]));
-        _b12067[3] = (uint8_t)((pay[86]));
-        _b12067[4] = (uint8_t)((pay[87]));
-        hex_of(_b12067, 5, _s0); }
-        strcpy(_s1, _T10P737MR45[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R45 mtab");
-        }
-        for (long _i12068 = 0; _i12068 < _T10P737CR45_N; _i12068++) {
-            b = _T10P737CR45[_i12068][0]; v = _T10P737CR45[_i12068][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R45 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R45 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260086: T10P737R46: 6x92B sig 24830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273545) <= (n) && (n) <= (273550)) {
-        off = (((n) - (273545)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R46 paylen");
-        }
-        if (((pay[4])) != (((((19) + (((2) * (off))))) & (255))) || ((pay[5])) != (89)) {
-            return failf("T10P737R46 counter");
-        }
-        { uint8_t _b12069[6];
-        _b12069[0] = (uint8_t)((pay[10]));
-        _b12069[1] = (uint8_t)((pay[11]));
-        _b12069[2] = (uint8_t)((pay[84]));
-        _b12069[3] = (uint8_t)((pay[85]));
-        _b12069[4] = (uint8_t)((pay[86]));
-        _b12069[5] = (uint8_t)((pay[87]));
-        hex_of(_b12069, 6, _s0); }
-        strcpy(_s1, _T10P737MR46[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R46 mtab");
-        }
-        for (long _i12070 = 0; _i12070 < _T10P737CR46_N; _i12070++) {
-            b = _T10P737CR46[_i12070][0]; v = _T10P737CR46[_i12070][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R46 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R46 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260100: T10P737R47: 7x92B sig 25830000 const, counter, M6 b10,11,84,85,86,87 */
-    if ((273551) <= (n) && (n) <= (273557)) {
-        off = (((n) - (273551)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R47 paylen");
-        }
-        if (((pay[4])) != (((((31) + (((2) * (off))))) & (255))) || ((pay[5])) != (89)) {
-            return failf("T10P737R47 counter");
-        }
-        { uint8_t _b12071[6];
-        _b12071[0] = (uint8_t)((pay[10]));
-        _b12071[1] = (uint8_t)((pay[11]));
-        _b12071[2] = (uint8_t)((pay[84]));
-        _b12071[3] = (uint8_t)((pay[85]));
-        _b12071[4] = (uint8_t)((pay[86]));
-        _b12071[5] = (uint8_t)((pay[87]));
-        hex_of(_b12071, 6, _s0); }
-        strcpy(_s1, _T10P737MR47[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R47 mtab");
-        }
-        for (long _i12072 = 0; _i12072 < _T10P737CR47_N; _i12072++) {
-            b = _T10P737CR47[_i12072][0]; v = _T10P737CR47[_i12072][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R47 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R47 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260114: T10P737R48: 3x92B sig 83820000 const, counter, M5 b10,84,85,86,87 */
-    if ((273558) <= (n) && (n) <= (273560)) {
-        off = (((n) - (273558)));
-        if ((paylen) != (92)) {
-            return failf("T10P737R48 paylen");
-        }
-        if (((pay[4])) != (((((45) + (((2) * (off))))) & (255))) || ((pay[5])) != (89)) {
-            return failf("T10P737R48 counter");
-        }
-        { uint8_t _b12073[5];
-        _b12073[0] = (uint8_t)((pay[10]));
-        _b12073[1] = (uint8_t)((pay[84]));
-        _b12073[2] = (uint8_t)((pay[85]));
-        _b12073[3] = (uint8_t)((pay[86]));
-        _b12073[4] = (uint8_t)((pay[87]));
-        hex_of(_b12073, 5, _s0); }
-        strcpy(_s1, _T10P737MR48[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P737R48 mtab");
-        }
-        for (long _i12074 = 0; _i12074 < _T10P737CR48_N; _i12074++) {
-            b = _T10P737CR48[_i12074][0]; v = _T10P737CR48[_i12074][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P737R48 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P737R48 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260128: T10P735R2: 48x92B sig f3830000 const, counter, M10 b20,21,22,23,24,25,80,81,82,83 + R6 b12,13,84,85,86,87 by row */
-    if ((272817) <= (n) && (n) <= (272864)) {
-        off = (((n) - (272817)));
-        if ((paylen) != (92)) {
-            return failf("T10P735R2 paylen");
-        }
-        if (((pay[4])) != (((((99) + (((2) * (off))))) & (255))) || ((pay[5])) != (83)) {
-            return failf("T10P735R2 counter");
+            return failf("T10P782R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P782R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b12075[10];
-        _b12075[0] = (uint8_t)((pay[20]));
-        _b12075[1] = (uint8_t)((pay[21]));
-        _b12075[2] = (uint8_t)((pay[22]));
-        _b12075[3] = (uint8_t)((pay[23]));
-        _b12075[4] = (uint8_t)((pay[24]));
-        _b12075[5] = (uint8_t)((pay[25]));
-        _b12075[6] = (uint8_t)((pay[80]));
-        _b12075[7] = (uint8_t)((pay[81]));
-        _b12075[8] = (uint8_t)((pay[82]));
-        _b12075[9] = (uint8_t)((pay[83]));
-        hex_of(_b12075, 10, _s0); }
-        strcpy(_s1, _T10P735MR2[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735R2 mtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[59]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P782MR + (m) * 8), 8) == 0))) {
+            return failf("T10P782R mtab");
         }
-        { uint8_t _b12076[6];
-        _b12076[0] = (uint8_t)((pay[12]));
-        _b12076[1] = (uint8_t)((pay[13]));
-        _b12076[2] = (uint8_t)((pay[84]));
-        _b12076[3] = (uint8_t)((pay[85]));
-        _b12076[4] = (uint8_t)((pay[86]));
-        _b12076[5] = (uint8_t)((pay[87]));
-        hex_of(_b12076, 6, _s0); }
-        strcpy(_s1, _T10P735RR2[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P735R2 rtab");
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[52]));
+        _s0[2] = (uint8_t)((pay[53]));
+        _s0[3] = (uint8_t)((pay[54]));
+        _s0[4] = (uint8_t)((pay[55]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P782RR + (q) * 9), 9) == 0))) {
+            return failf("T10P782R rtab");
         }
-        for (long _i12077 = 0; _i12077 < _T10P735CR2_N; _i12077++) {
-            b = _T10P735CR2[_i12077][0]; v = _T10P735CR2[_i12077][1];
+        for (long _i3690 = 0; _i3690 < _T10P782CR_N; _i3690++) {
+            b = _T10P782CR[_i3690][0]; v = _T10P782CR[_i3690][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P735R2 const %ld", (long)(b));
+                return failf("T10P782R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P735R2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P782R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260148: T10P733R2: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((271921) <= (n) && (n) <= (271928)) {
-        off = (((n) - (271921)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R2 paylen");
+    /* T233437: T10P7830 singleton 92B (sig 0b000000) */
+    if ((n) == (289221)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P783S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7830 const");
         }
-        if (((pay[4])) != (((((99) + (((2) * (off))))) & (255))) || ((pay[5])) != (76)) {
-            return failf("T10P733R2 counter");
-        }
-        { uint8_t _b12078[7];
-        _b12078[0] = (uint8_t)((pay[26]));
-        _b12078[1] = (uint8_t)((pay[35]));
-        _b12078[2] = (uint8_t)((pay[43]));
-        _b12078[3] = (uint8_t)((pay[84]));
-        _b12078[4] = (uint8_t)((pay[85]));
-        _b12078[5] = (uint8_t)((pay[86]));
-        _b12078[6] = (uint8_t)((pay[87]));
-        hex_of(_b12078, 7, _s0); }
-        strcpy(_s1, _T10P733MR2[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R2 mtab");
-        }
-        for (long _i12079 = 0; _i12079 < _T10P733CR2_N; _i12079++) {
-            b = _T10P733CR2[_i12079][0]; v = _T10P733CR2[_i12079][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R2 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P7830 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T260162: T10P733R3: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((271929) <= (n) && (n) <= (271936)) {
-        off = (((n) - (271929)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R3 paylen");
+    /* T233442: T10P7831 singleton 92B (sig 56170000) */
+    if ((n) == (289222)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P783S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7831 const");
         }
-        if (((pay[4])) != (((((115) + (((2) * (off))))) & (255))) || ((pay[5])) != (76)) {
-            return failf("T10P733R3 counter");
-        }
-        { uint8_t _b12080[8];
-        _b12080[0] = (uint8_t)((pay[26]));
-        _b12080[1] = (uint8_t)((pay[27]));
-        _b12080[2] = (uint8_t)((pay[35]));
-        _b12080[3] = (uint8_t)((pay[43]));
-        _b12080[4] = (uint8_t)((pay[84]));
-        _b12080[5] = (uint8_t)((pay[85]));
-        _b12080[6] = (uint8_t)((pay[86]));
-        _b12080[7] = (uint8_t)((pay[87]));
-        hex_of(_b12080, 8, _s0); }
-        strcpy(_s1, _T10P733MR3[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R3 mtab");
-        }
-        for (long _i12081 = 0; _i12081 < _T10P733CR3_N; _i12081++) {
-            b = _T10P733CR3[_i12081][0]; v = _T10P733CR3[_i12081][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R3 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P7831 N=%ld off=%ld\n", (long)(n), (long)(1));
         return 0;
     }
 
-    /* T260176: T10P733R4: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((271937) <= (n) && (n) <= (271944)) {
-        off = (((n) - (271937)));
+    /* T233447: T10P783A: 2x92B sig 6f490100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((289223) <= (n) && (n) <= (289224)) {
+        off = (((n) - (289223)));
         if ((paylen) != (92)) {
-            return failf("T10P733R4 paylen");
+            return failf("T10P783A paylen");
         }
-        if (((pay[4])) != (((((131) + (((2) * (off))))) & (255))) || ((pay[5])) != (76)) {
-            return failf("T10P733R4 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783A lencode");
         }
-        { uint8_t _b12082[7];
-        _b12082[0] = (uint8_t)((pay[26]));
-        _b12082[1] = (uint8_t)((pay[35]));
-        _b12082[2] = (uint8_t)((pay[43]));
-        _b12082[3] = (uint8_t)((pay[84]));
-        _b12082[4] = (uint8_t)((pay[85]));
-        _b12082[5] = (uint8_t)((pay[86]));
-        _b12082[6] = (uint8_t)((pay[87]));
-        hex_of(_b12082, 7, _s0); }
-        strcpy(_s1, _T10P733MR4[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R4 mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MA + (off) * 6), 6) == 0))) {
+            return failf("T10P783A mtab");
         }
-        for (long _i12083 = 0; _i12083 < _T10P733CR4_N; _i12083++) {
-            b = _T10P733CR4[_i12083][0]; v = _T10P733CR4[_i12083][1];
+        for (long _i3691 = 0; _i3691 < _T10P783CA_N; _i3691++) {
+            b = _T10P783CA[_i3691][0]; v = _T10P783CA[_i3691][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R4 const %ld", (long)(b));
+                return failf("T10P783A const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260190: T10P733R5: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((271945) <= (n) && (n) <= (271952)) {
-        off = (((n) - (271945)));
+    /* T233462: T10P783A2: 6x92B sig 7f490100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((289225) <= (n) && (n) <= (289230)) {
+        off = (((n) - (289225)));
         if ((paylen) != (92)) {
-            return failf("T10P733R5 paylen");
+            return failf("T10P783A2 paylen");
         }
-        if (((pay[4])) != (((((147) + (((2) * (off))))) & (255))) || ((pay[5])) != (76)) {
-            return failf("T10P733R5 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783A2 lencode");
         }
-        { uint8_t _b12084[8];
-        _b12084[0] = (uint8_t)((pay[26]));
-        _b12084[1] = (uint8_t)((pay[27]));
-        _b12084[2] = (uint8_t)((pay[35]));
-        _b12084[3] = (uint8_t)((pay[43]));
-        _b12084[4] = (uint8_t)((pay[84]));
-        _b12084[5] = (uint8_t)((pay[85]));
-        _b12084[6] = (uint8_t)((pay[86]));
-        _b12084[7] = (uint8_t)((pay[87]));
-        hex_of(_b12084, 8, _s0); }
-        strcpy(_s1, _T10P733MR5[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R5 mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MA2 + (off) * 6), 6) == 0))) {
+            return failf("T10P783A2 mtab");
         }
-        for (long _i12085 = 0; _i12085 < _T10P733CR5_N; _i12085++) {
-            b = _T10P733CR5[_i12085][0]; v = _T10P733CR5[_i12085][1];
+        for (long _i3692 = 0; _i3692 < _T10P783CA2_N; _i3692++) {
+            b = _T10P783CA2[_i3692][0]; v = _T10P783CA2[_i3692][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R5 const %ld", (long)(b));
+                return failf("T10P783A2 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R5 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783A2 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260204: T10P733R6: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((271953) <= (n) && (n) <= (271960)) {
-        off = (((n) - (271953)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R6 paylen");
+    /* T233477: T10P783A3: IDENTICAL literal 92B (sig 8f490100) */
+    if ((289231) <= (n) && (n) <= (289231)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P783SA3);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P783A3 const");
         }
-        if (((pay[4])) != (((((163) + (((2) * (off))))) & (255))) || ((pay[5])) != (76)) {
-            return failf("T10P733R6 counter");
-        }
-        { uint8_t _b12086[7];
-        _b12086[0] = (uint8_t)((pay[26]));
-        _b12086[1] = (uint8_t)((pay[35]));
-        _b12086[2] = (uint8_t)((pay[43]));
-        _b12086[3] = (uint8_t)((pay[84]));
-        _b12086[4] = (uint8_t)((pay[85]));
-        _b12086[5] = (uint8_t)((pay[86]));
-        _b12086[6] = (uint8_t)((pay[87]));
-        hex_of(_b12086, 7, _s0); }
-        strcpy(_s1, _T10P733MR6[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R6 mtab");
-        }
-        for (long _i12087 = 0; _i12087 < _T10P733CR6_N; _i12087++) {
-            b = _T10P733CR6[_i12087][0]; v = _T10P733CR6[_i12087][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R6 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R6 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783A3 N=%ld off=%ld\n", (long)(n), (long)(((n) - (289231))));
         return 0;
     }
 
-    /* T260218: T10P733R7: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((271961) <= (n) && (n) <= (271968)) {
-        off = (((n) - (271961)));
+    /* T233482: T10P783A4: 5x92B sig 5f410100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((289232) <= (n) && (n) <= (289236)) {
+        off = (((n) - (289232)));
         if ((paylen) != (92)) {
-            return failf("T10P733R7 paylen");
+            return failf("T10P783A4 paylen");
         }
-        if (((pay[4])) != (((((179) + (((2) * (off))))) & (255))) || ((pay[5])) != (76)) {
-            return failf("T10P733R7 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783A4 lencode");
         }
-        { uint8_t _b12088[8];
-        _b12088[0] = (uint8_t)((pay[26]));
-        _b12088[1] = (uint8_t)((pay[27]));
-        _b12088[2] = (uint8_t)((pay[35]));
-        _b12088[3] = (uint8_t)((pay[43]));
-        _b12088[4] = (uint8_t)((pay[84]));
-        _b12088[5] = (uint8_t)((pay[85]));
-        _b12088[6] = (uint8_t)((pay[86]));
-        _b12088[7] = (uint8_t)((pay[87]));
-        hex_of(_b12088, 8, _s0); }
-        strcpy(_s1, _T10P733MR7[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R7 mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MA4 + (off) * 6), 6) == 0))) {
+            return failf("T10P783A4 mtab");
         }
-        for (long _i12089 = 0; _i12089 < _T10P733CR7_N; _i12089++) {
-            b = _T10P733CR7[_i12089][0]; v = _T10P733CR7[_i12089][1];
+        for (long _i3693 = 0; _i3693 < _T10P783CA4_N; _i3693++) {
+            b = _T10P783CA4[_i3693][0]; v = _T10P783CA4[_i3693][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R7 const %ld", (long)(b));
+                return failf("T10P783A4 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R7 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783A4 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260232: T10P733R8: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((271969) <= (n) && (n) <= (271976)) {
-        off = (((n) - (271969)));
+    /* T233497: T10P783A5: 2x92B sig 6f410100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((289237) <= (n) && (n) <= (289238)) {
+        off = (((n) - (289237)));
         if ((paylen) != (92)) {
-            return failf("T10P733R8 paylen");
+            return failf("T10P783A5 paylen");
         }
-        if (((pay[4])) != (((((195) + (((2) * (off))))) & (255))) || ((pay[5])) != (76)) {
-            return failf("T10P733R8 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783A5 lencode");
         }
-        { uint8_t _b12090[7];
-        _b12090[0] = (uint8_t)((pay[26]));
-        _b12090[1] = (uint8_t)((pay[35]));
-        _b12090[2] = (uint8_t)((pay[43]));
-        _b12090[3] = (uint8_t)((pay[84]));
-        _b12090[4] = (uint8_t)((pay[85]));
-        _b12090[5] = (uint8_t)((pay[86]));
-        _b12090[6] = (uint8_t)((pay[87]));
-        hex_of(_b12090, 7, _s0); }
-        strcpy(_s1, _T10P733MR8[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R8 mtab");
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MA5 + (off) * 6), 6) == 0))) {
+            return failf("T10P783A5 mtab");
         }
-        for (long _i12091 = 0; _i12091 < _T10P733CR8_N; _i12091++) {
-            b = _T10P733CR8[_i12091][0]; v = _T10P733CR8[_i12091][1];
+        for (long _i3694 = 0; _i3694 < _T10P783CA5_N; _i3694++) {
+            b = _T10P783CA5[_i3694][0]; v = _T10P783CA5[_i3694][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R8 const %ld", (long)(b));
+                return failf("T10P783A5 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783A5 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260246: T10P733R9: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((271977) <= (n) && (n) <= (271984)) {
-        off = (((n) - (271977)));
+    /* T233512: T10P783C: 10x92B sig 4b170000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((289239) <= (n) && (n) <= (289248)) {
+        off = (((n) - (289239)));
         if ((paylen) != (92)) {
-            return failf("T10P733R9 paylen");
+            return failf("T10P783C paylen");
         }
-        if (((pay[4])) != (((((211) + (((2) * (off))))) & (255))) || ((pay[5])) != (76)) {
-            return failf("T10P733R9 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783C lencode");
         }
-        { uint8_t _b12092[8];
-        _b12092[0] = (uint8_t)((pay[26]));
-        _b12092[1] = (uint8_t)((pay[27]));
-        _b12092[2] = (uint8_t)((pay[35]));
-        _b12092[3] = (uint8_t)((pay[43]));
-        _b12092[4] = (uint8_t)((pay[84]));
-        _b12092[5] = (uint8_t)((pay[85]));
-        _b12092[6] = (uint8_t)((pay[86]));
-        _b12092[7] = (uint8_t)((pay[87]));
-        hex_of(_b12092, 8, _s0); }
-        strcpy(_s1, _T10P733MR9[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R9 mtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P783MC + (off) * 4), 4) == 0))) {
+            return failf("T10P783C mtab");
         }
-        for (long _i12093 = 0; _i12093 < _T10P733CR9_N; _i12093++) {
-            b = _T10P733CR9[_i12093][0]; v = _T10P733CR9[_i12093][1];
+        for (long _i3695 = 0; _i3695 < _T10P783CC_N; _i3695++) {
+            b = _T10P783CC[_i3695][0]; v = _T10P783CC[_i3695][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R9 const %ld", (long)(b));
+                return failf("T10P783C const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R9 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783C N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260260: T10P733R10: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((271985) <= (n) && (n) <= (271992)) {
-        off = (((n) - (271985)));
+    /* T233526: T10P783Q: 13x92B sig 4b7c0100 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
+    if ((289249) <= (n) && (n) <= (289261)) {
+        off = (((n) - (289249)));
         if ((paylen) != (92)) {
-            return failf("T10P733R10 paylen");
+            return failf("T10P783Q paylen");
         }
-        if (((pay[4])) != (((((227) + (((2) * (off))))) & (255))) || ((pay[5])) != (76)) {
-            return failf("T10P733R10 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783Q lencode");
         }
-        { uint8_t _b12094[7];
-        _b12094[0] = (uint8_t)((pay[26]));
-        _b12094[1] = (uint8_t)((pay[35]));
-        _b12094[2] = (uint8_t)((pay[43]));
-        _b12094[3] = (uint8_t)((pay[84]));
-        _b12094[4] = (uint8_t)((pay[85]));
-        _b12094[5] = (uint8_t)((pay[86]));
-        _b12094[6] = (uint8_t)((pay[87]));
-        hex_of(_b12094, 7, _s0); }
-        strcpy(_s1, _T10P733MR10[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R10 mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MQ + (off) * 7), 7) == 0))) {
+            return failf("T10P783Q mtab");
         }
-        for (long _i12095 = 0; _i12095 < _T10P733CR10_N; _i12095++) {
-            b = _T10P733CR10[_i12095][0]; v = _T10P733CR10[_i12095][1];
+        for (long _i3696 = 0; _i3696 < _T10P783CQ_N; _i3696++) {
+            b = _T10P783CQ[_i3696][0]; v = _T10P783CQ[_i3696][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R10 const %ld", (long)(b));
+                return failf("T10P783Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R10 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260274: T10P733R11: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((271993) <= (n) && (n) <= (272000)) {
-        off = (((n) - (271993)));
+    /* T233541: T10P783Q2: 3x92B sig 6b7c0100 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((289262) <= (n) && (n) <= (289264)) {
+        off = (((n) - (289262)));
         if ((paylen) != (92)) {
-            return failf("T10P733R11 paylen");
+            return failf("T10P783Q2 paylen");
         }
-        if (((pay[4])) != (((((243) + (((2) * (off))))) & (255))) || ((pay[5])) != (((76) + ((off) >= (7))))) {
-            return failf("T10P733R11 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783Q2 lencode");
         }
-        { uint8_t _b12096[8];
-        _b12096[0] = (uint8_t)((pay[26]));
-        _b12096[1] = (uint8_t)((pay[27]));
-        _b12096[2] = (uint8_t)((pay[35]));
-        _b12096[3] = (uint8_t)((pay[43]));
-        _b12096[4] = (uint8_t)((pay[84]));
-        _b12096[5] = (uint8_t)((pay[85]));
-        _b12096[6] = (uint8_t)((pay[86]));
-        _b12096[7] = (uint8_t)((pay[87]));
-        hex_of(_b12096, 8, _s0); }
-        strcpy(_s1, _T10P733MR11[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R11 mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MQ2 + (off) * 6), 6) == 0))) {
+            return failf("T10P783Q2 mtab");
         }
-        for (long _i12097 = 0; _i12097 < _T10P733CR11_N; _i12097++) {
-            b = _T10P733CR11[_i12097][0]; v = _T10P733CR11[_i12097][1];
+        for (long _i3697 = 0; _i3697 < _T10P783CQ2_N; _i3697++) {
+            b = _T10P783CQ2[_i3697][0]; v = _T10P783CQ2[_i3697][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R11 const %ld", (long)(b));
+                return failf("T10P783Q2 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R11 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260288: T10P733R12: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272001) <= (n) && (n) <= (272008)) {
-        off = (((n) - (272001)));
+    /* T233556: T10P783Q3: 13x92B sig 4b7c0100 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
+    if ((289265) <= (n) && (n) <= (289277)) {
+        off = (((n) - (289265)));
         if ((paylen) != (92)) {
-            return failf("T10P733R12 paylen");
+            return failf("T10P783Q3 paylen");
         }
-        if (((pay[4])) != (((((3) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R12 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783Q3 lencode");
         }
-        { uint8_t _b12098[7];
-        _b12098[0] = (uint8_t)((pay[26]));
-        _b12098[1] = (uint8_t)((pay[35]));
-        _b12098[2] = (uint8_t)((pay[43]));
-        _b12098[3] = (uint8_t)((pay[84]));
-        _b12098[4] = (uint8_t)((pay[85]));
-        _b12098[5] = (uint8_t)((pay[86]));
-        _b12098[6] = (uint8_t)((pay[87]));
-        hex_of(_b12098, 7, _s0); }
-        strcpy(_s1, _T10P733MR12[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R12 mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MQ3 + (off) * 7), 7) == 0))) {
+            return failf("T10P783Q3 mtab");
         }
-        for (long _i12099 = 0; _i12099 < _T10P733CR12_N; _i12099++) {
-            b = _T10P733CR12[_i12099][0]; v = _T10P733CR12[_i12099][1];
+        for (long _i3698 = 0; _i3698 < _T10P783CQ3_N; _i3698++) {
+            b = _T10P783CQ3[_i3698][0]; v = _T10P783CQ3[_i3698][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R12 const %ld", (long)(b));
+                return failf("T10P783Q3 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R12 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783Q3 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260302: T10P733R13: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((272009) <= (n) && (n) <= (272016)) {
-        off = (((n) - (272009)));
+    /* T233571: T10P783Q4: 3x92B sig 6b7c0100 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((289278) <= (n) && (n) <= (289280)) {
+        off = (((n) - (289278)));
         if ((paylen) != (92)) {
-            return failf("T10P733R13 paylen");
+            return failf("T10P783Q4 paylen");
         }
-        if (((pay[4])) != (((((19) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R13 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783Q4 lencode");
         }
-        { uint8_t _b12100[8];
-        _b12100[0] = (uint8_t)((pay[26]));
-        _b12100[1] = (uint8_t)((pay[27]));
-        _b12100[2] = (uint8_t)((pay[35]));
-        _b12100[3] = (uint8_t)((pay[43]));
-        _b12100[4] = (uint8_t)((pay[84]));
-        _b12100[5] = (uint8_t)((pay[85]));
-        _b12100[6] = (uint8_t)((pay[86]));
-        _b12100[7] = (uint8_t)((pay[87]));
-        hex_of(_b12100, 8, _s0); }
-        strcpy(_s1, _T10P733MR13[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R13 mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MQ4 + (off) * 6), 6) == 0))) {
+            return failf("T10P783Q4 mtab");
         }
-        for (long _i12101 = 0; _i12101 < _T10P733CR13_N; _i12101++) {
-            b = _T10P733CR13[_i12101][0]; v = _T10P733CR13[_i12101][1];
+        for (long _i3699 = 0; _i3699 < _T10P783CQ4_N; _i3699++) {
+            b = _T10P783CQ4[_i3699][0]; v = _T10P783CQ4[_i3699][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R13 const %ld", (long)(b));
+                return failf("T10P783Q4 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R13 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260316: T10P733R14: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272017) <= (n) && (n) <= (272024)) {
-        off = (((n) - (272017)));
+    /* T233586: T10P783Q5: 13x92B sig 4b7c0100 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
+    if ((289281) <= (n) && (n) <= (289293)) {
+        off = (((n) - (289281)));
         if ((paylen) != (92)) {
-            return failf("T10P733R14 paylen");
+            return failf("T10P783Q5 paylen");
         }
-        if (((pay[4])) != (((((35) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R14 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783Q5 lencode");
         }
-        { uint8_t _b12102[7];
-        _b12102[0] = (uint8_t)((pay[26]));
-        _b12102[1] = (uint8_t)((pay[35]));
-        _b12102[2] = (uint8_t)((pay[43]));
-        _b12102[3] = (uint8_t)((pay[84]));
-        _b12102[4] = (uint8_t)((pay[85]));
-        _b12102[5] = (uint8_t)((pay[86]));
-        _b12102[6] = (uint8_t)((pay[87]));
-        hex_of(_b12102, 7, _s0); }
-        strcpy(_s1, _T10P733MR14[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R14 mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MQ5 + (off) * 7), 7) == 0))) {
+            return failf("T10P783Q5 mtab");
         }
-        for (long _i12103 = 0; _i12103 < _T10P733CR14_N; _i12103++) {
-            b = _T10P733CR14[_i12103][0]; v = _T10P733CR14[_i12103][1];
+        for (long _i3700 = 0; _i3700 < _T10P783CQ5_N; _i3700++) {
+            b = _T10P783CQ5[_i3700][0]; v = _T10P783CQ5[_i3700][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R14 const %ld", (long)(b));
+                return failf("T10P783Q5 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R14 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260330: T10P733R15: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((272025) <= (n) && (n) <= (272032)) {
-        off = (((n) - (272025)));
+    /* T233601: T10P783Q6: 3x92B sig 6b7c0100 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((289294) <= (n) && (n) <= (289296)) {
+        off = (((n) - (289294)));
         if ((paylen) != (92)) {
-            return failf("T10P733R15 paylen");
+            return failf("T10P783Q6 paylen");
         }
-        if (((pay[4])) != (((((51) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R15 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783Q6 lencode");
         }
-        { uint8_t _b12104[8];
-        _b12104[0] = (uint8_t)((pay[26]));
-        _b12104[1] = (uint8_t)((pay[27]));
-        _b12104[2] = (uint8_t)((pay[35]));
-        _b12104[3] = (uint8_t)((pay[43]));
-        _b12104[4] = (uint8_t)((pay[84]));
-        _b12104[5] = (uint8_t)((pay[85]));
-        _b12104[6] = (uint8_t)((pay[86]));
-        _b12104[7] = (uint8_t)((pay[87]));
-        hex_of(_b12104, 8, _s0); }
-        strcpy(_s1, _T10P733MR15[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R15 mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MQ6 + (off) * 6), 6) == 0))) {
+            return failf("T10P783Q6 mtab");
         }
-        for (long _i12105 = 0; _i12105 < _T10P733CR15_N; _i12105++) {
-            b = _T10P733CR15[_i12105][0]; v = _T10P733CR15[_i12105][1];
+        for (long _i3701 = 0; _i3701 < _T10P783CQ6_N; _i3701++) {
+            b = _T10P783CQ6[_i3701][0]; v = _T10P783CQ6[_i3701][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R15 const %ld", (long)(b));
+                return failf("T10P783Q6 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R15 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260344: T10P733R16: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272033) <= (n) && (n) <= (272040)) {
-        off = (((n) - (272033)));
+    /* T233616: T10P783Q7: 13x92B sig 4b7c0100 const, raw lencode exact l16, M7 b12,13,14,84,85,86,87 */
+    if ((289297) <= (n) && (n) <= (289309)) {
+        off = (((n) - (289297)));
         if ((paylen) != (92)) {
-            return failf("T10P733R16 paylen");
+            return failf("T10P783Q7 paylen");
         }
-        if (((pay[4])) != (((((67) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R16 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783Q7 lencode");
         }
-        { uint8_t _b12106[7];
-        _b12106[0] = (uint8_t)((pay[26]));
-        _b12106[1] = (uint8_t)((pay[35]));
-        _b12106[2] = (uint8_t)((pay[43]));
-        _b12106[3] = (uint8_t)((pay[84]));
-        _b12106[4] = (uint8_t)((pay[85]));
-        _b12106[5] = (uint8_t)((pay[86]));
-        _b12106[6] = (uint8_t)((pay[87]));
-        hex_of(_b12106, 7, _s0); }
-        strcpy(_s1, _T10P733MR16[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R16 mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MQ7 + (off) * 7), 7) == 0))) {
+            return failf("T10P783Q7 mtab");
         }
-        for (long _i12107 = 0; _i12107 < _T10P733CR16_N; _i12107++) {
-            b = _T10P733CR16[_i12107][0]; v = _T10P733CR16[_i12107][1];
+        for (long _i3702 = 0; _i3702 < _T10P783CQ7_N; _i3702++) {
+            b = _T10P783CQ7[_i3702][0]; v = _T10P783CQ7[_i3702][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R16 const %ld", (long)(b));
+                return failf("T10P783Q7 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R16 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783Q7 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260358: T10P733R17: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((272041) <= (n) && (n) <= (272048)) {
-        off = (((n) - (272041)));
+    /* T233631: T10P783Q8: 3x92B sig 6b7c0100 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((289310) <= (n) && (n) <= (289312)) {
+        off = (((n) - (289310)));
         if ((paylen) != (92)) {
-            return failf("T10P733R17 paylen");
+            return failf("T10P783Q8 paylen");
         }
-        if (((pay[4])) != (((((83) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R17 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783Q8 lencode");
         }
-        { uint8_t _b12108[8];
-        _b12108[0] = (uint8_t)((pay[26]));
-        _b12108[1] = (uint8_t)((pay[27]));
-        _b12108[2] = (uint8_t)((pay[35]));
-        _b12108[3] = (uint8_t)((pay[43]));
-        _b12108[4] = (uint8_t)((pay[84]));
-        _b12108[5] = (uint8_t)((pay[85]));
-        _b12108[6] = (uint8_t)((pay[86]));
-        _b12108[7] = (uint8_t)((pay[87]));
-        hex_of(_b12108, 8, _s0); }
-        strcpy(_s1, _T10P733MR17[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R17 mtab");
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MQ8 + (off) * 6), 6) == 0))) {
+            return failf("T10P783Q8 mtab");
         }
-        for (long _i12109 = 0; _i12109 < _T10P733CR17_N; _i12109++) {
-            b = _T10P733CR17[_i12109][0]; v = _T10P733CR17[_i12109][1];
+        for (long _i3703 = 0; _i3703 < _T10P783CQ8_N; _i3703++) {
+            b = _T10P783CQ8[_i3703][0]; v = _T10P783CQ8[_i3703][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P733R17 const %ld", (long)(b));
+                return failf("T10P783Q8 const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P733R17 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260372: T10P733R18: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272049) <= (n) && (n) <= (272056)) {
-        off = (((n) - (272049)));
+    /* T233646: T10P783R: 256x92B sig multi(2) const, raw lencode exact l16, M7 b20,21,22,84,85,86,87 + R9 b0,12,13,14,15,80,81,82,83 by row */
+    if ((289313) <= (n) && (n) <= (289568)) {
+        off = (((n) - (289313)));
         if ((paylen) != (92)) {
-            return failf("T10P733R18 paylen");
+            return failf("T10P783R paylen");
         }
-        if (((pay[4])) != (((((99) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R18 counter");
-        }
-        { uint8_t _b12110[7];
-        _b12110[0] = (uint8_t)((pay[26]));
-        _b12110[1] = (uint8_t)((pay[35]));
-        _b12110[2] = (uint8_t)((pay[43]));
-        _b12110[3] = (uint8_t)((pay[84]));
-        _b12110[4] = (uint8_t)((pay[85]));
-        _b12110[5] = (uint8_t)((pay[86]));
-        _b12110[6] = (uint8_t)((pay[87]));
-        hex_of(_b12110, 7, _s0); }
-        strcpy(_s1, _T10P733MR18[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R18 mtab");
-        }
-        for (long _i12111 = 0; _i12111 < _T10P733CR18_N; _i12111++) {
-            b = _T10P733CR18[_i12111][0]; v = _T10P733CR18[_i12111][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R18 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R18 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260386: T10P733R19: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((272057) <= (n) && (n) <= (272064)) {
-        off = (((n) - (272057)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R19 paylen");
-        }
-        if (((pay[4])) != (((((115) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R19 counter");
-        }
-        { uint8_t _b12112[8];
-        _b12112[0] = (uint8_t)((pay[26]));
-        _b12112[1] = (uint8_t)((pay[27]));
-        _b12112[2] = (uint8_t)((pay[35]));
-        _b12112[3] = (uint8_t)((pay[43]));
-        _b12112[4] = (uint8_t)((pay[84]));
-        _b12112[5] = (uint8_t)((pay[85]));
-        _b12112[6] = (uint8_t)((pay[86]));
-        _b12112[7] = (uint8_t)((pay[87]));
-        hex_of(_b12112, 8, _s0); }
-        strcpy(_s1, _T10P733MR19[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R19 mtab");
-        }
-        for (long _i12113 = 0; _i12113 < _T10P733CR19_N; _i12113++) {
-            b = _T10P733CR19[_i12113][0]; v = _T10P733CR19[_i12113][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R19 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R19 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260400: T10P733R20: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272065) <= (n) && (n) <= (272072)) {
-        off = (((n) - (272065)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R20 paylen");
-        }
-        if (((pay[4])) != (((((131) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R20 counter");
-        }
-        { uint8_t _b12114[7];
-        _b12114[0] = (uint8_t)((pay[26]));
-        _b12114[1] = (uint8_t)((pay[35]));
-        _b12114[2] = (uint8_t)((pay[43]));
-        _b12114[3] = (uint8_t)((pay[84]));
-        _b12114[4] = (uint8_t)((pay[85]));
-        _b12114[5] = (uint8_t)((pay[86]));
-        _b12114[6] = (uint8_t)((pay[87]));
-        hex_of(_b12114, 7, _s0); }
-        strcpy(_s1, _T10P733MR20[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R20 mtab");
-        }
-        for (long _i12115 = 0; _i12115 < _T10P733CR20_N; _i12115++) {
-            b = _T10P733CR20[_i12115][0]; v = _T10P733CR20[_i12115][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R20 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R20 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260414: T10P733R21: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((272073) <= (n) && (n) <= (272080)) {
-        off = (((n) - (272073)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R21 paylen");
-        }
-        if (((pay[4])) != (((((147) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R21 counter");
-        }
-        { uint8_t _b12116[8];
-        _b12116[0] = (uint8_t)((pay[26]));
-        _b12116[1] = (uint8_t)((pay[27]));
-        _b12116[2] = (uint8_t)((pay[35]));
-        _b12116[3] = (uint8_t)((pay[43]));
-        _b12116[4] = (uint8_t)((pay[84]));
-        _b12116[5] = (uint8_t)((pay[85]));
-        _b12116[6] = (uint8_t)((pay[86]));
-        _b12116[7] = (uint8_t)((pay[87]));
-        hex_of(_b12116, 8, _s0); }
-        strcpy(_s1, _T10P733MR21[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R21 mtab");
-        }
-        for (long _i12117 = 0; _i12117 < _T10P733CR21_N; _i12117++) {
-            b = _T10P733CR21[_i12117][0]; v = _T10P733CR21[_i12117][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R21 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R21 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260428: T10P733R22: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272081) <= (n) && (n) <= (272088)) {
-        off = (((n) - (272081)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R22 paylen");
-        }
-        if (((pay[4])) != (((((163) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R22 counter");
-        }
-        { uint8_t _b12118[7];
-        _b12118[0] = (uint8_t)((pay[26]));
-        _b12118[1] = (uint8_t)((pay[35]));
-        _b12118[2] = (uint8_t)((pay[43]));
-        _b12118[3] = (uint8_t)((pay[84]));
-        _b12118[4] = (uint8_t)((pay[85]));
-        _b12118[5] = (uint8_t)((pay[86]));
-        _b12118[6] = (uint8_t)((pay[87]));
-        hex_of(_b12118, 7, _s0); }
-        strcpy(_s1, _T10P733MR22[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R22 mtab");
-        }
-        for (long _i12119 = 0; _i12119 < _T10P733CR22_N; _i12119++) {
-            b = _T10P733CR22[_i12119][0]; v = _T10P733CR22[_i12119][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R22 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R22 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260442: T10P733R23: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((272089) <= (n) && (n) <= (272096)) {
-        off = (((n) - (272089)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R23 paylen");
-        }
-        if (((pay[4])) != (((((179) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R23 counter");
-        }
-        { uint8_t _b12120[8];
-        _b12120[0] = (uint8_t)((pay[26]));
-        _b12120[1] = (uint8_t)((pay[27]));
-        _b12120[2] = (uint8_t)((pay[35]));
-        _b12120[3] = (uint8_t)((pay[43]));
-        _b12120[4] = (uint8_t)((pay[84]));
-        _b12120[5] = (uint8_t)((pay[85]));
-        _b12120[6] = (uint8_t)((pay[86]));
-        _b12120[7] = (uint8_t)((pay[87]));
-        hex_of(_b12120, 8, _s0); }
-        strcpy(_s1, _T10P733MR23[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R23 mtab");
-        }
-        for (long _i12121 = 0; _i12121 < _T10P733CR23_N; _i12121++) {
-            b = _T10P733CR23[_i12121][0]; v = _T10P733CR23[_i12121][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R23 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R23 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260456: T10P733R24: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272097) <= (n) && (n) <= (272104)) {
-        off = (((n) - (272097)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R24 paylen");
-        }
-        if (((pay[4])) != (((((195) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R24 counter");
-        }
-        { uint8_t _b12122[7];
-        _b12122[0] = (uint8_t)((pay[26]));
-        _b12122[1] = (uint8_t)((pay[35]));
-        _b12122[2] = (uint8_t)((pay[43]));
-        _b12122[3] = (uint8_t)((pay[84]));
-        _b12122[4] = (uint8_t)((pay[85]));
-        _b12122[5] = (uint8_t)((pay[86]));
-        _b12122[6] = (uint8_t)((pay[87]));
-        hex_of(_b12122, 7, _s0); }
-        strcpy(_s1, _T10P733MR24[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R24 mtab");
-        }
-        for (long _i12123 = 0; _i12123 < _T10P733CR24_N; _i12123++) {
-            b = _T10P733CR24[_i12123][0]; v = _T10P733CR24[_i12123][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R24 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R24 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260470: T10P733R25: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((272105) <= (n) && (n) <= (272112)) {
-        off = (((n) - (272105)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R25 paylen");
-        }
-        if (((pay[4])) != (((((211) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R25 counter");
-        }
-        { uint8_t _b12124[8];
-        _b12124[0] = (uint8_t)((pay[26]));
-        _b12124[1] = (uint8_t)((pay[27]));
-        _b12124[2] = (uint8_t)((pay[35]));
-        _b12124[3] = (uint8_t)((pay[43]));
-        _b12124[4] = (uint8_t)((pay[84]));
-        _b12124[5] = (uint8_t)((pay[85]));
-        _b12124[6] = (uint8_t)((pay[86]));
-        _b12124[7] = (uint8_t)((pay[87]));
-        hex_of(_b12124, 8, _s0); }
-        strcpy(_s1, _T10P733MR25[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R25 mtab");
-        }
-        for (long _i12125 = 0; _i12125 < _T10P733CR25_N; _i12125++) {
-            b = _T10P733CR25[_i12125][0]; v = _T10P733CR25[_i12125][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R25 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R25 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260484: T10P733R26: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272113) <= (n) && (n) <= (272120)) {
-        off = (((n) - (272113)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R26 paylen");
-        }
-        if (((pay[4])) != (((((227) + (((2) * (off))))) & (255))) || ((pay[5])) != (77)) {
-            return failf("T10P733R26 counter");
-        }
-        { uint8_t _b12126[7];
-        _b12126[0] = (uint8_t)((pay[26]));
-        _b12126[1] = (uint8_t)((pay[35]));
-        _b12126[2] = (uint8_t)((pay[43]));
-        _b12126[3] = (uint8_t)((pay[84]));
-        _b12126[4] = (uint8_t)((pay[85]));
-        _b12126[5] = (uint8_t)((pay[86]));
-        _b12126[6] = (uint8_t)((pay[87]));
-        hex_of(_b12126, 7, _s0); }
-        strcpy(_s1, _T10P733MR26[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R26 mtab");
-        }
-        for (long _i12127 = 0; _i12127 < _T10P733CR26_N; _i12127++) {
-            b = _T10P733CR26[_i12127][0]; v = _T10P733CR26[_i12127][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R26 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R26 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260498: T10P733R27: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((272121) <= (n) && (n) <= (272128)) {
-        off = (((n) - (272121)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R27 paylen");
-        }
-        if (((pay[4])) != (((((243) + (((2) * (off))))) & (255))) || ((pay[5])) != (((77) + ((off) >= (7))))) {
-            return failf("T10P733R27 counter");
-        }
-        { uint8_t _b12128[8];
-        _b12128[0] = (uint8_t)((pay[26]));
-        _b12128[1] = (uint8_t)((pay[27]));
-        _b12128[2] = (uint8_t)((pay[35]));
-        _b12128[3] = (uint8_t)((pay[43]));
-        _b12128[4] = (uint8_t)((pay[84]));
-        _b12128[5] = (uint8_t)((pay[85]));
-        _b12128[6] = (uint8_t)((pay[86]));
-        _b12128[7] = (uint8_t)((pay[87]));
-        hex_of(_b12128, 8, _s0); }
-        strcpy(_s1, _T10P733MR27[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R27 mtab");
-        }
-        for (long _i12129 = 0; _i12129 < _T10P733CR27_N; _i12129++) {
-            b = _T10P733CR27[_i12129][0]; v = _T10P733CR27[_i12129][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R27 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R27 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260512: T10P733R28: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272129) <= (n) && (n) <= (272136)) {
-        off = (((n) - (272129)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R28 paylen");
-        }
-        if (((pay[4])) != (((((3) + (((2) * (off))))) & (255))) || ((pay[5])) != (78)) {
-            return failf("T10P733R28 counter");
-        }
-        { uint8_t _b12130[7];
-        _b12130[0] = (uint8_t)((pay[26]));
-        _b12130[1] = (uint8_t)((pay[35]));
-        _b12130[2] = (uint8_t)((pay[43]));
-        _b12130[3] = (uint8_t)((pay[84]));
-        _b12130[4] = (uint8_t)((pay[85]));
-        _b12130[5] = (uint8_t)((pay[86]));
-        _b12130[6] = (uint8_t)((pay[87]));
-        hex_of(_b12130, 7, _s0); }
-        strcpy(_s1, _T10P733MR28[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R28 mtab");
-        }
-        for (long _i12131 = 0; _i12131 < _T10P733CR28_N; _i12131++) {
-            b = _T10P733CR28[_i12131][0]; v = _T10P733CR28[_i12131][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R28 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R28 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260526: T10P733R29: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((272137) <= (n) && (n) <= (272144)) {
-        off = (((n) - (272137)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R29 paylen");
-        }
-        if (((pay[4])) != (((((19) + (((2) * (off))))) & (255))) || ((pay[5])) != (78)) {
-            return failf("T10P733R29 counter");
-        }
-        { uint8_t _b12132[8];
-        _b12132[0] = (uint8_t)((pay[26]));
-        _b12132[1] = (uint8_t)((pay[27]));
-        _b12132[2] = (uint8_t)((pay[35]));
-        _b12132[3] = (uint8_t)((pay[43]));
-        _b12132[4] = (uint8_t)((pay[84]));
-        _b12132[5] = (uint8_t)((pay[85]));
-        _b12132[6] = (uint8_t)((pay[86]));
-        _b12132[7] = (uint8_t)((pay[87]));
-        hex_of(_b12132, 8, _s0); }
-        strcpy(_s1, _T10P733MR29[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R29 mtab");
-        }
-        for (long _i12133 = 0; _i12133 < _T10P733CR29_N; _i12133++) {
-            b = _T10P733CR29[_i12133][0]; v = _T10P733CR29[_i12133][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R29 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R29 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260540: T10P733R30: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272145) <= (n) && (n) <= (272152)) {
-        off = (((n) - (272145)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R30 paylen");
-        }
-        if (((pay[4])) != (((((35) + (((2) * (off))))) & (255))) || ((pay[5])) != (78)) {
-            return failf("T10P733R30 counter");
-        }
-        { uint8_t _b12134[7];
-        _b12134[0] = (uint8_t)((pay[26]));
-        _b12134[1] = (uint8_t)((pay[35]));
-        _b12134[2] = (uint8_t)((pay[43]));
-        _b12134[3] = (uint8_t)((pay[84]));
-        _b12134[4] = (uint8_t)((pay[85]));
-        _b12134[5] = (uint8_t)((pay[86]));
-        _b12134[6] = (uint8_t)((pay[87]));
-        hex_of(_b12134, 7, _s0); }
-        strcpy(_s1, _T10P733MR30[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R30 mtab");
-        }
-        for (long _i12135 = 0; _i12135 < _T10P733CR30_N; _i12135++) {
-            b = _T10P733CR30[_i12135][0]; v = _T10P733CR30[_i12135][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R30 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R30 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260554: T10P733R31: 8x92B sig cf510000 const, counter, M8 b26,27,35,43,84,85,86,87 */
-    if ((272153) <= (n) && (n) <= (272160)) {
-        off = (((n) - (272153)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R31 paylen");
-        }
-        if (((pay[4])) != (((((51) + (((2) * (off))))) & (255))) || ((pay[5])) != (78)) {
-            return failf("T10P733R31 counter");
-        }
-        { uint8_t _b12136[8];
-        _b12136[0] = (uint8_t)((pay[26]));
-        _b12136[1] = (uint8_t)((pay[27]));
-        _b12136[2] = (uint8_t)((pay[35]));
-        _b12136[3] = (uint8_t)((pay[43]));
-        _b12136[4] = (uint8_t)((pay[84]));
-        _b12136[5] = (uint8_t)((pay[85]));
-        _b12136[6] = (uint8_t)((pay[86]));
-        _b12136[7] = (uint8_t)((pay[87]));
-        hex_of(_b12136, 8, _s0); }
-        strcpy(_s1, _T10P733MR31[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R31 mtab");
-        }
-        for (long _i12137 = 0; _i12137 < _T10P733CR31_N; _i12137++) {
-            b = _T10P733CR31[_i12137][0]; v = _T10P733CR31[_i12137][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R31 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R31 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260568: T10P733R32: 8x92B sig ff510000 const, counter, M7 b26,35,43,84,85,86,87 */
-    if ((272161) <= (n) && (n) <= (272168)) {
-        off = (((n) - (272161)));
-        if ((paylen) != (92)) {
-            return failf("T10P733R32 paylen");
-        }
-        if (((pay[4])) != (((((67) + (((2) * (off))))) & (255))) || ((pay[5])) != (78)) {
-            return failf("T10P733R32 counter");
-        }
-        { uint8_t _b12138[7];
-        _b12138[0] = (uint8_t)((pay[26]));
-        _b12138[1] = (uint8_t)((pay[35]));
-        _b12138[2] = (uint8_t)((pay[43]));
-        _b12138[3] = (uint8_t)((pay[84]));
-        _b12138[4] = (uint8_t)((pay[85]));
-        _b12138[5] = (uint8_t)((pay[86]));
-        _b12138[6] = (uint8_t)((pay[87]));
-        hex_of(_b12138, 7, _s0); }
-        strcpy(_s1, _T10P733MR32[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P733R32 mtab");
-        }
-        for (long _i12139 = 0; _i12139 < _T10P733CR32_N; _i12139++) {
-            b = _T10P733CR32[_i12139][0]; v = _T10P733CR32[_i12139][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P733R32 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P733R32 N=%ld off=%ld\n", (long)(n), (long)(off));
-        return 0;
-    }
-
-    /* T260582: T10P732R2: 176x92B sig 7f460000 const, counter, M10 b12,13,14,15,19,24,84,85,86,87 + R6 b10,11,80,81,82,83 by row */
-    if ((271597) <= (n) && (n) <= (271772)) {
-        off = (((n) - (271597)));
-        if ((paylen) != (92)) {
-            return failf("T10P732R2 paylen");
-        }
-        if (((pay[4])) != (((((219) + (((2) * (off))))) & (255))) || ((pay[5])) != (((((73) + ((off) >= (19)))) + ((off) >= (147))))) {
-            return failf("T10P732R2 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P783R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b12140[10];
-        _b12140[0] = (uint8_t)((pay[12]));
-        _b12140[1] = (uint8_t)((pay[13]));
-        _b12140[2] = (uint8_t)((pay[14]));
-        _b12140[3] = (uint8_t)((pay[15]));
-        _b12140[4] = (uint8_t)((pay[19]));
-        _b12140[5] = (uint8_t)((pay[24]));
-        _b12140[6] = (uint8_t)((pay[84]));
-        _b12140[7] = (uint8_t)((pay[85]));
-        _b12140[8] = (uint8_t)((pay[86]));
-        _b12140[9] = (uint8_t)((pay[87]));
-        hex_of(_b12140, 10, _s0); }
-        strcpy(_s1, _T10P732MR2[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P732R2 mtab");
+        _s0[0] = (uint8_t)((pay[20]));
+        _s0[1] = (uint8_t)((pay[21]));
+        _s0[2] = (uint8_t)((pay[22]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P783MR + (m) * 7), 7) == 0))) {
+            return failf("T10P783R mtab");
         }
-        { uint8_t _b12141[6];
-        _b12141[0] = (uint8_t)((pay[10]));
-        _b12141[1] = (uint8_t)((pay[11]));
-        _b12141[2] = (uint8_t)((pay[80]));
-        _b12141[3] = (uint8_t)((pay[81]));
-        _b12141[4] = (uint8_t)((pay[82]));
-        _b12141[5] = (uint8_t)((pay[83]));
-        hex_of(_b12141, 6, _s0); }
-        strcpy(_s1, _T10P732RR2[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P732R2 rtab");
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[12]));
+        _s0[2] = (uint8_t)((pay[13]));
+        _s0[3] = (uint8_t)((pay[14]));
+        _s0[4] = (uint8_t)((pay[15]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P783RR + (q) * 9), 9) == 0))) {
+            return failf("T10P783R rtab");
         }
-        for (long _i12142 = 0; _i12142 < _T10P732CR2_N; _i12142++) {
-            b = _T10P732CR2[_i12142][0]; v = _T10P732CR2[_i12142][1];
+        for (long _i3704 = 0; _i3704 < _T10P783CR_N; _i3704++) {
+            b = _T10P783CR[_i3704][0]; v = _T10P783CR[_i3704][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P732R2 const %ld", (long)(b));
+                return failf("T10P783R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P732R2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P783R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260602: T10P732R3: 48x92B sig 87460000 const, counter, M10 b12,13,14,15,19,24,84,85,86,87 + R6 b10,11,80,81,82,83 by row */
-    if ((271773) <= (n) && (n) <= (271820)) {
-        off = (((n) - (271773)));
-        if ((paylen) != (92)) {
-            return failf("T10P732R3 paylen");
+    /* T233667: T10P7840 singleton 92B (sig 0b000000) */
+    if ((n) == (289569)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P784S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7840 const");
         }
-        if (((pay[4])) != (((((59) + (((2) * (off))))) & (255))) || ((pay[5])) != (75)) {
-            return failf("T10P732R3 counter");
+        printf("CLOSED T10P7840 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T233672: T10P7841 singleton 92B (sig 8a170000) */
+    if ((n) == (289570)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P784S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7841 const");
+        }
+        printf("CLOSED T10P7841 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T233677: T10P784A: 16x92B sig 8a780100 const, raw lencode exact l16, M7 b32,33,34,84,85,86,87 */
+    if ((289571) <= (n) && (n) <= (289586)) {
+        off = (((n) - (289571)));
+        if ((paylen) != (92)) {
+            return failf("T10P784A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P784A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P784MA + (off) * 7), 7) == 0))) {
+            return failf("T10P784A mtab");
+        }
+        for (long _i3705 = 0; _i3705 < _T10P784CA_N; _i3705++) {
+            b = _T10P784CA[_i3705][0]; v = _T10P784CA[_i3705][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P784A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P784A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233692: T10P784C: 10x92B sig 8a170000 const, raw lencode exact l16, M5 b32,88,89,90,91 */
+    if ((289587) <= (n) && (n) <= (289596)) {
+        off = (((n) - (289587)));
+        if ((paylen) != (92)) {
+            return failf("T10P784C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P784C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[88]));
+        _s0[2] = (uint8_t)((pay[89]));
+        _s0[3] = (uint8_t)((pay[90]));
+        _s0[4] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P784MC + (off) * 5), 5) == 0))) {
+            return failf("T10P784C mtab");
+        }
+        for (long _i3706 = 0; _i3706 < _T10P784CC_N; _i3706++) {
+            b = _T10P784CC[_i3706][0]; v = _T10P784CC[_i3706][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P784C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P784C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233707: T10P784Q: 64x92B sig 8a600100 const, raw lencode exact l16, M7 b32,33,39,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((289597) <= (n) && (n) <= (289660)) {
+        off = (((n) - (289597)));
+        if ((paylen) != (92)) {
+            return failf("T10P784Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P784Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b12143[10];
-        _b12143[0] = (uint8_t)((pay[12]));
-        _b12143[1] = (uint8_t)((pay[13]));
-        _b12143[2] = (uint8_t)((pay[14]));
-        _b12143[3] = (uint8_t)((pay[15]));
-        _b12143[4] = (uint8_t)((pay[19]));
-        _b12143[5] = (uint8_t)((pay[24]));
-        _b12143[6] = (uint8_t)((pay[84]));
-        _b12143[7] = (uint8_t)((pay[85]));
-        _b12143[8] = (uint8_t)((pay[86]));
-        _b12143[9] = (uint8_t)((pay[87]));
-        hex_of(_b12143, 10, _s0); }
-        strcpy(_s1, _T10P732MR3[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P732R3 mtab");
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[39]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P784MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P784Q mtab");
         }
-        { uint8_t _b12144[6];
-        _b12144[0] = (uint8_t)((pay[10]));
-        _b12144[1] = (uint8_t)((pay[11]));
-        _b12144[2] = (uint8_t)((pay[80]));
-        _b12144[3] = (uint8_t)((pay[81]));
-        _b12144[4] = (uint8_t)((pay[82]));
-        _b12144[5] = (uint8_t)((pay[83]));
-        hex_of(_b12144, 6, _s0); }
-        strcpy(_s1, _T10P732RR3[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P732R3 rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P784RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P784Q rtab");
         }
-        for (long _i12145 = 0; _i12145 < _T10P732CR3_N; _i12145++) {
-            b = _T10P732CR3[_i12145][0]; v = _T10P732CR3[_i12145][1];
+        for (long _i3707 = 0; _i3707 < _T10P784CQ_N; _i3707++) {
+            b = _T10P784CQ[_i3707][0]; v = _T10P784CQ[_i3707][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P732R3 const %ld", (long)(b));
+                return failf("T10P784Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P732R3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P784Q N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260622: T10P724R2: 80x92B sig b7340000 const, counter, M10 b12,13,14,15,19,24,84,85,86,87 + R6 b10,11,80,81,82,83 by row */
-    if ((268813) <= (n) && (n) <= (268892)) {
-        off = (((n) - (268813)));
+    /* T233726: T10P784R: 256x92B sig 8aa01700 const, raw lencode exact l16, M7 b44,45,46,80,81,82,83 + R6 b36,37,84,85,86,87 by row */
+    if ((289661) <= (n) && (n) <= (289916)) {
+        off = (((n) - (289661)));
         if ((paylen) != (92)) {
-            return failf("T10P724R2 paylen");
+            return failf("T10P784R paylen");
         }
-        if (((pay[4])) != (((((27) + (((2) * (off))))) & (255))) || ((pay[5])) != (52)) {
-            return failf("T10P724R2 counter");
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P784R lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b12146[10];
-        _b12146[0] = (uint8_t)((pay[12]));
-        _b12146[1] = (uint8_t)((pay[13]));
-        _b12146[2] = (uint8_t)((pay[14]));
-        _b12146[3] = (uint8_t)((pay[15]));
-        _b12146[4] = (uint8_t)((pay[19]));
-        _b12146[5] = (uint8_t)((pay[24]));
-        _b12146[6] = (uint8_t)((pay[84]));
-        _b12146[7] = (uint8_t)((pay[85]));
-        _b12146[8] = (uint8_t)((pay[86]));
-        _b12146[9] = (uint8_t)((pay[87]));
-        hex_of(_b12146, 10, _s0); }
-        strcpy(_s1, _T10P724MR2[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724R2 mtab");
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P784MR + (m) * 7), 7) == 0))) {
+            return failf("T10P784R mtab");
         }
-        { uint8_t _b12147[6];
-        _b12147[0] = (uint8_t)((pay[10]));
-        _b12147[1] = (uint8_t)((pay[11]));
-        _b12147[2] = (uint8_t)((pay[80]));
-        _b12147[3] = (uint8_t)((pay[81]));
-        _b12147[4] = (uint8_t)((pay[82]));
-        _b12147[5] = (uint8_t)((pay[83]));
-        hex_of(_b12147, 6, _s0); }
-        strcpy(_s1, _T10P724RR2[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724R2 rtab");
+        _s0[0] = (uint8_t)((pay[36]));
+        _s0[1] = (uint8_t)((pay[37]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P784RR + (q) * 6), 6) == 0))) {
+            return failf("T10P784R rtab");
         }
-        for (long _i12148 = 0; _i12148 < _T10P724CR2_N; _i12148++) {
-            b = _T10P724CR2[_i12148][0]; v = _T10P724CR2[_i12148][1];
+        for (long _i3708 = 0; _i3708 < _T10P784CR_N; _i3708++) {
+            b = _T10P784CR[_i3708][0]; v = _T10P784CR[_i3708][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P724R2 const %ld", (long)(b));
+                return failf("T10P784R const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P724R2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P784R N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
-    /* T260642: T10P724R3: 16x92B sig 8f2a0000 const, counter, M10 b12,13,14,15,19,24,84,85,86,87 */
-    if ((268893) <= (n) && (n) <= (268908)) {
-        off = (((n) - (268893)));
-        if ((paylen) != (92)) {
-            return failf("T10P724R3 paylen");
+    /* T233746: T10P7850 singleton 92B (sig 0a000000) */
+    if ((n) == (289917)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P785S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7850 const");
         }
-        if (((pay[4])) != (((((187) + (((2) * (off))))) & (255))) || ((pay[5])) != (52)) {
-            return failf("T10P724R3 counter");
-        }
-        { uint8_t _b12149[10];
-        _b12149[0] = (uint8_t)((pay[12]));
-        _b12149[1] = (uint8_t)((pay[13]));
-        _b12149[2] = (uint8_t)((pay[14]));
-        _b12149[3] = (uint8_t)((pay[15]));
-        _b12149[4] = (uint8_t)((pay[19]));
-        _b12149[5] = (uint8_t)((pay[24]));
-        _b12149[6] = (uint8_t)((pay[84]));
-        _b12149[7] = (uint8_t)((pay[85]));
-        _b12149[8] = (uint8_t)((pay[86]));
-        _b12149[9] = (uint8_t)((pay[87]));
-        hex_of(_b12149, 10, _s0); }
-        strcpy(_s1, _T10P724MR3[off]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724R3 mtab");
-        }
-        for (long _i12150 = 0; _i12150 < _T10P724CR3_N; _i12150++) {
-            b = _T10P724CR3[_i12150][0]; v = _T10P724CR3[_i12150][1];
-            if (((pay[b])) != (v)) {
-                return failf("T10P724R3 const %ld", (long)(b));
-            }
-        }
-        printf("CLOSED T10P724R3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P7850 N=%ld off=0\n", (long)(n));
         return 0;
     }
 
-    /* T260657: T10P724R4: 128x92B sig 972a0000 const, counter, M10 b12,13,14,15,19,24,84,85,86,87 + R6 b10,11,80,81,82,83 by row */
-    if ((268909) <= (n) && (n) <= (269036)) {
-        off = (((n) - (268909)));
-        if ((paylen) != (92)) {
-            return failf("T10P724R4 paylen");
+    /* T233751: T10P7851 singleton 92B (sig 8a170000) */
+    if ((n) == (289918)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P785S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7851 const");
         }
-        if (((pay[4])) != (((((219) + (((2) * (off))))) & (255))) || ((pay[5])) != (((52) + ((off) >= (19))))) {
-            return failf("T10P724R4 counter");
+        printf("CLOSED T10P7851 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T233756: T10P785A: 16x92B sig 0a440100 const, raw lencode exact l16, M7 b52,53,54,84,85,86,87 */
+    if ((289919) <= (n) && (n) <= (289934)) {
+        off = (((n) - (289919)));
+        if ((paylen) != (92)) {
+            return failf("T10P785A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P785A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[52]));
+        _s0[1] = (uint8_t)((pay[53]));
+        _s0[2] = (uint8_t)((pay[54]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P785MA + (off) * 7), 7) == 0))) {
+            return failf("T10P785A mtab");
+        }
+        for (long _i3709 = 0; _i3709 < _T10P785CA_N; _i3709++) {
+            b = _T10P785CA[_i3709][0]; v = _T10P785CA[_i3709][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P785A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P785A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233771: T10P785C: 10x92B sig 8a170000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((289935) <= (n) && (n) <= (289944)) {
+        off = (((n) - (289935)));
+        if ((paylen) != (92)) {
+            return failf("T10P785C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P785C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P785MC + (off) * 4), 4) == 0))) {
+            return failf("T10P785C mtab");
+        }
+        for (long _i3710 = 0; _i3710 < _T10P785CC_N; _i3710++) {
+            b = _T10P785CC[_i3710][0]; v = _T10P785CC[_i3710][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P785C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P785C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233785: T10P785Q: 64x92B sig a5780100 const, raw lencode exact l16, M7 b56,57,58,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((289945) <= (n) && (n) <= (290008)) {
+        off = (((n) - (289945)));
+        if ((paylen) != (92)) {
+            return failf("T10P785Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P785Q lencode");
         }
         m = (((off) & (15)));
         q = (((off) >> (4)));
-        { uint8_t _b12151[10];
-        _b12151[0] = (uint8_t)((pay[12]));
-        _b12151[1] = (uint8_t)((pay[13]));
-        _b12151[2] = (uint8_t)((pay[14]));
-        _b12151[3] = (uint8_t)((pay[15]));
-        _b12151[4] = (uint8_t)((pay[19]));
-        _b12151[5] = (uint8_t)((pay[24]));
-        _b12151[6] = (uint8_t)((pay[84]));
-        _b12151[7] = (uint8_t)((pay[85]));
-        _b12151[8] = (uint8_t)((pay[86]));
-        _b12151[9] = (uint8_t)((pay[87]));
-        hex_of(_b12151, 10, _s0); }
-        strcpy(_s1, _T10P724MR4[m]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724R4 mtab");
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P785MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P785Q mtab");
         }
-        { uint8_t _b12152[6];
-        _b12152[0] = (uint8_t)((pay[10]));
-        _b12152[1] = (uint8_t)((pay[11]));
-        _b12152[2] = (uint8_t)((pay[80]));
-        _b12152[3] = (uint8_t)((pay[81]));
-        _b12152[4] = (uint8_t)((pay[82]));
-        _b12152[5] = (uint8_t)((pay[83]));
-        hex_of(_b12152, 6, _s0); }
-        strcpy(_s1, _T10P724RR4[q]);
-        if (!((strcmp(_s0, _s1) == 0))) {
-            return failf("T10P724R4 rtab");
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P785RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P785Q rtab");
         }
-        for (long _i12153 = 0; _i12153 < _T10P724CR4_N; _i12153++) {
-            b = _T10P724CR4[_i12153][0]; v = _T10P724CR4[_i12153][1];
+        for (long _i3711 = 0; _i3711 < _T10P785CQ_N; _i3711++) {
+            b = _T10P785CQ[_i3711][0]; v = _T10P785CQ[_i3711][1];
             if (((pay[b])) != (v)) {
-                return failf("T10P724R4 const %ld", (long)(b));
+                return failf("T10P785Q const %ld", (long)(b));
             }
         }
-        printf("CLOSED T10P724R4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        printf("CLOSED T10P785Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233804: T10P785R: 256x92B sig multi(48) const, raw lencode exact l16, M9 b0,10,11,12,13,80,81,82,83 + R7 b56,57,58,84,85,86,87 by row */
+    if ((290009) <= (n) && (n) <= (290264)) {
+        off = (((n) - (290009)));
+        if ((paylen) != (92)) {
+            return failf("T10P785R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P785R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[10]));
+        _s0[2] = (uint8_t)((pay[11]));
+        _s0[3] = (uint8_t)((pay[12]));
+        _s0[4] = (uint8_t)((pay[13]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P785MR + (m) * 9), 9) == 0))) {
+            return failf("T10P785R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P785RR + (q) * 7), 7) == 0))) {
+            return failf("T10P785R rtab");
+        }
+        for (long _i3712 = 0; _i3712 < _T10P785CR_N; _i3712++) {
+            b = _T10P785CR[_i3712][0]; v = _T10P785CR[_i3712][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P785R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P785R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233825: T10P7860 singleton 92B (sig 0e000000) */
+    if ((n) == (290265)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P786S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7860 const");
+        }
+        printf("CLOSED T10P7860 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T233830: T10P7861 singleton 92B (sig ad1c0000) */
+    if ((n) == (290266)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P786S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7861 const");
+        }
+        printf("CLOSED T10P7861 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T233835: T10P786A: 16x92B sig 6d860100 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((290267) <= (n) && (n) <= (290282)) {
+        off = (((n) - (290267)));
+        if ((paylen) != (92)) {
+            return failf("T10P786A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P786A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P786MA + (off) * 8), 8) == 0))) {
+            return failf("T10P786A mtab");
+        }
+        for (long _i3713 = 0; _i3713 < _T10P786CA_N; _i3713++) {
+            b = _T10P786CA[_i3713][0]; v = _T10P786CA[_i3713][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P786A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P786A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233850: T10P786C: 10x92B sig 28180000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((290283) <= (n) && (n) <= (290292)) {
+        off = (((n) - (290283)));
+        if ((paylen) != (92)) {
+            return failf("T10P786C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P786C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P786MC + (off) * 4), 4) == 0))) {
+            return failf("T10P786C mtab");
+        }
+        for (long _i3714 = 0; _i3714 < _T10P786CC_N; _i3714++) {
+            b = _T10P786CC[_i3714][0]; v = _T10P786CC[_i3714][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P786C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P786C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233864: T10P786Q: 64x92B sig e8830100 const, raw lencode exact l16, M7 b24,25,26,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((290293) <= (n) && (n) <= (290356)) {
+        off = (((n) - (290293)));
+        if ((paylen) != (92)) {
+            return failf("T10P786Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P786Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P786MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P786Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P786RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P786Q rtab");
+        }
+        for (long _i3715 = 0; _i3715 < _T10P786CQ_N; _i3715++) {
+            b = _T10P786CQ[_i3715][0]; v = _T10P786CQ[_i3715][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P786Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P786Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233883: T10P786R: 256x92B sig 083e1800 const, raw lencode exact l16, M7 b32,33,34,84,85,86,87 + R7 b24,25,26,80,81,82,83 by row */
+    if ((290357) <= (n) && (n) <= (290612)) {
+        off = (((n) - (290357)));
+        if ((paylen) != (92)) {
+            return failf("T10P786R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P786R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P786MR + (m) * 7), 7) == 0))) {
+            return failf("T10P786R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P786RR + (q) * 7), 7) == 0))) {
+            return failf("T10P786R rtab");
+        }
+        for (long _i3716 = 0; _i3716 < _T10P786CR_N; _i3716++) {
+            b = _T10P786CR[_i3716][0]; v = _T10P786CR[_i3716][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P786R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P786R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233903: T10P7870 singleton 92B (sig 0f000000) */
+    if ((n) == (290613)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P787S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7870 const");
+        }
+        printf("CLOSED T10P7870 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T233908: T10P7871 singleton 92B (sig 28180000) */
+    if ((n) == (290614)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P787S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7871 const");
+        }
+        printf("CLOSED T10P7871 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T233913: T10P787A: 16x92B sig 28ae0100 const, raw lencode exact l16, M8 b32,33,34,39,84,85,86,87 */
+    if ((290615) <= (n) && (n) <= (290630)) {
+        off = (((n) - (290615)));
+        if ((paylen) != (92)) {
+            return failf("T10P787A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P787A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[39]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P787MA + (off) * 8), 8) == 0))) {
+            return failf("T10P787A mtab");
+        }
+        for (long _i3717 = 0; _i3717 < _T10P787CA_N; _i3717++) {
+            b = _T10P787CA[_i3717][0]; v = _T10P787CA[_i3717][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P787A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P787A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233928: T10P787C: 10x92B sig 28180000 const, raw lencode exact l16, M6 b38,39,88,89,90,91 */
+    if ((290631) <= (n) && (n) <= (290640)) {
+        off = (((n) - (290631)));
+        if ((paylen) != (92)) {
+            return failf("T10P787C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P787C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[38]));
+        _s0[1] = (uint8_t)((pay[39]));
+        _s0[2] = (uint8_t)((pay[88]));
+        _s0[3] = (uint8_t)((pay[89]));
+        _s0[4] = (uint8_t)((pay[90]));
+        _s0[5] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P787MC + (off) * 6), 6) == 0))) {
+            return failf("T10P787C mtab");
+        }
+        for (long _i3718 = 0; _i3718 < _T10P787CC_N; _i3718++) {
+            b = _T10P787CC[_i3718][0]; v = _T10P787CC[_i3718][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P787C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P787C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233943: T10P787Q: 64x92B sig 28b30100 const, raw lencode exact l16, M9 b44,45,46,47,48,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((290641) <= (n) && (n) <= (290704)) {
+        off = (((n) - (290641)));
+        if ((paylen) != (92)) {
+            return failf("T10P787Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P787Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P787MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P787Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P787RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P787Q rtab");
+        }
+        for (long _i3719 = 0; _i3719 < _T10P787CQ_N; _i3719++) {
+            b = _T10P787CQ[_i3719][0]; v = _T10P787CQ[_i3719][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P787Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P787Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233963: T10P787R: 256x92B sig 28331800 const, raw lencode exact l16, M8 b51,52,53,55,84,85,86,87 + R9 b44,45,46,47,48,80,81,82,83 by row */
+    if ((290705) <= (n) && (n) <= (290960)) {
+        off = (((n) - (290705)));
+        if ((paylen) != (92)) {
+            return failf("T10P787R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P787R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[51]));
+        _s0[1] = (uint8_t)((pay[52]));
+        _s0[2] = (uint8_t)((pay[53]));
+        _s0[3] = (uint8_t)((pay[55]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P787MR + (m) * 8), 8) == 0))) {
+            return failf("T10P787R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P787RR + (q) * 9), 9) == 0))) {
+            return failf("T10P787R rtab");
+        }
+        for (long _i3720 = 0; _i3720 < _T10P787CR_N; _i3720++) {
+            b = _T10P787CR[_i3720][0]; v = _T10P787CR[_i3720][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P787R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P787R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T233984: T10P7880 singleton 92B (sig 0f000000) */
+    if ((n) == (290961)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P788S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7880 const");
+        }
+        printf("CLOSED T10P7880 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T233989: T10P7881 singleton 92B (sig 28180000) */
+    if ((n) == (290962)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P788S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7881 const");
+        }
+        printf("CLOSED T10P7881 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T233994: T10P788A: 16x92B sig 87820100 const, raw lencode exact l16, M7 b56,57,58,84,85,86,87 */
+    if ((290963) <= (n) && (n) <= (290978)) {
+        off = (((n) - (290963)));
+        if ((paylen) != (92)) {
+            return failf("T10P788A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MA + (off) * 7), 7) == 0))) {
+            return failf("T10P788A mtab");
+        }
+        for (long _i3721 = 0; _i3721 < _T10P788CA_N; _i3721++) {
+            b = _T10P788CA[_i3721][0]; v = _T10P788CA[_i3721][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234009: T10P788C: 10x92B sig ef1e0000 const, raw lencode exact l16, M5 b56,88,89,90,91 */
+    if ((290979) <= (n) && (n) <= (290988)) {
+        off = (((n) - (290979)));
+        if ((paylen) != (92)) {
+            return failf("T10P788C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[88]));
+        _s0[2] = (uint8_t)((pay[89]));
+        _s0[3] = (uint8_t)((pay[90]));
+        _s0[4] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P788MC + (off) * 5), 5) == 0))) {
+            return failf("T10P788C mtab");
+        }
+        for (long _i3722 = 0; _i3722 < _T10P788CC_N; _i3722++) {
+            b = _T10P788CC[_i3722][0]; v = _T10P788CC[_i3722][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234024: T10P788Q: 2x92B sig dfd00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((290989) <= (n) && (n) <= (290990)) {
+        off = (((n) - (290989)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q mtab");
+        }
+        for (long _i3723 = 0; _i3723 < _T10P788CQ_N; _i3723++) {
+            b = _T10P788CQ[_i3723][0]; v = _T10P788CQ[_i3723][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234039: T10P788Q2: 5x92B sig bfec0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((290991) <= (n) && (n) <= (290995)) {
+        off = (((n) - (290991)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ2 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q2 mtab");
+        }
+        for (long _i3724 = 0; _i3724 < _T10P788CQ2_N; _i3724++) {
+            b = _T10P788CQ2[_i3724][0]; v = _T10P788CQ2[_i3724][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234054: T10P788Q3: 6x92B sig cfec0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((290996) <= (n) && (n) <= (291001)) {
+        off = (((n) - (290996)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q3 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q3 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ3 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q3 mtab");
+        }
+        for (long _i3725 = 0; _i3725 < _T10P788CQ3_N; _i3725++) {
+            b = _T10P788CQ3[_i3725][0]; v = _T10P788CQ3[_i3725][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q3 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234069: T10P788Q4: IDENTICAL literal 92B (sig 5ff80100) */
+    if ((291002) <= (n) && (n) <= (291002)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P788SQ4);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P788Q4 const");
+        }
+        printf("CLOSED T10P788Q4 N=%ld off=%ld\n", (long)(n), (long)(((n) - (291002))));
+        return 0;
+    }
+
+    /* T234074: T10P788Q5: 2x92B sig 6ff80100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291003) <= (n) && (n) <= (291004)) {
+        off = (((n) - (291003)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q5 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q5 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ5 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q5 mtab");
+        }
+        for (long _i3726 = 0; _i3726 < _T10P788CQ5_N; _i3726++) {
+            b = _T10P788CQ5[_i3726][0]; v = _T10P788CQ5[_i3726][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q5 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234089: T10P788Q6: 2x92B sig dfd00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291005) <= (n) && (n) <= (291006)) {
+        off = (((n) - (291005)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q6 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q6 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ6 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q6 mtab");
+        }
+        for (long _i3727 = 0; _i3727 < _T10P788CQ6_N; _i3727++) {
+            b = _T10P788CQ6[_i3727][0]; v = _T10P788CQ6[_i3727][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q6 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234104: T10P788Q7: 5x92B sig bfec0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291007) <= (n) && (n) <= (291011)) {
+        off = (((n) - (291007)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q7 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q7 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ7 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q7 mtab");
+        }
+        for (long _i3728 = 0; _i3728 < _T10P788CQ7_N; _i3728++) {
+            b = _T10P788CQ7[_i3728][0]; v = _T10P788CQ7[_i3728][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q7 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q7 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234119: T10P788Q8: 6x92B sig cfec0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291012) <= (n) && (n) <= (291017)) {
+        off = (((n) - (291012)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q8 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q8 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ8 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q8 mtab");
+        }
+        for (long _i3729 = 0; _i3729 < _T10P788CQ8_N; _i3729++) {
+            b = _T10P788CQ8[_i3729][0]; v = _T10P788CQ8[_i3729][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q8 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234134: T10P788Q9: IDENTICAL literal 92B (sig 5ff80100) */
+    if ((291018) <= (n) && (n) <= (291018)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P788SQ9);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P788Q9 const");
+        }
+        printf("CLOSED T10P788Q9 N=%ld off=%ld\n", (long)(n), (long)(((n) - (291018))));
+        return 0;
+    }
+
+    /* T234139: T10P788Q10: 2x92B sig 6ff80100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291019) <= (n) && (n) <= (291020)) {
+        off = (((n) - (291019)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q10 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q10 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ10 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q10 mtab");
+        }
+        for (long _i3730 = 0; _i3730 < _T10P788CQ10_N; _i3730++) {
+            b = _T10P788CQ10[_i3730][0]; v = _T10P788CQ10[_i3730][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q10 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q10 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234154: T10P788Q11: 2x92B sig dfd00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291021) <= (n) && (n) <= (291022)) {
+        off = (((n) - (291021)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q11 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q11 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ11 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q11 mtab");
+        }
+        for (long _i3731 = 0; _i3731 < _T10P788CQ11_N; _i3731++) {
+            b = _T10P788CQ11[_i3731][0]; v = _T10P788CQ11[_i3731][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q11 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q11 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234169: T10P788Q12: 5x92B sig bfec0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291023) <= (n) && (n) <= (291027)) {
+        off = (((n) - (291023)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q12 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q12 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ12 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q12 mtab");
+        }
+        for (long _i3732 = 0; _i3732 < _T10P788CQ12_N; _i3732++) {
+            b = _T10P788CQ12[_i3732][0]; v = _T10P788CQ12[_i3732][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q12 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q12 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234184: T10P788Q13: 6x92B sig cfec0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291028) <= (n) && (n) <= (291033)) {
+        off = (((n) - (291028)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q13 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q13 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ13 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q13 mtab");
+        }
+        for (long _i3733 = 0; _i3733 < _T10P788CQ13_N; _i3733++) {
+            b = _T10P788CQ13[_i3733][0]; v = _T10P788CQ13[_i3733][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q13 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q13 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234199: T10P788Q14: IDENTICAL literal 92B (sig 5ff80100) */
+    if ((291034) <= (n) && (n) <= (291034)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P788SQ14);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P788Q14 const");
+        }
+        printf("CLOSED T10P788Q14 N=%ld off=%ld\n", (long)(n), (long)(((n) - (291034))));
+        return 0;
+    }
+
+    /* T234204: T10P788Q15: 2x92B sig 6ff80100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291035) <= (n) && (n) <= (291036)) {
+        off = (((n) - (291035)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q15 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q15 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ15 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q15 mtab");
+        }
+        for (long _i3734 = 0; _i3734 < _T10P788CQ15_N; _i3734++) {
+            b = _T10P788CQ15[_i3734][0]; v = _T10P788CQ15[_i3734][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q15 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q15 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234219: T10P788Q16: 2x92B sig dfd00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291037) <= (n) && (n) <= (291038)) {
+        off = (((n) - (291037)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q16 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q16 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ16 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q16 mtab");
+        }
+        for (long _i3735 = 0; _i3735 < _T10P788CQ16_N; _i3735++) {
+            b = _T10P788CQ16[_i3735][0]; v = _T10P788CQ16[_i3735][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q16 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q16 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234234: T10P788Q17: 5x92B sig bfec0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291039) <= (n) && (n) <= (291043)) {
+        off = (((n) - (291039)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q17 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q17 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ17 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q17 mtab");
+        }
+        for (long _i3736 = 0; _i3736 < _T10P788CQ17_N; _i3736++) {
+            b = _T10P788CQ17[_i3736][0]; v = _T10P788CQ17[_i3736][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q17 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q17 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234249: T10P788Q18: 6x92B sig cfec0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291044) <= (n) && (n) <= (291049)) {
+        off = (((n) - (291044)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q18 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q18 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ18 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q18 mtab");
+        }
+        for (long _i3737 = 0; _i3737 < _T10P788CQ18_N; _i3737++) {
+            b = _T10P788CQ18[_i3737][0]; v = _T10P788CQ18[_i3737][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q18 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q18 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234264: T10P788Q19: IDENTICAL literal 92B (sig 5ff80100) */
+    if ((291050) <= (n) && (n) <= (291050)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P788SQ19);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P788Q19 const");
+        }
+        printf("CLOSED T10P788Q19 N=%ld off=%ld\n", (long)(n), (long)(((n) - (291050))));
+        return 0;
+    }
+
+    /* T234269: T10P788Q20: 2x92B sig 6ff80100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((291051) <= (n) && (n) <= (291052)) {
+        off = (((n) - (291051)));
+        if ((paylen) != (92)) {
+            return failf("T10P788Q20 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788Q20 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MQ20 + (off) * 6), 6) == 0))) {
+            return failf("T10P788Q20 mtab");
+        }
+        for (long _i3738 = 0; _i3738 < _T10P788CQ20_N; _i3738++) {
+            b = _T10P788CQ20[_i3738][0]; v = _T10P788CQ20[_i3738][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788Q20 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788Q20 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234284: T10P788R: 256x92B sig multi(5) const, raw lencode exact l16, M8 b16,17,18,19,84,85,86,87 + R10 b0,1,10,11,12,13,80,81,82,83 by row */
+    if ((291053) <= (n) && (n) <= (291308)) {
+        off = (((n) - (291053)));
+        if ((paylen) != (92)) {
+            return failf("T10P788R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P788R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[16]));
+        _s0[1] = (uint8_t)((pay[17]));
+        _s0[2] = (uint8_t)((pay[18]));
+        _s0[3] = (uint8_t)((pay[19]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P788MR + (m) * 8), 8) == 0))) {
+            return failf("T10P788R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[10]));
+        _s0[3] = (uint8_t)((pay[11]));
+        _s0[4] = (uint8_t)((pay[12]));
+        _s0[5] = (uint8_t)((pay[13]));
+        _s0[6] = (uint8_t)((pay[80]));
+        _s0[7] = (uint8_t)((pay[81]));
+        _s0[8] = (uint8_t)((pay[82]));
+        _s0[9] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P788RR + (q) * 10), 10) == 0))) {
+            return failf("T10P788R rtab");
+        }
+        for (long _i3739 = 0; _i3739 < _T10P788CR_N; _i3739++) {
+            b = _T10P788CR[_i3739][0]; v = _T10P788CR[_i3739][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P788R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P788R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234305: T10P7890 singleton 92B (sig 0f000000) */
+    if ((n) == (291309)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P789S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7890 const");
+        }
+        printf("CLOSED T10P7890 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T234310: T10P7891 singleton 92B (sig f4180000) */
+    if ((n) == (291310)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P789S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7891 const");
+        }
+        printf("CLOSED T10P7891 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T234315: T10P789A: 16x92B sig b48f0100 const, raw lencode exact l16, M7 b24,25,26,84,85,86,87 */
+    if ((291311) <= (n) && (n) <= (291326)) {
+        off = (((n) - (291311)));
+        if ((paylen) != (92)) {
+            return failf("T10P789A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P789A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P789MA + (off) * 7), 7) == 0))) {
+            return failf("T10P789A mtab");
+        }
+        for (long _i3740 = 0; _i3740 < _T10P789CA_N; _i3740++) {
+            b = _T10P789CA[_i3740][0]; v = _T10P789CA[_i3740][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P789A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P789A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234330: T10P789C: 10x92B sig f4180000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((291327) <= (n) && (n) <= (291336)) {
+        off = (((n) - (291327)));
+        if ((paylen) != (92)) {
+            return failf("T10P789C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P789C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P789MC + (off) * 4), 4) == 0))) {
+            return failf("T10P789C mtab");
+        }
+        for (long _i3741 = 0; _i3741 < _T10P789CC_N; _i3741++) {
+            b = _T10P789CC[_i3741][0]; v = _T10P789CC[_i3741][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P789C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P789C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234344: T10P789Q: 64x92B sig b48f0100 const, raw lencode exact l16, M8 b32,33,34,35,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((291337) <= (n) && (n) <= (291400)) {
+        off = (((n) - (291337)));
+        if ((paylen) != (92)) {
+            return failf("T10P789Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P789Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P789MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P789Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P789RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P789Q rtab");
+        }
+        for (long _i3742 = 0; _i3742 < _T10P789CQ_N; _i3742++) {
+            b = _T10P789CQ[_i3742][0]; v = _T10P789CQ[_i3742][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P789Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P789Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234363: T10P789R: 256x92B sig multi(32) const, raw lencode exact l16, M10 b0,1,15,22,23,39,84,85,86,87 + R8 b32,33,34,35,80,81,82,83 by row */
+    if ((291401) <= (n) && (n) <= (291656)) {
+        off = (((n) - (291401)));
+        if ((paylen) != (92)) {
+            return failf("T10P789R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P789R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[15]));
+        _s0[3] = (uint8_t)((pay[22]));
+        _s0[4] = (uint8_t)((pay[23]));
+        _s0[5] = (uint8_t)((pay[39]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P789MR + (m) * 10), 10) == 0))) {
+            return failf("T10P789R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[80]));
+        _s0[5] = (uint8_t)((pay[81]));
+        _s0[6] = (uint8_t)((pay[82]));
+        _s0[7] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P789RR + (q) * 8), 8) == 0))) {
+            return failf("T10P789R rtab");
+        }
+        for (long _i3743 = 0; _i3743 < _T10P789CR_N; _i3743++) {
+            b = _T10P789CR[_i3743][0]; v = _T10P789CR[_i3743][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P789R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P789R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234384: T10P7900 singleton 92B (sig 0e000000) */
+    if ((n) == (291657)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P790S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7900 const");
+        }
+        printf("CLOSED T10P7900 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T234389: T10P7901 singleton 92B (sig f4180000) */
+    if ((n) == (291658)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P790S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7901 const");
+        }
+        printf("CLOSED T10P7901 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T234394: T10P790A: 16x92B sig 74870100 const, raw lencode exact l16, M7 b44,45,46,84,85,86,87 */
+    if ((291659) <= (n) && (n) <= (291674)) {
+        off = (((n) - (291659)));
+        if ((paylen) != (92)) {
+            return failf("T10P790A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P790A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P790MA + (off) * 7), 7) == 0))) {
+            return failf("T10P790A mtab");
+        }
+        for (long _i3744 = 0; _i3744 < _T10P790CA_N; _i3744++) {
+            b = _T10P790CA[_i3744][0]; v = _T10P790CA[_i3744][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P790A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P790A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234409: T10P790C: 10x92B sig f4180000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((291675) <= (n) && (n) <= (291684)) {
+        off = (((n) - (291675)));
+        if ((paylen) != (92)) {
+            return failf("T10P790C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P790C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P790MC + (off) * 4), 4) == 0))) {
+            return failf("T10P790C mtab");
+        }
+        for (long _i3745 = 0; _i3745 < _T10P790CC_N; _i3745++) {
+            b = _T10P790CC[_i3745][0]; v = _T10P790CC[_i3745][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P790C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P790C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234423: T10P790Q: 64x92B sig 74870100 const, raw lencode exact l16, M9 b42,52,53,54,55,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((291685) <= (n) && (n) <= (291748)) {
+        off = (((n) - (291685)));
+        if ((paylen) != (92)) {
+            return failf("T10P790Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P790Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[52]));
+        _s0[2] = (uint8_t)((pay[53]));
+        _s0[3] = (uint8_t)((pay[54]));
+        _s0[4] = (uint8_t)((pay[55]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P790MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P790Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P790RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P790Q rtab");
+        }
+        for (long _i3746 = 0; _i3746 < _T10P790CQ_N; _i3746++) {
+            b = _T10P790CQ[_i3746][0]; v = _T10P790CQ[_i3746][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P790Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P790Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234443: T10P790R: 256x92B sig 48771800 const, raw lencode exact l16, M6 b56,57,84,85,86,87 + R9 b42,52,53,54,55,80,81,82,83 by row */
+    if ((291749) <= (n) && (n) <= (292004)) {
+        off = (((n) - (291749)));
+        if ((paylen) != (92)) {
+            return failf("T10P790R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P790R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P790MR + (m) * 6), 6) == 0))) {
+            return failf("T10P790R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[52]));
+        _s0[2] = (uint8_t)((pay[53]));
+        _s0[3] = (uint8_t)((pay[54]));
+        _s0[4] = (uint8_t)((pay[55]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P790RR + (q) * 9), 9) == 0))) {
+            return failf("T10P790R rtab");
+        }
+        for (long _i3747 = 0; _i3747 < _T10P790CR_N; _i3747++) {
+            b = _T10P790CR[_i3747][0]; v = _T10P790CR[_i3747][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P790R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P790R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234464: T10P7910 singleton 92B (sig 0e000000) */
+    if ((n) == (292005)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P791S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7910 const");
+        }
+        printf("CLOSED T10P7910 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T234469: T10P7911 singleton 92B (sig 941d0000) */
+    if ((n) == (292006)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P791S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7911 const");
+        }
+        printf("CLOSED T10P7911 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T234474: T10P791A: IDENTICAL literal 92B (sig 4fe40100) */
+    if ((292007) <= (n) && (n) <= (292007)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P791SA);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P791A const");
+        }
+        printf("CLOSED T10P791A N=%ld off=%ld\n", (long)(n), (long)(((n) - (292007))));
+        return 0;
+    }
+
+    /* T234479: T10P791A2: 5x92B sig 5fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((292008) <= (n) && (n) <= (292012)) {
+        off = (((n) - (292008)));
+        if ((paylen) != (92)) {
+            return failf("T10P791A2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791A2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MA2 + (off) * 6), 6) == 0))) {
+            return failf("T10P791A2 mtab");
+        }
+        for (long _i3748 = 0; _i3748 < _T10P791CA2_N; _i3748++) {
+            b = _T10P791CA2[_i3748][0]; v = _T10P791CA2[_i3748][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791A2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791A2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234494: T10P791A3: 2x92B sig 9fe90100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((292013) <= (n) && (n) <= (292014)) {
+        off = (((n) - (292013)));
+        if ((paylen) != (92)) {
+            return failf("T10P791A3 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791A3 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MA3 + (off) * 6), 6) == 0))) {
+            return failf("T10P791A3 mtab");
+        }
+        for (long _i3749 = 0; _i3749 < _T10P791CA3_N; _i3749++) {
+            b = _T10P791CA3[_i3749][0]; v = _T10P791CA3[_i3749][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791A3 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791A3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234509: T10P791A4: 3x92B sig 1fd00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((292015) <= (n) && (n) <= (292017)) {
+        off = (((n) - (292015)));
+        if ((paylen) != (92)) {
+            return failf("T10P791A4 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791A4 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MA4 + (off) * 6), 6) == 0))) {
+            return failf("T10P791A4 mtab");
+        }
+        for (long _i3750 = 0; _i3750 < _T10P791CA4_N; _i3750++) {
+            b = _T10P791CA4[_i3750][0]; v = _T10P791CA4[_i3750][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791A4 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791A4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234524: T10P791A5: 5x92B sig 2fd00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((292018) <= (n) && (n) <= (292022)) {
+        off = (((n) - (292018)));
+        if ((paylen) != (92)) {
+            return failf("T10P791A5 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791A5 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MA5 + (off) * 6), 6) == 0))) {
+            return failf("T10P791A5 mtab");
+        }
+        for (long _i3751 = 0; _i3751 < _T10P791CA5_N; _i3751++) {
+            b = _T10P791CA5[_i3751][0]; v = _T10P791CA5[_i3751][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791A5 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791A5 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234539: T10P791C: 10x92B sig 8f1d0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((292023) <= (n) && (n) <= (292032)) {
+        off = (((n) - (292023)));
+        if ((paylen) != (92)) {
+            return failf("T10P791C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P791MC + (off) * 4), 4) == 0))) {
+            return failf("T10P791C mtab");
+        }
+        for (long _i3752 = 0; _i3752 < _T10P791CC_N; _i3752++) {
+            b = _T10P791CC[_i3752][0]; v = _T10P791CC[_i3752][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234553: T10P791Q: 2x92B sig 8f970100 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((292033) <= (n) && (n) <= (292034)) {
+        off = (((n) - (292033)));
+        if ((paylen) != (92)) {
+            return failf("T10P791Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791Q lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MQ + (off) * 6), 6) == 0))) {
+            return failf("T10P791Q mtab");
+        }
+        for (long _i3753 = 0; _i3753 < _T10P791CQ_N; _i3753++) {
+            b = _T10P791CQ[_i3753][0]; v = _T10P791CQ[_i3753][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234568: T10P791Q2: 14x92B sig 8f910100 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((292035) <= (n) && (n) <= (292048)) {
+        off = (((n) - (292035)));
+        if ((paylen) != (92)) {
+            return failf("T10P791Q2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791Q2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MQ2 + (off) * 8), 8) == 0))) {
+            return failf("T10P791Q2 mtab");
+        }
+        for (long _i3754 = 0; _i3754 < _T10P791CQ2_N; _i3754++) {
+            b = _T10P791CQ2[_i3754][0]; v = _T10P791CQ2[_i3754][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791Q2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234583: T10P791Q3: 2x92B sig 8f970100 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((292049) <= (n) && (n) <= (292050)) {
+        off = (((n) - (292049)));
+        if ((paylen) != (92)) {
+            return failf("T10P791Q3 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791Q3 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MQ3 + (off) * 6), 6) == 0))) {
+            return failf("T10P791Q3 mtab");
+        }
+        for (long _i3755 = 0; _i3755 < _T10P791CQ3_N; _i3755++) {
+            b = _T10P791CQ3[_i3755][0]; v = _T10P791CQ3[_i3755][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791Q3 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791Q3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234598: T10P791Q4: 14x92B sig 8f910100 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((292051) <= (n) && (n) <= (292064)) {
+        off = (((n) - (292051)));
+        if ((paylen) != (92)) {
+            return failf("T10P791Q4 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791Q4 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MQ4 + (off) * 8), 8) == 0))) {
+            return failf("T10P791Q4 mtab");
+        }
+        for (long _i3756 = 0; _i3756 < _T10P791CQ4_N; _i3756++) {
+            b = _T10P791CQ4[_i3756][0]; v = _T10P791CQ4[_i3756][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791Q4 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234613: T10P791Q5: 2x92B sig 8f970100 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((292065) <= (n) && (n) <= (292066)) {
+        off = (((n) - (292065)));
+        if ((paylen) != (92)) {
+            return failf("T10P791Q5 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791Q5 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MQ5 + (off) * 6), 6) == 0))) {
+            return failf("T10P791Q5 mtab");
+        }
+        for (long _i3757 = 0; _i3757 < _T10P791CQ5_N; _i3757++) {
+            b = _T10P791CQ5[_i3757][0]; v = _T10P791CQ5[_i3757][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791Q5 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234628: T10P791Q6: 14x92B sig 8f910100 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((292067) <= (n) && (n) <= (292080)) {
+        off = (((n) - (292067)));
+        if ((paylen) != (92)) {
+            return failf("T10P791Q6 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791Q6 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MQ6 + (off) * 8), 8) == 0))) {
+            return failf("T10P791Q6 mtab");
+        }
+        for (long _i3758 = 0; _i3758 < _T10P791CQ6_N; _i3758++) {
+            b = _T10P791CQ6[_i3758][0]; v = _T10P791CQ6[_i3758][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791Q6 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234643: T10P791Q7: 2x92B sig 8f970100 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((292081) <= (n) && (n) <= (292082)) {
+        off = (((n) - (292081)));
+        if ((paylen) != (92)) {
+            return failf("T10P791Q7 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791Q7 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MQ7 + (off) * 6), 6) == 0))) {
+            return failf("T10P791Q7 mtab");
+        }
+        for (long _i3759 = 0; _i3759 < _T10P791CQ7_N; _i3759++) {
+            b = _T10P791CQ7[_i3759][0]; v = _T10P791CQ7[_i3759][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791Q7 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791Q7 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234658: T10P791Q8: 14x92B sig 8f910100 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((292083) <= (n) && (n) <= (292096)) {
+        off = (((n) - (292083)));
+        if ((paylen) != (92)) {
+            return failf("T10P791Q8 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791Q8 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MQ8 + (off) * 8), 8) == 0))) {
+            return failf("T10P791Q8 mtab");
+        }
+        for (long _i3760 = 0; _i3760 < _T10P791CQ8_N; _i3760++) {
+            b = _T10P791CQ8[_i3760][0]; v = _T10P791CQ8[_i3760][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791Q8 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234673: T10P791R: 256x92B sig multi(2) const, raw lencode exact l16, M8 b20,21,22,23,84,85,86,87 + R10 b1,12,13,14,15,16,80,81,82,83 by row */
+    if ((292097) <= (n) && (n) <= (292352)) {
+        off = (((n) - (292097)));
+        if ((paylen) != (92)) {
+            return failf("T10P791R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P791R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[20]));
+        _s0[1] = (uint8_t)((pay[21]));
+        _s0[2] = (uint8_t)((pay[22]));
+        _s0[3] = (uint8_t)((pay[23]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P791MR + (m) * 8), 8) == 0))) {
+            return failf("T10P791R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[1]));
+        _s0[1] = (uint8_t)((pay[12]));
+        _s0[2] = (uint8_t)((pay[13]));
+        _s0[3] = (uint8_t)((pay[14]));
+        _s0[4] = (uint8_t)((pay[15]));
+        _s0[5] = (uint8_t)((pay[16]));
+        _s0[6] = (uint8_t)((pay[80]));
+        _s0[7] = (uint8_t)((pay[81]));
+        _s0[8] = (uint8_t)((pay[82]));
+        _s0[9] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P791RR + (q) * 10), 10) == 0))) {
+            return failf("T10P791R rtab");
+        }
+        for (long _i3761 = 0; _i3761 < _T10P791CR_N; _i3761++) {
+            b = _T10P791CR[_i3761][0]; v = _T10P791CR[_i3761][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P791R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P791R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234694: T10P7920 singleton 92B (sig 0e000000) */
+    if ((n) == (292353)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P792S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7920 const");
+        }
+        printf("CLOSED T10P7920 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T234699: T10P7921 singleton 92B (sig 14190000) */
+    if ((n) == (292354)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P792S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7921 const");
+        }
+        printf("CLOSED T10P7921 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T234704: T10P792A: 16x92B sig 74900100 const, raw lencode exact l16, M9 b32,33,34,35,36,84,85,86,87 */
+    if ((292355) <= (n) && (n) <= (292370)) {
+        off = (((n) - (292355)));
+        if ((paylen) != (92)) {
+            return failf("T10P792A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P792A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[36]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P792MA + (off) * 9), 9) == 0))) {
+            return failf("T10P792A mtab");
+        }
+        for (long _i3762 = 0; _i3762 < _T10P792CA_N; _i3762++) {
+            b = _T10P792CA[_i3762][0]; v = _T10P792CA[_i3762][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P792A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P792A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234720: T10P792C: 10x92B sig 14190000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((292371) <= (n) && (n) <= (292380)) {
+        off = (((n) - (292371)));
+        if ((paylen) != (92)) {
+            return failf("T10P792C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P792C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P792MC + (off) * 4), 4) == 0))) {
+            return failf("T10P792C mtab");
+        }
+        for (long _i3763 = 0; _i3763 < _T10P792CC_N; _i3763++) {
+            b = _T10P792CC[_i3763][0]; v = _T10P792CC[_i3763][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P792C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P792C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234734: T10P792Q: 64x92B sig 74860100 const, raw lencode exact l16, M9 b32,33,34,35,39,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((292381) <= (n) && (n) <= (292444)) {
+        off = (((n) - (292381)));
+        if ((paylen) != (92)) {
+            return failf("T10P792Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P792Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[39]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P792MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P792Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P792RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P792Q rtab");
+        }
+        for (long _i3764 = 0; _i3764 < _T10P792CQ_N; _i3764++) {
+            b = _T10P792CQ[_i3764][0]; v = _T10P792CQ[_i3764][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P792Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P792Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234754: T10P792R: 256x92B sig 74061900 const, raw lencode exact l16, M9 b44,45,46,47,48,80,81,82,83 + R8 b36,37,38,39,84,85,86,87 by row */
+    if ((292445) <= (n) && (n) <= (292700)) {
+        off = (((n) - (292445)));
+        if ((paylen) != (92)) {
+            return failf("T10P792R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P792R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P792MR + (m) * 9), 9) == 0))) {
+            return failf("T10P792R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[36]));
+        _s0[1] = (uint8_t)((pay[37]));
+        _s0[2] = (uint8_t)((pay[38]));
+        _s0[3] = (uint8_t)((pay[39]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P792RR + (q) * 8), 8) == 0))) {
+            return failf("T10P792R rtab");
+        }
+        for (long _i3765 = 0; _i3765 < _T10P792CR_N; _i3765++) {
+            b = _T10P792CR[_i3765][0]; v = _T10P792CR[_i3765][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P792R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P792R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234775: T10P7930 singleton 92B (sig 0e000000) */
+    if ((n) == (292701)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P793S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7930 const");
+        }
+        printf("CLOSED T10P7930 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T234780: T10P7931 singleton 92B (sig 14190000) */
+    if ((n) == (292702)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P793S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7931 const");
+        }
+        printf("CLOSED T10P7931 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T234785: T10P793A: 16x92B sig b4a40100 const, raw lencode exact l16, M10 b42,51,52,53,54,55,84,85,86,87 */
+    if ((292703) <= (n) && (n) <= (292718)) {
+        off = (((n) - (292703)));
+        if ((paylen) != (92)) {
+            return failf("T10P793A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P793A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[51]));
+        _s0[2] = (uint8_t)((pay[52]));
+        _s0[3] = (uint8_t)((pay[53]));
+        _s0[4] = (uint8_t)((pay[54]));
+        _s0[5] = (uint8_t)((pay[55]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P793MA + (off) * 10), 10) == 0))) {
+            return failf("T10P793A mtab");
+        }
+        for (long _i3766 = 0; _i3766 < _T10P793CA_N; _i3766++) {
+            b = _T10P793CA[_i3766][0]; v = _T10P793CA[_i3766][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P793A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P793A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234801: T10P793C: 10x92B sig 14190000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((292719) <= (n) && (n) <= (292728)) {
+        off = (((n) - (292719)));
+        if ((paylen) != (92)) {
+            return failf("T10P793C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P793C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P793MC + (off) * 4), 4) == 0))) {
+            return failf("T10P793C mtab");
+        }
+        for (long _i3767 = 0; _i3767 < _T10P793CC_N; _i3767++) {
+            b = _T10P793CC[_i3767][0]; v = _T10P793CC[_i3767][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P793C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P793C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234815: T10P793Q: 64x92B sig 43910100 const, raw lencode exact l16, M7 b56,57,58,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((292729) <= (n) && (n) <= (292792)) {
+        off = (((n) - (292729)));
+        if ((paylen) != (92)) {
+            return failf("T10P793Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P793Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P793MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P793Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P793RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P793Q rtab");
+        }
+        for (long _i3768 = 0; _i3768 < _T10P793CQ_N; _i3768++) {
+            b = _T10P793CQ[_i3768][0]; v = _T10P793CQ[_i3768][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P793Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P793Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234834: T10P793R: 256x92B sig multi(48) const, raw lencode exact l16, M9 b0,10,11,12,13,80,81,82,83 + R7 b56,57,58,84,85,86,87 by row */
+    if ((292793) <= (n) && (n) <= (293048)) {
+        off = (((n) - (292793)));
+        if ((paylen) != (92)) {
+            return failf("T10P793R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P793R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[10]));
+        _s0[2] = (uint8_t)((pay[11]));
+        _s0[3] = (uint8_t)((pay[12]));
+        _s0[4] = (uint8_t)((pay[13]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P793MR + (m) * 9), 9) == 0))) {
+            return failf("T10P793R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P793RR + (q) * 7), 7) == 0))) {
+            return failf("T10P793R rtab");
+        }
+        for (long _i3769 = 0; _i3769 < _T10P793CR_N; _i3769++) {
+            b = _T10P793CR[_i3769][0]; v = _T10P793CR[_i3769][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P793R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P793R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234855: T10P7940 singleton 92B (sig 0e000000) */
+    if ((n) == (293049)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P794S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7940 const");
+        }
+        printf("CLOSED T10P7940 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T234860: T10P7941 singleton 92B (sig 521c0000) */
+    if ((n) == (293050)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P794S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7941 const");
+        }
+        printf("CLOSED T10P7941 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T234865: T10P794A: 16x92B sig 72990100 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((293051) <= (n) && (n) <= (293066)) {
+        off = (((n) - (293051)));
+        if ((paylen) != (92)) {
+            return failf("T10P794A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P794A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P794MA + (off) * 8), 8) == 0))) {
+            return failf("T10P794A mtab");
+        }
+        for (long _i3770 = 0; _i3770 < _T10P794CA_N; _i3770++) {
+            b = _T10P794CA[_i3770][0]; v = _T10P794CA[_i3770][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P794A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P794A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234880: T10P794C: 10x92B sig da190000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((293067) <= (n) && (n) <= (293076)) {
+        off = (((n) - (293067)));
+        if ((paylen) != (92)) {
+            return failf("T10P794C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P794C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P794MC + (off) * 4), 4) == 0))) {
+            return failf("T10P794C mtab");
+        }
+        for (long _i3771 = 0; _i3771 < _T10P794CC_N; _i3771++) {
+            b = _T10P794CC[_i3771][0]; v = _T10P794CC[_i3771][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P794C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P794C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234894: T10P794Q: 64x92B sig 7a9c0100 const, raw lencode exact l16, M9 b24,25,26,27,28,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((293077) <= (n) && (n) <= (293140)) {
+        off = (((n) - (293077)));
+        if ((paylen) != (92)) {
+            return failf("T10P794Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P794Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[28]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P794MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P794Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P794RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P794Q rtab");
+        }
+        for (long _i3772 = 0; _i3772 < _T10P794CQ_N; _i3772++) {
+            b = _T10P794CQ[_i3772][0]; v = _T10P794CQ[_i3772][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P794Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P794Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234914: T10P794R: 256x92B sig fac71900 const, raw lencode exact l16, M7 b32,33,34,84,85,86,87 + R9 b24,25,26,27,28,80,81,82,83 by row */
+    if ((293141) <= (n) && (n) <= (293396)) {
+        off = (((n) - (293141)));
+        if ((paylen) != (92)) {
+            return failf("T10P794R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P794R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P794MR + (m) * 7), 7) == 0))) {
+            return failf("T10P794R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[28]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P794RR + (q) * 9), 9) == 0))) {
+            return failf("T10P794R rtab");
+        }
+        for (long _i3773 = 0; _i3773 < _T10P794CR_N; _i3773++) {
+            b = _T10P794CR[_i3773][0]; v = _T10P794CR[_i3773][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P794R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P794R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234935: T10P7950 singleton 92B (sig 0f000000) */
+    if ((n) == (293397)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P795S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7950 const");
+        }
+        printf("CLOSED T10P7950 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T234940: T10P7951 singleton 92B (sig da190000) */
+    if ((n) == (293398)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P795S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7951 const");
+        }
+        printf("CLOSED T10P7951 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T234945: T10P795A: 16x92B sig dabf0100 const, raw lencode exact l16, M9 b32,33,34,35,39,84,85,86,87 */
+    if ((293399) <= (n) && (n) <= (293414)) {
+        off = (((n) - (293399)));
+        if ((paylen) != (92)) {
+            return failf("T10P795A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P795A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[39]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P795MA + (off) * 9), 9) == 0))) {
+            return failf("T10P795A mtab");
+        }
+        for (long _i3774 = 0; _i3774 < _T10P795CA_N; _i3774++) {
+            b = _T10P795CA[_i3774][0]; v = _T10P795CA[_i3774][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P795A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P795A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234961: T10P795C: 10x92B sig da190000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((293415) <= (n) && (n) <= (293424)) {
+        off = (((n) - (293415)));
+        if ((paylen) != (92)) {
+            return failf("T10P795C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P795C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P795MC + (off) * 4), 4) == 0))) {
+            return failf("T10P795C mtab");
+        }
+        for (long _i3775 = 0; _i3775 < _T10P795CC_N; _i3775++) {
+            b = _T10P795CC[_i3775][0]; v = _T10P795CC[_i3775][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P795C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P795C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234975: T10P795Q: 64x92B sig 3a940100 const, raw lencode exact l16, M9 b44,45,46,47,48,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((293425) <= (n) && (n) <= (293488)) {
+        off = (((n) - (293425)));
+        if ((paylen) != (92)) {
+            return failf("T10P795Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P795Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P795MQ + (m) * 9), 9) == 0))) {
+            return failf("T10P795Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P795RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P795Q rtab");
+        }
+        for (long _i3776 = 0; _i3776 < _T10P795CQ_N; _i3776++) {
+            b = _T10P795CQ[_i3776][0]; v = _T10P795CQ[_i3776][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P795Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P795Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T234995: T10P795R: 256x92B sig 3ad41900 const, raw lencode exact l16, M9 b51,52,53,54,55,84,85,86,87 + R9 b44,45,46,47,48,80,81,82,83 by row */
+    if ((293489) <= (n) && (n) <= (293744)) {
+        off = (((n) - (293489)));
+        if ((paylen) != (92)) {
+            return failf("T10P795R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P795R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[51]));
+        _s0[1] = (uint8_t)((pay[52]));
+        _s0[2] = (uint8_t)((pay[53]));
+        _s0[3] = (uint8_t)((pay[54]));
+        _s0[4] = (uint8_t)((pay[55]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P795MR + (m) * 9), 9) == 0))) {
+            return failf("T10P795R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P795RR + (q) * 9), 9) == 0))) {
+            return failf("T10P795R rtab");
+        }
+        for (long _i3777 = 0; _i3777 < _T10P795CR_N; _i3777++) {
+            b = _T10P795CR[_i3777][0]; v = _T10P795CR[_i3777][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P795R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P795R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235017: T10P7960 singleton 92B (sig 0f000000) */
+    if ((n) == (293745)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P796S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7960 const");
+        }
+        printf("CLOSED T10P7960 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T235022: T10P7961 singleton 92B (sig da190000) */
+    if ((n) == (293746)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P796S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7961 const");
+        }
+        printf("CLOSED T10P7961 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T235027: T10P796A: 16x92B sig a99d0100 const, raw lencode exact l16, M9 b6,56,57,58,59,84,85,86,87 */
+    if ((293747) <= (n) && (n) <= (293762)) {
+        off = (((n) - (293747)));
+        if ((paylen) != (92)) {
+            return failf("T10P796A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[6]));
+        _s0[1] = (uint8_t)((pay[56]));
+        _s0[2] = (uint8_t)((pay[57]));
+        _s0[3] = (uint8_t)((pay[58]));
+        _s0[4] = (uint8_t)((pay[59]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MA + (off) * 9), 9) == 0))) {
+            return failf("T10P796A mtab");
+        }
+        for (long _i3778 = 0; _i3778 < _T10P796CA_N; _i3778++) {
+            b = _T10P796CA[_i3778][0]; v = _T10P796CA[_i3778][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235043: T10P796C: 10x92B sig b61e0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((293763) <= (n) && (n) <= (293772)) {
+        off = (((n) - (293763)));
+        if ((paylen) != (92)) {
+            return failf("T10P796C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P796MC + (off) * 4), 4) == 0))) {
+            return failf("T10P796C mtab");
+        }
+        for (long _i3779 = 0; _i3779 < _T10P796CC_N; _i3779++) {
+            b = _T10P796CC[_i3779][0]; v = _T10P796CC[_i3779][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235057: T10P796Q: 2x92B sig 1fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293773) <= (n) && (n) <= (293774)) {
+        off = (((n) - (293773)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q mtab");
+        }
+        for (long _i3780 = 0; _i3780 < _T10P796CQ_N; _i3780++) {
+            b = _T10P796CQ[_i3780][0]; v = _T10P796CQ[_i3780][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235072: T10P796Q2: 6x92B sig 2fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293775) <= (n) && (n) <= (293780)) {
+        off = (((n) - (293775)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ2 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q2 mtab");
+        }
+        for (long _i3781 = 0; _i3781 < _T10P796CQ2_N; _i3781++) {
+            b = _T10P796CQ2[_i3781][0]; v = _T10P796CQ2[_i3781][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235087: T10P796Q3: 5x92B sig 3fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293781) <= (n) && (n) <= (293785)) {
+        off = (((n) - (293781)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q3 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q3 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ3 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q3 mtab");
+        }
+        for (long _i3782 = 0; _i3782 < _T10P796CQ3_N; _i3782++) {
+            b = _T10P796CQ3[_i3782][0]; v = _T10P796CQ3[_i3782][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q3 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235102: T10P796Q4: 3x92B sig ffed0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293786) <= (n) && (n) <= (293788)) {
+        off = (((n) - (293786)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q4 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q4 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ4 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q4 mtab");
+        }
+        for (long _i3783 = 0; _i3783 < _T10P796CQ4_N; _i3783++) {
+            b = _T10P796CQ4[_i3783][0]; v = _T10P796CQ4[_i3783][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q4 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235117: T10P796Q5: 2x92B sig 1fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293789) <= (n) && (n) <= (293790)) {
+        off = (((n) - (293789)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q5 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q5 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ5 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q5 mtab");
+        }
+        for (long _i3784 = 0; _i3784 < _T10P796CQ5_N; _i3784++) {
+            b = _T10P796CQ5[_i3784][0]; v = _T10P796CQ5[_i3784][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q5 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235132: T10P796Q6: 6x92B sig 2fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293791) <= (n) && (n) <= (293796)) {
+        off = (((n) - (293791)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q6 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q6 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ6 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q6 mtab");
+        }
+        for (long _i3785 = 0; _i3785 < _T10P796CQ6_N; _i3785++) {
+            b = _T10P796CQ6[_i3785][0]; v = _T10P796CQ6[_i3785][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q6 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235147: T10P796Q7: 5x92B sig 3fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293797) <= (n) && (n) <= (293801)) {
+        off = (((n) - (293797)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q7 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q7 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ7 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q7 mtab");
+        }
+        for (long _i3786 = 0; _i3786 < _T10P796CQ7_N; _i3786++) {
+            b = _T10P796CQ7[_i3786][0]; v = _T10P796CQ7[_i3786][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q7 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q7 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235162: T10P796Q8: 3x92B sig ffed0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293802) <= (n) && (n) <= (293804)) {
+        off = (((n) - (293802)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q8 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q8 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ8 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q8 mtab");
+        }
+        for (long _i3787 = 0; _i3787 < _T10P796CQ8_N; _i3787++) {
+            b = _T10P796CQ8[_i3787][0]; v = _T10P796CQ8[_i3787][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q8 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235177: T10P796Q9: 2x92B sig 1fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293805) <= (n) && (n) <= (293806)) {
+        off = (((n) - (293805)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q9 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q9 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ9 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q9 mtab");
+        }
+        for (long _i3788 = 0; _i3788 < _T10P796CQ9_N; _i3788++) {
+            b = _T10P796CQ9[_i3788][0]; v = _T10P796CQ9[_i3788][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q9 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q9 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235192: T10P796Q10: 6x92B sig 2fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293807) <= (n) && (n) <= (293812)) {
+        off = (((n) - (293807)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q10 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q10 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ10 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q10 mtab");
+        }
+        for (long _i3789 = 0; _i3789 < _T10P796CQ10_N; _i3789++) {
+            b = _T10P796CQ10[_i3789][0]; v = _T10P796CQ10[_i3789][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q10 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q10 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235207: T10P796Q11: 5x92B sig 3fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293813) <= (n) && (n) <= (293817)) {
+        off = (((n) - (293813)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q11 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q11 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ11 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q11 mtab");
+        }
+        for (long _i3790 = 0; _i3790 < _T10P796CQ11_N; _i3790++) {
+            b = _T10P796CQ11[_i3790][0]; v = _T10P796CQ11[_i3790][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q11 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q11 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235222: T10P796Q12: 3x92B sig ffed0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293818) <= (n) && (n) <= (293820)) {
+        off = (((n) - (293818)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q12 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q12 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ12 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q12 mtab");
+        }
+        for (long _i3791 = 0; _i3791 < _T10P796CQ12_N; _i3791++) {
+            b = _T10P796CQ12[_i3791][0]; v = _T10P796CQ12[_i3791][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q12 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q12 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235237: T10P796Q13: 2x92B sig 1fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293821) <= (n) && (n) <= (293822)) {
+        off = (((n) - (293821)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q13 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q13 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ13 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q13 mtab");
+        }
+        for (long _i3792 = 0; _i3792 < _T10P796CQ13_N; _i3792++) {
+            b = _T10P796CQ13[_i3792][0]; v = _T10P796CQ13[_i3792][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q13 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q13 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235252: T10P796Q14: 6x92B sig 2fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293823) <= (n) && (n) <= (293828)) {
+        off = (((n) - (293823)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q14 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q14 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ14 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q14 mtab");
+        }
+        for (long _i3793 = 0; _i3793 < _T10P796CQ14_N; _i3793++) {
+            b = _T10P796CQ14[_i3793][0]; v = _T10P796CQ14[_i3793][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q14 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q14 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235267: T10P796Q15: 5x92B sig 3fe40100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293829) <= (n) && (n) <= (293833)) {
+        off = (((n) - (293829)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q15 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q15 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ15 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q15 mtab");
+        }
+        for (long _i3794 = 0; _i3794 < _T10P796CQ15_N; _i3794++) {
+            b = _T10P796CQ15[_i3794][0]; v = _T10P796CQ15[_i3794][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q15 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q15 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235282: T10P796Q16: 3x92B sig ffed0100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((293834) <= (n) && (n) <= (293836)) {
+        off = (((n) - (293834)));
+        if ((paylen) != (92)) {
+            return failf("T10P796Q16 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796Q16 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MQ16 + (off) * 6), 6) == 0))) {
+            return failf("T10P796Q16 mtab");
+        }
+        for (long _i3795 = 0; _i3795 < _T10P796CQ16_N; _i3795++) {
+            b = _T10P796CQ16[_i3795][0]; v = _T10P796CQ16[_i3795][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796Q16 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796Q16 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235297: T10P796R: 256x92B sig multi(4) const, raw lencode exact l16, M9 b16,17,18,19,20,84,85,86,87 + R9 b0,1,10,11,12,80,81,82,83 by row */
+    if ((293837) <= (n) && (n) <= (294092)) {
+        off = (((n) - (293837)));
+        if ((paylen) != (92)) {
+            return failf("T10P796R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P796R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[16]));
+        _s0[1] = (uint8_t)((pay[17]));
+        _s0[2] = (uint8_t)((pay[18]));
+        _s0[3] = (uint8_t)((pay[19]));
+        _s0[4] = (uint8_t)((pay[20]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P796MR + (m) * 9), 9) == 0))) {
+            return failf("T10P796R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[10]));
+        _s0[3] = (uint8_t)((pay[11]));
+        _s0[4] = (uint8_t)((pay[12]));
+        _s0[5] = (uint8_t)((pay[80]));
+        _s0[6] = (uint8_t)((pay[81]));
+        _s0[7] = (uint8_t)((pay[82]));
+        _s0[8] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P796RR + (q) * 9), 9) == 0))) {
+            return failf("T10P796R rtab");
+        }
+        for (long _i3796 = 0; _i3796 < _T10P796CR_N; _i3796++) {
+            b = _T10P796CR[_i3796][0]; v = _T10P796CR[_i3796][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P796R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P796R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235319: T10P7970 singleton 92B (sig 0f000000) */
+    if ((n) == (294093)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P797S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7970 const");
+        }
+        printf("CLOSED T10P7970 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T235324: T10P7971 singleton 92B (sig 9e1a0000) */
+    if ((n) == (294094)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P797S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7971 const");
+        }
+        printf("CLOSED T10P7971 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T235329: T10P797A: 16x92B sig fea80100 const, raw lencode exact l16, M8 b24,25,26,27,84,85,86,87 */
+    if ((294095) <= (n) && (n) <= (294110)) {
+        off = (((n) - (294095)));
+        if ((paylen) != (92)) {
+            return failf("T10P797A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P797A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P797MA + (off) * 8), 8) == 0))) {
+            return failf("T10P797A mtab");
+        }
+        for (long _i3797 = 0; _i3797 < _T10P797CA_N; _i3797++) {
+            b = _T10P797CA[_i3797][0]; v = _T10P797CA[_i3797][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P797A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P797A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235344: T10P797C: 10x92B sig 9e1a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((294111) <= (n) && (n) <= (294120)) {
+        off = (((n) - (294111)));
+        if ((paylen) != (92)) {
+            return failf("T10P797C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P797C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P797MC + (off) * 4), 4) == 0))) {
+            return failf("T10P797C mtab");
+        }
+        for (long _i3798 = 0; _i3798 < _T10P797CC_N; _i3798++) {
+            b = _T10P797CC[_i3798][0]; v = _T10P797CC[_i3798][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P797C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P797C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235358: T10P797Q: 64x92B sig fea80100 const, raw lencode exact l16, M7 b32,33,34,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((294121) <= (n) && (n) <= (294184)) {
+        off = (((n) - (294121)));
+        if ((paylen) != (92)) {
+            return failf("T10P797Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P797Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P797MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P797Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P797RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P797Q rtab");
+        }
+        for (long _i3799 = 0; _i3799 < _T10P797CQ_N; _i3799++) {
+            b = _T10P797CQ[_i3799][0]; v = _T10P797CQ[_i3799][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P797Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P797Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235377: T10P797R: 256x92B sig multi(32) const, raw lencode exact l16, M9 b0,15,22,23,39,84,85,86,87 + R7 b32,33,34,80,81,82,83 by row */
+    if ((294185) <= (n) && (n) <= (294440)) {
+        off = (((n) - (294185)));
+        if ((paylen) != (92)) {
+            return failf("T10P797R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P797R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[15]));
+        _s0[2] = (uint8_t)((pay[22]));
+        _s0[3] = (uint8_t)((pay[23]));
+        _s0[4] = (uint8_t)((pay[39]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P797MR + (m) * 9), 9) == 0))) {
+            return failf("T10P797R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P797RR + (q) * 7), 7) == 0))) {
+            return failf("T10P797R rtab");
+        }
+        for (long _i3800 = 0; _i3800 < _T10P797CR_N; _i3800++) {
+            b = _T10P797CR[_i3800][0]; v = _T10P797CR[_i3800][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P797R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P797R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235398: T10P7980 singleton 92B (sig 0d000000) */
+    if ((n) == (294441)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P798S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7980 const");
+        }
+        printf("CLOSED T10P7980 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T235403: T10P7981 singleton 92B (sig 9e1a0000) */
+    if ((n) == (294442)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P798S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7981 const");
+        }
+        printf("CLOSED T10P7981 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T235408: T10P798A: 16x92B sig 3eb50100 const, raw lencode exact l16, M7 b44,45,46,84,85,86,87 */
+    if ((294443) <= (n) && (n) <= (294458)) {
+        off = (((n) - (294443)));
+        if ((paylen) != (92)) {
+            return failf("T10P798A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P798A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P798MA + (off) * 7), 7) == 0))) {
+            return failf("T10P798A mtab");
+        }
+        for (long _i3801 = 0; _i3801 < _T10P798CA_N; _i3801++) {
+            b = _T10P798CA[_i3801][0]; v = _T10P798CA[_i3801][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P798A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P798A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235423: T10P798C: 10x92B sig 9e1a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((294459) <= (n) && (n) <= (294468)) {
+        off = (((n) - (294459)));
+        if ((paylen) != (92)) {
+            return failf("T10P798C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P798C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P798MC + (off) * 4), 4) == 0))) {
+            return failf("T10P798C mtab");
+        }
+        for (long _i3802 = 0; _i3802 < _T10P798CC_N; _i3802++) {
+            b = _T10P798CC[_i3802][0]; v = _T10P798CC[_i3802][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P798C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P798C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235437: T10P798Q: 64x92B sig 3eb50100 const, raw lencode exact l16, M11 b42,43,51,52,53,54,55,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((294469) <= (n) && (n) <= (294532)) {
+        off = (((n) - (294469)));
+        if ((paylen) != (92)) {
+            return failf("T10P798Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P798Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[43]));
+        _s0[2] = (uint8_t)((pay[51]));
+        _s0[3] = (uint8_t)((pay[52]));
+        _s0[4] = (uint8_t)((pay[53]));
+        _s0[5] = (uint8_t)((pay[54]));
+        _s0[6] = (uint8_t)((pay[55]));
+        _s0[7] = (uint8_t)((pay[84]));
+        _s0[8] = (uint8_t)((pay[85]));
+        _s0[9] = (uint8_t)((pay[86]));
+        _s0[10] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P798MQ + (m) * 11), 11) == 0))) {
+            return failf("T10P798Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P798RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P798Q rtab");
+        }
+        for (long _i3803 = 0; _i3803 < _T10P798CQ_N; _i3803++) {
+            b = _T10P798CQ[_i3803][0]; v = _T10P798CQ[_i3803][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P798Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P798Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235457: T10P798R: 256x92B sig e8531b00 const, raw lencode exact l16, M6 b56,57,84,85,86,87 + R11 b42,43,51,52,53,54,55,80,81,82,83 by row */
+    if ((294533) <= (n) && (n) <= (294788)) {
+        off = (((n) - (294533)));
+        if ((paylen) != (92)) {
+            return failf("T10P798R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P798R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P798MR + (m) * 6), 6) == 0))) {
+            return failf("T10P798R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[42]));
+        _s0[1] = (uint8_t)((pay[43]));
+        _s0[2] = (uint8_t)((pay[51]));
+        _s0[3] = (uint8_t)((pay[52]));
+        _s0[4] = (uint8_t)((pay[53]));
+        _s0[5] = (uint8_t)((pay[54]));
+        _s0[6] = (uint8_t)((pay[55]));
+        _s0[7] = (uint8_t)((pay[80]));
+        _s0[8] = (uint8_t)((pay[81]));
+        _s0[9] = (uint8_t)((pay[82]));
+        _s0[10] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P798RR + (q) * 11), 11) == 0))) {
+            return failf("T10P798R rtab");
+        }
+        for (long _i3804 = 0; _i3804 < _T10P798CR_N; _i3804++) {
+            b = _T10P798CR[_i3804][0]; v = _T10P798CR[_i3804][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P798R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P798R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235478: T10P7990 singleton 92B (sig 0d000000) */
+    if ((n) == (294789)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P799S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7990 const");
+        }
+        printf("CLOSED T10P7990 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T235483: T10P7991 singleton 92B (sig 481b0000) */
+    if ((n) == (294790)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P799S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P7991 const");
+        }
+        printf("CLOSED T10P7991 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T235488: T10P799A: IDENTICAL literal 92B (sig 7f990100) */
+    if ((294791) <= (n) && (n) <= (294791)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P799SA);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P799A const");
+        }
+        printf("CLOSED T10P799A N=%ld off=%ld\n", (long)(n), (long)(((n) - (294791))));
+        return 0;
+    }
+
+    /* T235493: T10P799A2: 5x92B sig 8f990100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((294792) <= (n) && (n) <= (294796)) {
+        off = (((n) - (294792)));
+        if ((paylen) != (92)) {
+            return failf("T10P799A2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P799A2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P799MA2 + (off) * 6), 6) == 0))) {
+            return failf("T10P799A2 mtab");
+        }
+        for (long _i3805 = 0; _i3805 < _T10P799CA2_N; _i3805++) {
+            b = _T10P799CA2[_i3805][0]; v = _T10P799CA2[_i3805][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P799A2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P799A2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235508: T10P799A3: 7x92B sig 4f950100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((294797) <= (n) && (n) <= (294803)) {
+        off = (((n) - (294797)));
+        if ((paylen) != (92)) {
+            return failf("T10P799A3 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P799A3 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P799MA3 + (off) * 6), 6) == 0))) {
+            return failf("T10P799A3 mtab");
+        }
+        for (long _i3806 = 0; _i3806 < _T10P799CA3_N; _i3806++) {
+            b = _T10P799CA3[_i3806][0]; v = _T10P799CA3[_i3806][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P799A3 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P799A3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235523: T10P799A4: 3x92B sig 5f950100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((294804) <= (n) && (n) <= (294806)) {
+        off = (((n) - (294804)));
+        if ((paylen) != (92)) {
+            return failf("T10P799A4 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P799A4 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P799MA4 + (off) * 6), 6) == 0))) {
+            return failf("T10P799A4 mtab");
+        }
+        for (long _i3807 = 0; _i3807 < _T10P799CA4_N; _i3807++) {
+            b = _T10P799CA4[_i3807][0]; v = _T10P799CA4[_i3807][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P799A4 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P799A4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235538: T10P799C: 10x92B sig 541b0000 const, raw lencode exact l16, M5 b56,88,89,90,91 */
+    if ((294807) <= (n) && (n) <= (294816)) {
+        off = (((n) - (294807)));
+        if ((paylen) != (92)) {
+            return failf("T10P799C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P799C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[88]));
+        _s0[2] = (uint8_t)((pay[89]));
+        _s0[3] = (uint8_t)((pay[90]));
+        _s0[4] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P799MC + (off) * 5), 5) == 0))) {
+            return failf("T10P799C mtab");
+        }
+        for (long _i3808 = 0; _i3808 < _T10P799CC_N; _i3808++) {
+            b = _T10P799CC[_i3808][0]; v = _T10P799CC[_i3808][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P799C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P799C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235553: T10P799Q: 64x92B sig 14ad0100 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((294817) <= (n) && (n) <= (294880)) {
+        off = (((n) - (294817)));
+        if ((paylen) != (92)) {
+            return failf("T10P799Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P799Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P799MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P799Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P799RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P799Q rtab");
+        }
+        for (long _i3809 = 0; _i3809 < _T10P799CQ_N; _i3809++) {
+            b = _T10P799CQ[_i3809][0]; v = _T10P799CQ[_i3809][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P799Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P799Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235572: T10P799R: 256x92B sig 149d1a00 const, raw lencode exact l16, M8 b20,21,22,23,84,85,86,87 + R8 b12,13,14,15,80,81,82,83 by row + XRAW b6 per-row */
+    if ((294881) <= (n) && (n) <= (295136)) {
+        off = (((n) - (294881)));
+        if ((paylen) != (92)) {
+            return failf("T10P799R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P799R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[20]));
+        _s0[1] = (uint8_t)((pay[21]));
+        _s0[2] = (uint8_t)((pay[22]));
+        _s0[3] = (uint8_t)((pay[23]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P799MR + (m) * 8), 8) == 0))) {
+            return failf("T10P799R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[80]));
+        _s0[5] = (uint8_t)((pay[81]));
+        _s0[6] = (uint8_t)((pay[82]));
+        _s0[7] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P799RR + (q) * 8), 8) == 0))) {
+            return failf("T10P799R rtab");
+        }
+        _s0[0] = (uint8_t)((pay[6]));
+        if (!((memcmp(_s0, (_hg__T10P799XR + (off) * 1), 1) == 0))) {
+            return failf("T10P799R xtab");
+        }
+        for (long _i3810 = 0; _i3810 < _T10P799CR_N; _i3810++) {
+            b = _T10P799CR[_i3810][0]; v = _T10P799CR[_i3810][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P799R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P799R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235594: T10P8000 singleton 92B (sig 0d000000) */
+    if ((n) == (295137)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P800S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8000 const");
+        }
+        printf("CLOSED T10P8000 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T235599: T10P8001 singleton 92B (sig 901a0000) */
+    if ((n) == (295138)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P800S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8001 const");
+        }
+        printf("CLOSED T10P8001 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T235604: T10P800A: 16x92B sig b0a90100 const, raw lencode exact l16, M10 b32,33,34,35,36,37,84,85,86,87 */
+    if ((295139) <= (n) && (n) <= (295154)) {
+        off = (((n) - (295139)));
+        if ((paylen) != (92)) {
+            return failf("T10P800A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P800A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[36]));
+        _s0[5] = (uint8_t)((pay[37]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P800MA + (off) * 10), 10) == 0))) {
+            return failf("T10P800A mtab");
+        }
+        for (long _i3811 = 0; _i3811 < _T10P800CA_N; _i3811++) {
+            b = _T10P800CA[_i3811][0]; v = _T10P800CA[_i3811][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P800A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P800A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235620: T10P800C: 10x92B sig 901a0000 const, raw lencode exact l16, M5 b32,88,89,90,91 */
+    if ((295155) <= (n) && (n) <= (295164)) {
+        off = (((n) - (295155)));
+        if ((paylen) != (92)) {
+            return failf("T10P800C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P800C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[88]));
+        _s0[2] = (uint8_t)((pay[89]));
+        _s0[3] = (uint8_t)((pay[90]));
+        _s0[4] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P800MC + (off) * 5), 5) == 0))) {
+            return failf("T10P800C mtab");
+        }
+        for (long _i3812 = 0; _i3812 < _T10P800CC_N; _i3812++) {
+            b = _T10P800CC[_i3812][0]; v = _T10P800CC[_i3812][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P800C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P800C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235635: T10P800Q: 64x92B sig 308c0100 const, raw lencode exact l16, M8 b32,33,34,39,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((295165) <= (n) && (n) <= (295228)) {
+        off = (((n) - (295165)));
+        if ((paylen) != (92)) {
+            return failf("T10P800Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P800Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[39]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P800MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P800Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P800RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P800Q rtab");
+        }
+        for (long _i3813 = 0; _i3813 < _T10P800CQ_N; _i3813++) {
+            b = _T10P800CQ[_i3813][0]; v = _T10P800CQ[_i3813][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P800Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P800Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235654: T10P800R: 256x92B sig 308c1a00 const, raw lencode exact l16, M8 b44,45,46,47,80,81,82,83 + R7 b36,37,38,84,85,86,87 by row */
+    if ((295229) <= (n) && (n) <= (295484)) {
+        off = (((n) - (295229)));
+        if ((paylen) != (92)) {
+            return failf("T10P800R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P800R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[80]));
+        _s0[5] = (uint8_t)((pay[81]));
+        _s0[6] = (uint8_t)((pay[82]));
+        _s0[7] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P800MR + (m) * 8), 8) == 0))) {
+            return failf("T10P800R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[36]));
+        _s0[1] = (uint8_t)((pay[37]));
+        _s0[2] = (uint8_t)((pay[38]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P800RR + (q) * 7), 7) == 0))) {
+            return failf("T10P800R rtab");
+        }
+        for (long _i3814 = 0; _i3814 < _T10P800CR_N; _i3814++) {
+            b = _T10P800CR[_i3814][0]; v = _T10P800CR[_i3814][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P800R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P800R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235674: T10P8010 singleton 92B (sig 0c000000) */
+    if ((n) == (295485)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P801S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8010 const");
+        }
+        printf("CLOSED T10P8010 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T235679: T10P8011 singleton 92B (sig 901a0000) */
+    if ((n) == (295486)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P801S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8011 const");
+        }
+        printf("CLOSED T10P8011 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T235684: T10P801A: 16x92B sig 30910100 const, raw lencode exact l16, M8 b52,53,54,55,84,85,86,87 */
+    if ((295487) <= (n) && (n) <= (295502)) {
+        off = (((n) - (295487)));
+        if ((paylen) != (92)) {
+            return failf("T10P801A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P801A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[52]));
+        _s0[1] = (uint8_t)((pay[53]));
+        _s0[2] = (uint8_t)((pay[54]));
+        _s0[3] = (uint8_t)((pay[55]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P801MA + (off) * 8), 8) == 0))) {
+            return failf("T10P801A mtab");
+        }
+        for (long _i3815 = 0; _i3815 < _T10P801CA_N; _i3815++) {
+            b = _T10P801CA[_i3815][0]; v = _T10P801CA[_i3815][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P801A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P801A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235699: T10P801C: 10x92B sig 901a0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((295503) <= (n) && (n) <= (295512)) {
+        off = (((n) - (295503)));
+        if ((paylen) != (92)) {
+            return failf("T10P801C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P801C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P801MC + (off) * 4), 4) == 0))) {
+            return failf("T10P801C mtab");
+        }
+        for (long _i3816 = 0; _i3816 < _T10P801CC_N; _i3816++) {
+            b = _T10P801CC[_i3816][0]; v = _T10P801CC[_i3816][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P801C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P801C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235713: T10P801Q: 64x92B sig 0aa90100 const, raw lencode exact l16, M6 b56,57,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((295513) <= (n) && (n) <= (295576)) {
+        off = (((n) - (295513)));
+        if ((paylen) != (92)) {
+            return failf("T10P801Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P801Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P801MQ + (m) * 6), 6) == 0))) {
+            return failf("T10P801Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P801RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P801Q rtab");
+        }
+        for (long _i3817 = 0; _i3817 < _T10P801CQ_N; _i3817++) {
+            b = _T10P801CQ[_i3817][0]; v = _T10P801CQ[_i3817][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P801Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P801Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235732: T10P801R: 256x92B sig multi(64) const, raw lencode exact l16, M10 b0,10,11,12,13,14,80,81,82,83 + R6 b56,57,84,85,86,87 by row */
+    if ((295577) <= (n) && (n) <= (295832)) {
+        off = (((n) - (295577)));
+        if ((paylen) != (92)) {
+            return failf("T10P801R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P801R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[10]));
+        _s0[2] = (uint8_t)((pay[11]));
+        _s0[3] = (uint8_t)((pay[12]));
+        _s0[4] = (uint8_t)((pay[13]));
+        _s0[5] = (uint8_t)((pay[14]));
+        _s0[6] = (uint8_t)((pay[80]));
+        _s0[7] = (uint8_t)((pay[81]));
+        _s0[8] = (uint8_t)((pay[82]));
+        _s0[9] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P801MR + (m) * 10), 10) == 0))) {
+            return failf("T10P801R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P801RR + (q) * 6), 6) == 0))) {
+            return failf("T10P801R rtab");
+        }
+        for (long _i3818 = 0; _i3818 < _T10P801CR_N; _i3818++) {
+            b = _T10P801CR[_i3818][0]; v = _T10P801CR[_i3818][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P801R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P801R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235753: T10P8020 singleton 92B (sig 0c000000) */
+    if ((n) == (295833)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P802S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8020 const");
+        }
+        printf("CLOSED T10P8020 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T235758: T10P8021 singleton 92B (sig 37180000) */
+    if ((n) == (295834)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P802S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8021 const");
+        }
+        printf("CLOSED T10P8021 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T235763: T10P802A: 16x92B sig b7b40100 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((295835) <= (n) && (n) <= (295850)) {
+        off = (((n) - (295835)));
+        if ((paylen) != (92)) {
+            return failf("T10P802A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P802A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P802MA + (off) * 8), 8) == 0))) {
+            return failf("T10P802A mtab");
+        }
+        for (long _i3819 = 0; _i3819 < _T10P802CA_N; _i3819++) {
+            b = _T10P802CA[_i3819][0]; v = _T10P802CA[_i3819][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P802A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P802A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235778: T10P802C: 10x92B sig 681b0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((295851) <= (n) && (n) <= (295860)) {
+        off = (((n) - (295851)));
+        if ((paylen) != (92)) {
+            return failf("T10P802C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P802C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P802MC + (off) * 4), 4) == 0))) {
+            return failf("T10P802C mtab");
+        }
+        for (long _i3820 = 0; _i3820 < _T10P802CC_N; _i3820++) {
+            b = _T10P802CC[_i3820][0]; v = _T10P802CC[_i3820][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P802C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P802C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235792: T10P802Q: 64x92B sig 88b60100 const, raw lencode exact l16, M8 b24,25,26,27,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((295861) <= (n) && (n) <= (295924)) {
+        off = (((n) - (295861)));
+        if ((paylen) != (92)) {
+            return failf("T10P802Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P802Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P802MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P802Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P802RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P802Q rtab");
+        }
+        for (long _i3821 = 0; _i3821 < _T10P802CQ_N; _i3821++) {
+            b = _T10P802CQ[_i3821][0]; v = _T10P802CQ[_i3821][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P802Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P802Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235811: T10P802R: 256x92B sig 08681b00 const, raw lencode exact l16, M7 b32,33,34,80,81,82,83 + R8 b24,25,26,27,84,85,86,87 by row */
+    if ((295925) <= (n) && (n) <= (296180)) {
+        off = (((n) - (295925)));
+        if ((paylen) != (92)) {
+            return failf("T10P802R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P802R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P802MR + (m) * 7), 7) == 0))) {
+            return failf("T10P802R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P802RR + (q) * 8), 8) == 0))) {
+            return failf("T10P802R rtab");
+        }
+        for (long _i3822 = 0; _i3822 < _T10P802CR_N; _i3822++) {
+            b = _T10P802CR[_i3822][0]; v = _T10P802CR[_i3822][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P802R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P802R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235831: T10P8030 singleton 92B (sig 0d000000) */
+    if ((n) == (296181)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P803S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8030 const");
+        }
+        printf("CLOSED T10P8030 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T235836: T10P8031 singleton 92B (sig 681b0000) */
+    if ((n) == (296182)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P803S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8031 const");
+        }
+        printf("CLOSED T10P8031 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T235841: T10P803A: 16x92B sig c8bb0100 const, raw lencode exact l16, M7 b32,33,39,84,85,86,87 */
+    if ((296183) <= (n) && (n) <= (296198)) {
+        off = (((n) - (296183)));
+        if ((paylen) != (92)) {
+            return failf("T10P803A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P803A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[39]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P803MA + (off) * 7), 7) == 0))) {
+            return failf("T10P803A mtab");
+        }
+        for (long _i3823 = 0; _i3823 < _T10P803CA_N; _i3823++) {
+            b = _T10P803CA[_i3823][0]; v = _T10P803CA[_i3823][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P803A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P803A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235856: T10P803C: 10x92B sig 681b0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((296199) <= (n) && (n) <= (296208)) {
+        off = (((n) - (296199)));
+        if ((paylen) != (92)) {
+            return failf("T10P803C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P803C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P803MC + (off) * 4), 4) == 0))) {
+            return failf("T10P803C mtab");
+        }
+        for (long _i3824 = 0; _i3824 < _T10P803CC_N; _i3824++) {
+            b = _T10P803CC[_i3824][0]; v = _T10P803CC[_i3824][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P803C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P803C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235870: T10P803Q: 64x92B sig 08ad0100 const, raw lencode exact l16, M8 b44,45,46,47,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((296209) <= (n) && (n) <= (296272)) {
+        off = (((n) - (296209)));
+        if ((paylen) != (92)) {
+            return failf("T10P803Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P803Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P803MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P803Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P803RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P803Q rtab");
+        }
+        for (long _i3825 = 0; _i3825 < _T10P803CQ_N; _i3825++) {
+            b = _T10P803CQ[_i3825][0]; v = _T10P803CQ[_i3825][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P803Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P803Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235889: T10P803R: 256x92B sig 086d1b00 const, raw lencode exact l16, M8 b52,53,54,55,84,85,86,87 + R8 b44,45,46,47,80,81,82,83 by row */
+    if ((296273) <= (n) && (n) <= (296528)) {
+        off = (((n) - (296273)));
+        if ((paylen) != (92)) {
+            return failf("T10P803R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P803R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[52]));
+        _s0[1] = (uint8_t)((pay[53]));
+        _s0[2] = (uint8_t)((pay[54]));
+        _s0[3] = (uint8_t)((pay[55]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P803MR + (m) * 8), 8) == 0))) {
+            return failf("T10P803R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[80]));
+        _s0[5] = (uint8_t)((pay[81]));
+        _s0[6] = (uint8_t)((pay[82]));
+        _s0[7] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P803RR + (q) * 8), 8) == 0))) {
+            return failf("T10P803R rtab");
+        }
+        for (long _i3826 = 0; _i3826 < _T10P803CR_N; _i3826++) {
+            b = _T10P803CR[_i3826][0]; v = _T10P803CR[_i3826][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P803R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P803R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235909: T10P8040 singleton 92B (sig 0d000000) */
+    if ((n) == (296529)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P804S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8040 const");
+        }
+        printf("CLOSED T10P8040 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T235914: T10P8041 singleton 92B (sig 681b0000) */
+    if ((n) == (296530)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P804S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8041 const");
+        }
+        printf("CLOSED T10P8041 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T235919: T10P804A: 16x92B sig 83b60100 const, raw lencode exact l16, M8 b56,57,58,59,84,85,86,87 */
+    if ((296531) <= (n) && (n) <= (296546)) {
+        off = (((n) - (296531)));
+        if ((paylen) != (92)) {
+            return failf("T10P804A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[59]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MA + (off) * 8), 8) == 0))) {
+            return failf("T10P804A mtab");
+        }
+        for (long _i3827 = 0; _i3827 < _T10P804CA_N; _i3827++) {
+            b = _T10P804CA[_i3827][0]; v = _T10P804CA[_i3827][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235934: T10P804C: 10x92B sig a91b0000 const, raw lencode exact l16, M5 b56,88,89,90,91 */
+    if ((296547) <= (n) && (n) <= (296556)) {
+        off = (((n) - (296547)));
+        if ((paylen) != (92)) {
+            return failf("T10P804C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[88]));
+        _s0[2] = (uint8_t)((pay[89]));
+        _s0[3] = (uint8_t)((pay[90]));
+        _s0[4] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P804MC + (off) * 5), 5) == 0))) {
+            return failf("T10P804C mtab");
+        }
+        for (long _i3828 = 0; _i3828 < _T10P804CC_N; _i3828++) {
+            b = _T10P804CC[_i3828][0]; v = _T10P804CC[_i3828][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235949: T10P804Q: 4x92B sig 9fa00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296557) <= (n) && (n) <= (296560)) {
+        off = (((n) - (296557)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q mtab");
+        }
+        for (long _i3829 = 0; _i3829 < _T10P804CQ_N; _i3829++) {
+            b = _T10P804CQ[_i3829][0]; v = _T10P804CQ[_i3829][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235964: T10P804Q2: 6x92B sig afa00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296561) <= (n) && (n) <= (296566)) {
+        off = (((n) - (296561)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ2 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q2 mtab");
+        }
+        for (long _i3830 = 0; _i3830 < _T10P804CQ2_N; _i3830++) {
+            b = _T10P804CQ2[_i3830][0]; v = _T10P804CQ2[_i3830][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235979: T10P804Q3: IDENTICAL literal 92B (sig bfa00100) */
+    if ((296567) <= (n) && (n) <= (296567)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P804SQ3);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P804Q3 const");
+        }
+        printf("CLOSED T10P804Q3 N=%ld off=%ld\n", (long)(n), (long)(((n) - (296567))));
+        return 0;
+    }
+
+    /* T235984: T10P804Q4: 5x92B sig 6fa80100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296568) <= (n) && (n) <= (296572)) {
+        off = (((n) - (296568)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q4 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q4 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ4 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q4 mtab");
+        }
+        for (long _i3831 = 0; _i3831 < _T10P804CQ4_N; _i3831++) {
+            b = _T10P804CQ4[_i3831][0]; v = _T10P804CQ4[_i3831][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q4 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T235999: T10P804Q5: 4x92B sig 9fa00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296573) <= (n) && (n) <= (296576)) {
+        off = (((n) - (296573)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q5 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q5 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ5 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q5 mtab");
+        }
+        for (long _i3832 = 0; _i3832 < _T10P804CQ5_N; _i3832++) {
+            b = _T10P804CQ5[_i3832][0]; v = _T10P804CQ5[_i3832][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q5 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236014: T10P804Q6: 6x92B sig afa00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296577) <= (n) && (n) <= (296582)) {
+        off = (((n) - (296577)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q6 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q6 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ6 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q6 mtab");
+        }
+        for (long _i3833 = 0; _i3833 < _T10P804CQ6_N; _i3833++) {
+            b = _T10P804CQ6[_i3833][0]; v = _T10P804CQ6[_i3833][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q6 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236029: T10P804Q7: IDENTICAL literal 92B (sig bfa00100) */
+    if ((296583) <= (n) && (n) <= (296583)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P804SQ7);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P804Q7 const");
+        }
+        printf("CLOSED T10P804Q7 N=%ld off=%ld\n", (long)(n), (long)(((n) - (296583))));
+        return 0;
+    }
+
+    /* T236034: T10P804Q8: 5x92B sig 6fa80100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296584) <= (n) && (n) <= (296588)) {
+        off = (((n) - (296584)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q8 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q8 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ8 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q8 mtab");
+        }
+        for (long _i3834 = 0; _i3834 < _T10P804CQ8_N; _i3834++) {
+            b = _T10P804CQ8[_i3834][0]; v = _T10P804CQ8[_i3834][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q8 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236049: T10P804Q9: 4x92B sig 9fa00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296589) <= (n) && (n) <= (296592)) {
+        off = (((n) - (296589)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q9 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q9 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ9 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q9 mtab");
+        }
+        for (long _i3835 = 0; _i3835 < _T10P804CQ9_N; _i3835++) {
+            b = _T10P804CQ9[_i3835][0]; v = _T10P804CQ9[_i3835][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q9 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q9 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236064: T10P804Q10: 6x92B sig afa00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296593) <= (n) && (n) <= (296598)) {
+        off = (((n) - (296593)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q10 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q10 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ10 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q10 mtab");
+        }
+        for (long _i3836 = 0; _i3836 < _T10P804CQ10_N; _i3836++) {
+            b = _T10P804CQ10[_i3836][0]; v = _T10P804CQ10[_i3836][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q10 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q10 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236079: T10P804Q11: IDENTICAL literal 92B (sig bfa00100) */
+    if ((296599) <= (n) && (n) <= (296599)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P804SQ11);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P804Q11 const");
+        }
+        printf("CLOSED T10P804Q11 N=%ld off=%ld\n", (long)(n), (long)(((n) - (296599))));
+        return 0;
+    }
+
+    /* T236084: T10P804Q12: 5x92B sig 6fa80100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296600) <= (n) && (n) <= (296604)) {
+        off = (((n) - (296600)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q12 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q12 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ12 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q12 mtab");
+        }
+        for (long _i3837 = 0; _i3837 < _T10P804CQ12_N; _i3837++) {
+            b = _T10P804CQ12[_i3837][0]; v = _T10P804CQ12[_i3837][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q12 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q12 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236099: T10P804Q13: 4x92B sig 9fa00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296605) <= (n) && (n) <= (296608)) {
+        off = (((n) - (296605)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q13 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q13 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ13 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q13 mtab");
+        }
+        for (long _i3838 = 0; _i3838 < _T10P804CQ13_N; _i3838++) {
+            b = _T10P804CQ13[_i3838][0]; v = _T10P804CQ13[_i3838][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q13 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q13 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236114: T10P804Q14: 6x92B sig afa00100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296609) <= (n) && (n) <= (296614)) {
+        off = (((n) - (296609)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q14 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q14 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ14 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q14 mtab");
+        }
+        for (long _i3839 = 0; _i3839 < _T10P804CQ14_N; _i3839++) {
+            b = _T10P804CQ14[_i3839][0]; v = _T10P804CQ14[_i3839][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q14 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q14 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236129: T10P804Q15: IDENTICAL literal 92B (sig bfa00100) */
+    if ((296615) <= (n) && (n) <= (296615)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P804SQ15);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P804Q15 const");
+        }
+        printf("CLOSED T10P804Q15 N=%ld off=%ld\n", (long)(n), (long)(((n) - (296615))));
+        return 0;
+    }
+
+    /* T236134: T10P804Q16: 5x92B sig 6fa80100 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((296616) <= (n) && (n) <= (296620)) {
+        off = (((n) - (296616)));
+        if ((paylen) != (92)) {
+            return failf("T10P804Q16 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804Q16 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MQ16 + (off) * 6), 6) == 0))) {
+            return failf("T10P804Q16 mtab");
+        }
+        for (long _i3840 = 0; _i3840 < _T10P804CQ16_N; _i3840++) {
+            b = _T10P804CQ16[_i3840][0]; v = _T10P804CQ16[_i3840][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804Q16 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804Q16 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236149: T10P804R: 256x92B sig multi(4) const, raw lencode exact l16, M7 b16,17,18,84,85,86,87 + R10 b0,1,10,11,12,13,80,81,82,83 by row */
+    if ((296621) <= (n) && (n) <= (296876)) {
+        off = (((n) - (296621)));
+        if ((paylen) != (92)) {
+            return failf("T10P804R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P804R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[16]));
+        _s0[1] = (uint8_t)((pay[17]));
+        _s0[2] = (uint8_t)((pay[18]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P804MR + (m) * 7), 7) == 0))) {
+            return failf("T10P804R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[10]));
+        _s0[3] = (uint8_t)((pay[11]));
+        _s0[4] = (uint8_t)((pay[12]));
+        _s0[5] = (uint8_t)((pay[13]));
+        _s0[6] = (uint8_t)((pay[80]));
+        _s0[7] = (uint8_t)((pay[81]));
+        _s0[8] = (uint8_t)((pay[82]));
+        _s0[9] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P804RR + (q) * 10), 10) == 0))) {
+            return failf("T10P804R rtab");
+        }
+        for (long _i3841 = 0; _i3841 < _T10P804CR_N; _i3841++) {
+            b = _T10P804CR[_i3841][0]; v = _T10P804CR[_i3841][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P804R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P804R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236170: T10P8050 singleton 92B (sig 0d000000) */
+    if ((n) == (296877)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P805S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8050 const");
+        }
+        printf("CLOSED T10P8050 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T236175: T10P8051 singleton 92B (sig 341c0000) */
+    if ((n) == (296878)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P805S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8051 const");
+        }
+        printf("CLOSED T10P8051 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T236180: T10P805A: 16x92B sig d4c30100 const, raw lencode exact l16, M10 b24,25,26,27,28,29,84,85,86,87 */
+    if ((296879) <= (n) && (n) <= (296894)) {
+        off = (((n) - (296879)));
+        if ((paylen) != (92)) {
+            return failf("T10P805A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P805A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[24]));
+        _s0[1] = (uint8_t)((pay[25]));
+        _s0[2] = (uint8_t)((pay[26]));
+        _s0[3] = (uint8_t)((pay[27]));
+        _s0[4] = (uint8_t)((pay[28]));
+        _s0[5] = (uint8_t)((pay[29]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P805MA + (off) * 10), 10) == 0))) {
+            return failf("T10P805A mtab");
+        }
+        for (long _i3842 = 0; _i3842 < _T10P805CA_N; _i3842++) {
+            b = _T10P805CA[_i3842][0]; v = _T10P805CA[_i3842][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P805A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P805A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236196: T10P805C: 10x92B sig 341c0000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((296895) <= (n) && (n) <= (296904)) {
+        off = (((n) - (296895)));
+        if ((paylen) != (92)) {
+            return failf("T10P805C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P805C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P805MC + (off) * 4), 4) == 0))) {
+            return failf("T10P805C mtab");
+        }
+        for (long _i3843 = 0; _i3843 < _T10P805CC_N; _i3843++) {
+            b = _T10P805CC[_i3843][0]; v = _T10P805CC[_i3843][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P805C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P805C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236210: T10P805Q: 64x92B sig d4c30100 const, raw lencode exact l16, M7 b32,33,34,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((296905) <= (n) && (n) <= (296968)) {
+        off = (((n) - (296905)));
+        if ((paylen) != (92)) {
+            return failf("T10P805Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P805Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P805MQ + (m) * 7), 7) == 0))) {
+            return failf("T10P805Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P805RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P805Q rtab");
+        }
+        for (long _i3844 = 0; _i3844 < _T10P805CQ_N; _i3844++) {
+            b = _T10P805CQ[_i3844][0]; v = _T10P805CQ[_i3844][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P805Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P805Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236229: T10P805R: 256x92B sig multi(32) const, raw lencode exact l16, M10 b0,1,15,22,23,39,84,85,86,87 + R7 b32,33,34,80,81,82,83 by row */
+    if ((296969) <= (n) && (n) <= (297224)) {
+        off = (((n) - (296969)));
+        if ((paylen) != (92)) {
+            return failf("T10P805R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P805R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[15]));
+        _s0[3] = (uint8_t)((pay[22]));
+        _s0[4] = (uint8_t)((pay[23]));
+        _s0[5] = (uint8_t)((pay[39]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P805MR + (m) * 10), 10) == 0))) {
+            return failf("T10P805R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P805RR + (q) * 7), 7) == 0))) {
+            return failf("T10P805R rtab");
+        }
+        for (long _i3845 = 0; _i3845 < _T10P805CR_N; _i3845++) {
+            b = _T10P805CR[_i3845][0]; v = _T10P805CR[_i3845][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P805R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P805R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236250: T10P8060 singleton 92B (sig 0d000000) */
+    if ((n) == (297225)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P806S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8060 const");
+        }
+        printf("CLOSED T10P8060 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T236255: T10P8061 singleton 92B (sig 341c0000) */
+    if ((n) == (297226)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P806S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8061 const");
+        }
+        printf("CLOSED T10P8061 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T236260: T10P806A: 16x92B sig 34f90100 const, raw lencode exact l16, M10 b44,45,46,47,48,49,84,85,86,87 */
+    if ((297227) <= (n) && (n) <= (297242)) {
+        off = (((n) - (297227)));
+        if ((paylen) != (92)) {
+            return failf("T10P806A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P806A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[49]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P806MA + (off) * 10), 10) == 0))) {
+            return failf("T10P806A mtab");
+        }
+        for (long _i3846 = 0; _i3846 < _T10P806CA_N; _i3846++) {
+            b = _T10P806CA[_i3846][0]; v = _T10P806CA[_i3846][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P806A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P806A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236276: T10P806C: 10x92B sig 74380000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((297243) <= (n) && (n) <= (297252)) {
+        off = (((n) - (297243)));
+        if ((paylen) != (92)) {
+            return failf("T10P806C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P806C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P806MC + (off) * 4), 4) == 0))) {
+            return failf("T10P806C mtab");
+        }
+        for (long _i3847 = 0; _i3847 < _T10P806CC_N; _i3847++) {
+            b = _T10P806CC[_i3847][0]; v = _T10P806CC[_i3847][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P806C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P806C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236290: T10P806Q: 64x92B sig 34b90300 const, raw lencode exact l16, M8 b52,53,54,55,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((297253) <= (n) && (n) <= (297316)) {
+        off = (((n) - (297253)));
+        if ((paylen) != (92)) {
+            return failf("T10P806Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P806Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[52]));
+        _s0[1] = (uint8_t)((pay[53]));
+        _s0[2] = (uint8_t)((pay[54]));
+        _s0[3] = (uint8_t)((pay[55]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P806MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P806Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P806RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P806Q rtab");
+        }
+        for (long _i3848 = 0; _i3848 < _T10P806CQ_N; _i3848++) {
+            b = _T10P806CQ[_i3848][0]; v = _T10P806CQ[_i3848][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P806Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P806Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236309: T10P806R: 256x92B sig 4a933b00 const, raw lencode exact l16, M8 b56,57,58,59,84,85,86,87 + R8 b52,53,54,55,80,81,82,83 by row */
+    if ((297317) <= (n) && (n) <= (297572)) {
+        off = (((n) - (297317)));
+        if ((paylen) != (92)) {
+            return failf("T10P806R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P806R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[57]));
+        _s0[2] = (uint8_t)((pay[58]));
+        _s0[3] = (uint8_t)((pay[59]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P806MR + (m) * 8), 8) == 0))) {
+            return failf("T10P806R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[52]));
+        _s0[1] = (uint8_t)((pay[53]));
+        _s0[2] = (uint8_t)((pay[54]));
+        _s0[3] = (uint8_t)((pay[55]));
+        _s0[4] = (uint8_t)((pay[80]));
+        _s0[5] = (uint8_t)((pay[81]));
+        _s0[6] = (uint8_t)((pay[82]));
+        _s0[7] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P806RR + (q) * 8), 8) == 0))) {
+            return failf("T10P806R rtab");
+        }
+        for (long _i3849 = 0; _i3849 < _T10P806CR_N; _i3849++) {
+            b = _T10P806CR[_i3849][0]; v = _T10P806CR[_i3849][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P806R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P806R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236329: T10P8070 singleton 92B (sig 1d000000) */
+    if ((n) == (297573)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P807S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8070 const");
+        }
+        printf("CLOSED T10P8070 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T236334: T10P8071 singleton 92B (sig 8f3b0000) */
+    if ((n) == (297574)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P807S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8071 const");
+        }
+        printf("CLOSED T10P8071 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T236339: T10P807A: 2x92B sig 3fac0300 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((297575) <= (n) && (n) <= (297576)) {
+        off = (((n) - (297575)));
+        if ((paylen) != (92)) {
+            return failf("T10P807A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MA + (off) * 6), 6) == 0))) {
+            return failf("T10P807A mtab");
+        }
+        for (long _i3850 = 0; _i3850 < _T10P807CA_N; _i3850++) {
+            b = _T10P807CA[_i3850][0]; v = _T10P807CA[_i3850][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236354: T10P807A2: 4x92B sig 8f890300 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((297577) <= (n) && (n) <= (297580)) {
+        off = (((n) - (297577)));
+        if ((paylen) != (92)) {
+            return failf("T10P807A2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807A2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MA2 + (off) * 6), 6) == 0))) {
+            return failf("T10P807A2 mtab");
+        }
+        for (long _i3851 = 0; _i3851 < _T10P807CA2_N; _i3851++) {
+            b = _T10P807CA2[_i3851][0]; v = _T10P807CA2[_i3851][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807A2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807A2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236369: T10P807A3: 5x92B sig 9f890300 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((297581) <= (n) && (n) <= (297585)) {
+        off = (((n) - (297581)));
+        if ((paylen) != (92)) {
+            return failf("T10P807A3 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807A3 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MA3 + (off) * 6), 6) == 0))) {
+            return failf("T10P807A3 mtab");
+        }
+        for (long _i3852 = 0; _i3852 < _T10P807CA3_N; _i3852++) {
+            b = _T10P807CA3[_i3852][0]; v = _T10P807CA3[_i3852][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807A3 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807A3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236384: T10P807A4: 4x92B sig 5fb50300 const, raw lencode exact l16, M6 b10,11,84,85,86,87 */
+    if ((297586) <= (n) && (n) <= (297589)) {
+        off = (((n) - (297586)));
+        if ((paylen) != (92)) {
+            return failf("T10P807A4 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807A4 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[10]));
+        _s0[1] = (uint8_t)((pay[11]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MA4 + (off) * 6), 6) == 0))) {
+            return failf("T10P807A4 mtab");
+        }
+        for (long _i3853 = 0; _i3853 < _T10P807CA4_N; _i3853++) {
+            b = _T10P807CA4[_i3853][0]; v = _T10P807CA4[_i3853][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807A4 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807A4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236399: T10P807A5: IDENTICAL literal 92B (sig 8fa10300) */
+    if ((297590) <= (n) && (n) <= (297590)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P807SA5);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P807A5 const");
+        }
+        printf("CLOSED T10P807A5 N=%ld off=%ld\n", (long)(n), (long)(((n) - (297590))));
+        return 0;
+    }
+
+    /* T236404: T10P807C: 10x92B sig 9a3b0000 const, raw lencode exact l16, M5 b56,88,89,90,91 */
+    if ((297591) <= (n) && (n) <= (297600)) {
+        off = (((n) - (297591)));
+        if ((paylen) != (92)) {
+            return failf("T10P807C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[56]));
+        _s0[1] = (uint8_t)((pay[88]));
+        _s0[2] = (uint8_t)((pay[89]));
+        _s0[3] = (uint8_t)((pay[90]));
+        _s0[4] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P807MC + (off) * 5), 5) == 0))) {
+            return failf("T10P807C mtab");
+        }
+        for (long _i3854 = 0; _i3854 < _T10P807CC_N; _i3854++) {
+            b = _T10P807CC[_i3854][0]; v = _T10P807CC[_i3854][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236419: T10P807Q: 13x92B sig 5a890300 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((297601) <= (n) && (n) <= (297613)) {
+        off = (((n) - (297601)));
+        if ((paylen) != (92)) {
+            return failf("T10P807Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807Q lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MQ + (off) * 8), 8) == 0))) {
+            return failf("T10P807Q mtab");
+        }
+        for (long _i3855 = 0; _i3855 < _T10P807CQ_N; _i3855++) {
+            b = _T10P807CQ[_i3855][0]; v = _T10P807CQ[_i3855][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236434: T10P807Q2: 3x92B sig fa8b0300 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((297614) <= (n) && (n) <= (297616)) {
+        off = (((n) - (297614)));
+        if ((paylen) != (92)) {
+            return failf("T10P807Q2 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807Q2 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MQ2 + (off) * 6), 6) == 0))) {
+            return failf("T10P807Q2 mtab");
+        }
+        for (long _i3856 = 0; _i3856 < _T10P807CQ2_N; _i3856++) {
+            b = _T10P807CQ2[_i3856][0]; v = _T10P807CQ2[_i3856][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807Q2 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807Q2 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236449: T10P807Q3: 13x92B sig 5a890300 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((297617) <= (n) && (n) <= (297629)) {
+        off = (((n) - (297617)));
+        if ((paylen) != (92)) {
+            return failf("T10P807Q3 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807Q3 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MQ3 + (off) * 8), 8) == 0))) {
+            return failf("T10P807Q3 mtab");
+        }
+        for (long _i3857 = 0; _i3857 < _T10P807CQ3_N; _i3857++) {
+            b = _T10P807CQ3[_i3857][0]; v = _T10P807CQ3[_i3857][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807Q3 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807Q3 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236464: T10P807Q4: 3x92B sig fa8b0300 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((297630) <= (n) && (n) <= (297632)) {
+        off = (((n) - (297630)));
+        if ((paylen) != (92)) {
+            return failf("T10P807Q4 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807Q4 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MQ4 + (off) * 6), 6) == 0))) {
+            return failf("T10P807Q4 mtab");
+        }
+        for (long _i3858 = 0; _i3858 < _T10P807CQ4_N; _i3858++) {
+            b = _T10P807CQ4[_i3858][0]; v = _T10P807CQ4[_i3858][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807Q4 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807Q4 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236479: T10P807Q5: 13x92B sig 5a890300 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((297633) <= (n) && (n) <= (297645)) {
+        off = (((n) - (297633)));
+        if ((paylen) != (92)) {
+            return failf("T10P807Q5 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807Q5 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MQ5 + (off) * 8), 8) == 0))) {
+            return failf("T10P807Q5 mtab");
+        }
+        for (long _i3859 = 0; _i3859 < _T10P807CQ5_N; _i3859++) {
+            b = _T10P807CQ5[_i3859][0]; v = _T10P807CQ5[_i3859][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807Q5 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807Q5 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236494: T10P807Q6: 3x92B sig fa8b0300 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((297646) <= (n) && (n) <= (297648)) {
+        off = (((n) - (297646)));
+        if ((paylen) != (92)) {
+            return failf("T10P807Q6 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807Q6 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MQ6 + (off) * 6), 6) == 0))) {
+            return failf("T10P807Q6 mtab");
+        }
+        for (long _i3860 = 0; _i3860 < _T10P807CQ6_N; _i3860++) {
+            b = _T10P807CQ6[_i3860][0]; v = _T10P807CQ6[_i3860][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807Q6 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807Q6 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236509: T10P807Q7: 13x92B sig 5a890300 const, raw lencode exact l16, M8 b12,13,14,15,84,85,86,87 */
+    if ((297649) <= (n) && (n) <= (297661)) {
+        off = (((n) - (297649)));
+        if ((paylen) != (92)) {
+            return failf("T10P807Q7 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807Q7 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[14]));
+        _s0[3] = (uint8_t)((pay[15]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MQ7 + (off) * 8), 8) == 0))) {
+            return failf("T10P807Q7 mtab");
+        }
+        for (long _i3861 = 0; _i3861 < _T10P807CQ7_N; _i3861++) {
+            b = _T10P807CQ7[_i3861][0]; v = _T10P807CQ7[_i3861][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807Q7 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807Q7 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236524: T10P807Q8: 3x92B sig fa8b0300 const, raw lencode exact l16, M6 b12,13,84,85,86,87 */
+    if ((297662) <= (n) && (n) <= (297664)) {
+        off = (((n) - (297662)));
+        if ((paylen) != (92)) {
+            return failf("T10P807Q8 paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807Q8 lencode");
+        }
+        _s0[0] = (uint8_t)((pay[12]));
+        _s0[1] = (uint8_t)((pay[13]));
+        _s0[2] = (uint8_t)((pay[84]));
+        _s0[3] = (uint8_t)((pay[85]));
+        _s0[4] = (uint8_t)((pay[86]));
+        _s0[5] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MQ8 + (off) * 6), 6) == 0))) {
+            return failf("T10P807Q8 mtab");
+        }
+        for (long _i3862 = 0; _i3862 < _T10P807CQ8_N; _i3862++) {
+            b = _T10P807CQ8[_i3862][0]; v = _T10P807CQ8[_i3862][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807Q8 const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807Q8 N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236539: T10P807R: 256x92B sig multi(2) const, raw lencode exact l16, M10 b20,21,22,23,24,25,84,85,86,87 + R10 b0,1,12,13,14,15,80,81,82,83 by row */
+    if ((297665) <= (n) && (n) <= (297920)) {
+        off = (((n) - (297665)));
+        if ((paylen) != (92)) {
+            return failf("T10P807R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P807R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[20]));
+        _s0[1] = (uint8_t)((pay[21]));
+        _s0[2] = (uint8_t)((pay[22]));
+        _s0[3] = (uint8_t)((pay[23]));
+        _s0[4] = (uint8_t)((pay[24]));
+        _s0[5] = (uint8_t)((pay[25]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P807MR + (m) * 10), 10) == 0))) {
+            return failf("T10P807R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[0]));
+        _s0[1] = (uint8_t)((pay[1]));
+        _s0[2] = (uint8_t)((pay[12]));
+        _s0[3] = (uint8_t)((pay[13]));
+        _s0[4] = (uint8_t)((pay[14]));
+        _s0[5] = (uint8_t)((pay[15]));
+        _s0[6] = (uint8_t)((pay[80]));
+        _s0[7] = (uint8_t)((pay[81]));
+        _s0[8] = (uint8_t)((pay[82]));
+        _s0[9] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P807RR + (q) * 10), 10) == 0))) {
+            return failf("T10P807R rtab");
+        }
+        for (long _i3863 = 0; _i3863 < _T10P807CR_N; _i3863++) {
+            b = _T10P807CR[_i3863][0]; v = _T10P807CR[_i3863][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P807R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P807R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236561: T10P8080 singleton 92B (sig 1d000000) */
+    if ((n) == (297921)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P808S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8080 const");
+        }
+        printf("CLOSED T10P8080 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T236566: T10P8081 singleton 92B (sig 8e380000) */
+    if ((n) == (297922)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P808S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8081 const");
+        }
+        printf("CLOSED T10P8081 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T236571: T10P808A: 16x92B sig 6e890300 const, raw lencode exact l16, M10 b32,33,34,35,36,37,84,85,86,87 */
+    if ((297923) <= (n) && (n) <= (297938)) {
+        off = (((n) - (297923)));
+        if ((paylen) != (92)) {
+            return failf("T10P808A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P808A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[35]));
+        _s0[4] = (uint8_t)((pay[36]));
+        _s0[5] = (uint8_t)((pay[37]));
+        _s0[6] = (uint8_t)((pay[84]));
+        _s0[7] = (uint8_t)((pay[85]));
+        _s0[8] = (uint8_t)((pay[86]));
+        _s0[9] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P808MA + (off) * 10), 10) == 0))) {
+            return failf("T10P808A mtab");
+        }
+        for (long _i3864 = 0; _i3864 < _T10P808CA_N; _i3864++) {
+            b = _T10P808CA[_i3864][0]; v = _T10P808CA[_i3864][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P808A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P808A N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236587: T10P808C: 10x92B sig 8e380000 const, raw lencode exact l16, M4 b88,89,90,91 */
+    if ((297939) <= (n) && (n) <= (297948)) {
+        off = (((n) - (297939)));
+        if ((paylen) != (92)) {
+            return failf("T10P808C paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P808C lencode");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P808MC + (off) * 4), 4) == 0))) {
+            return failf("T10P808C mtab");
+        }
+        for (long _i3865 = 0; _i3865 < _T10P808CC_N; _i3865++) {
+            b = _T10P808CC[_i3865][0]; v = _T10P808CC[_i3865][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P808C const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P808C N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236601: T10P808Q: 64x92B sig ae810300 const, raw lencode exact l16, M8 b32,33,34,39,84,85,86,87 + R4 b88,89,90,91 by row */
+    if ((297949) <= (n) && (n) <= (298012)) {
+        off = (((n) - (297949)));
+        if ((paylen) != (92)) {
+            return failf("T10P808Q paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P808Q lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[32]));
+        _s0[1] = (uint8_t)((pay[33]));
+        _s0[2] = (uint8_t)((pay[34]));
+        _s0[3] = (uint8_t)((pay[39]));
+        _s0[4] = (uint8_t)((pay[84]));
+        _s0[5] = (uint8_t)((pay[85]));
+        _s0[6] = (uint8_t)((pay[86]));
+        _s0[7] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P808MQ + (m) * 8), 8) == 0))) {
+            return failf("T10P808Q mtab");
+        }
+        _s0[0] = (uint8_t)((pay[88]));
+        _s0[1] = (uint8_t)((pay[89]));
+        _s0[2] = (uint8_t)((pay[90]));
+        _s0[3] = (uint8_t)((pay[91]));
+        if (!((memcmp(_s0, (_hg__T10P808RQ + (q) * 4), 4) == 0))) {
+            return failf("T10P808Q rtab");
+        }
+        for (long _i3866 = 0; _i3866 < _T10P808CQ_N; _i3866++) {
+            b = _T10P808CQ[_i3866][0]; v = _T10P808CQ[_i3866][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P808Q const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P808Q N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236620: T10P808R: 256x92B sig ae813800 const, raw lencode exact l16, M9 b44,45,46,47,48,84,85,86,87 + R7 b36,37,38,80,81,82,83 by row */
+    if ((298013) <= (n) && (n) <= (298268)) {
+        off = (((n) - (298013)));
+        if ((paylen) != (92)) {
+            return failf("T10P808R paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P808R lencode");
+        }
+        m = (((off) & (15)));
+        q = (((off) >> (4)));
+        _s0[0] = (uint8_t)((pay[44]));
+        _s0[1] = (uint8_t)((pay[45]));
+        _s0[2] = (uint8_t)((pay[46]));
+        _s0[3] = (uint8_t)((pay[47]));
+        _s0[4] = (uint8_t)((pay[48]));
+        _s0[5] = (uint8_t)((pay[84]));
+        _s0[6] = (uint8_t)((pay[85]));
+        _s0[7] = (uint8_t)((pay[86]));
+        _s0[8] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P808MR + (m) * 9), 9) == 0))) {
+            return failf("T10P808R mtab");
+        }
+        _s0[0] = (uint8_t)((pay[36]));
+        _s0[1] = (uint8_t)((pay[37]));
+        _s0[2] = (uint8_t)((pay[38]));
+        _s0[3] = (uint8_t)((pay[80]));
+        _s0[4] = (uint8_t)((pay[81]));
+        _s0[5] = (uint8_t)((pay[82]));
+        _s0[6] = (uint8_t)((pay[83]));
+        if (!((memcmp(_s0, (_hg__T10P808RR + (q) * 7), 7) == 0))) {
+            return failf("T10P808R rtab");
+        }
+        for (long _i3867 = 0; _i3867 < _T10P808CR_N; _i3867++) {
+            b = _T10P808CR[_i3867][0]; v = _T10P808CR[_i3867][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P808R const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P808R N=%ld off=%ld\n", (long)(n), (long)(off));
+        return 0;
+    }
+
+    /* T236641: T10P8090 singleton 92B (sig 1d000000) */
+    if ((n) == (298269)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P809S0);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8090 const");
+        }
+        printf("CLOSED T10P8090 N=%ld off=0\n", (long)(n));
+        return 0;
+    }
+
+    /* T236646: T10P8091 singleton 92B (sig 8e380000) */
+    if ((n) == (298270)) {
+        hex_of(pay, paylen, _s0);
+        strcpy(_s1, _T10P809S1);
+        if ((paylen) != (92) || !((strcmp(_s0, _s1) == 0))) {
+            return failf("T10P8091 const");
+        }
+        printf("CLOSED T10P8091 N=%ld off=%ld\n", (long)(n), (long)(1));
+        return 0;
+    }
+
+    /* T236651: T10P809A: 16x92B sig aea40300 const, raw lencode exact l16, M7 b52,53,54,84,85,86,87 */
+    if ((298271) <= (n) && (n) <= (298286)) {
+        off = (((n) - (298271)));
+        if ((paylen) != (92)) {
+            return failf("T10P809A paylen");
+        }
+        l16 = (((((((n) << (1))) | (1))) & (65535)));
+        if (((pay[4])) != (((l16) & (255))) || ((pay[5])) != (((l16) >> (8)))) {
+            return failf("T10P809A lencode");
+        }
+        _s0[0] = (uint8_t)((pay[52]));
+        _s0[1] = (uint8_t)((pay[53]));
+        _s0[2] = (uint8_t)((pay[54]));
+        _s0[3] = (uint8_t)((pay[84]));
+        _s0[4] = (uint8_t)((pay[85]));
+        _s0[5] = (uint8_t)((pay[86]));
+        _s0[6] = (uint8_t)((pay[87]));
+        if (!((memcmp(_s0, (_hg__T10P809MA + (off) * 7), 7) == 0))) {
+            return failf("T10P809A mtab");
+        }
+        for (long _i3868 = 0; _i3868 < _T10P809CA_N; _i3868++) {
+            b = _T10P809CA[_i3868][0]; v = _T10P809CA[_i3868][1];
+            if (((pay[b])) != (v)) {
+                return failf("T10P809A const %ld", (long)(b));
+            }
+        }
+        printf("CLOSED T10P809A N=%ld off=%ld\n", (long)(n), (long)(off));
         return 0;
     }
 
