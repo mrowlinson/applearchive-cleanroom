@@ -42,7 +42,22 @@ static uint64_t rd64be(const unsigned char *p) {
     return v;
 }
 
-typedef struct { unsigned char *data; size_t len; } Buf;
+typedef struct { unsigned char *data; size_t len; int borrowed; } Buf;
+
+/* magic as u32le constants (R13: one load, switch dispatch) */
+#define M32(a, b, c, d) ((uint32_t)(unsigned char)(a) | \
+    ((uint32_t)(unsigned char)(b) << 8) | ((uint32_t)(unsigned char)(c) << 16) | \
+    ((uint32_t)(unsigned char)(d) << 24))
+#define MG_AA01 M32('A', 'A', '0', '1')
+#define MG_YAA1 M32('Y', 'A', 'A', '1')
+#define MG_PBZE M32('p', 'b', 'z', 'e')
+#define MG_PBZ4 M32('p', 'b', 'z', '4')
+#define MG_PBZM M32('p', 'b', 'z', 'm')
+#define MG_PBZB M32('p', 'b', 'z', 'b')
+#define MG_PBZX M32('p', 'b', 'z', 'x')
+#define MG_PBZZ M32('p', 'b', 'z', 'z')
+enum { PBZ_UNKNOWN = 0, PBZ_LZFSE, PBZ_LZ4, PBZ_LZRAVEN, PBZ_LZBITMAP,
+       PBZ_LZMA, PBZ_ZLIB };
 
 static int read_file(const char *path, Buf *out) {
     FILE *f = fopen(path, "rb");
@@ -61,29 +76,53 @@ static int read_file(const char *path, Buf *out) {
     return 0;
 }
 
-/* ---- block payload decode (one outer block) ----
- * Tri-state: 0 ok (got==unc, out set); 1 size-mismatch (0<got<unc,
- * out discarded, *got = actual); -1 undecodable (*got = 0). */
-static int decode_block(const unsigned char magic[4],
-                        const unsigned char *pay, size_t comp,
-                        uint32_t unc, Buf *out, size_t *got) {
+/* ---- block payload decode (one outer block, R01/R05/R13) ----
+ * Decodes directly into the geometrically-grown acc tail (no per-block
+ * temp malloc/memcpy/exact realloc). Stored blocks copy pay -> tail
+ * once (zero-copy view source, no temp). Compression scratch is
+ * allocated once per parse_chain (*scr_p lazy) and freed by caller.
+ * Tri-state: 0 ok (acc.len += unc); 1 size-mismatch (*got = actual,
+ * acc unchanged); -1 undecodable (*got = 0 unless over-decode). */
+static int acc_reserve(Buf *acc, size_t *cap, size_t extra) {
+    if (extra > (size_t)-1 - acc->len) return -1;
+    size_t need = acc->len + extra;
+    if (need <= *cap) return 0;
+    size_t nc = *cap ? *cap : 8192;
+    while (nc < need) {
+        if (nc > ((size_t)-1) / 2) { nc = need; break; }
+        nc *= 2;
+    }
+    unsigned char *nd = realloc(acc->data, nc);
+    if (!nd) return -1;
+    acc->data = nd;
+    *cap = nc;
+    return 0;
+}
+
+static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
+                           uint32_t unc, Buf *acc, size_t *cap,
+                           void **scr_p, size_t *got) {
     *got = 0;
-    if (comp == unc) { /* stored */
-        unsigned char *d = malloc(comp ? comp : 1);
-        if (!d) return -1;
-        memcpy(d, pay, comp);
-        out->data = d; out->len = comp;
+    if (comp == unc) { /* stored: single tail copy, no temp */
+        if (acc_reserve(acc, cap, comp)) return -1;
+        if (comp) memcpy(acc->data + acc->len, pay, comp);
+        acc->len += comp;
         *got = comp;
         return 0;
     }
-    if (!memcmp(magic, "pbzz", 4)) {
-        unsigned char *d = malloc(unc ? unc : 1);
-        if (!d) return -1;
+    if (kind == PBZ_ZLIB) {
+        if (acc_reserve(acc, cap, unc)) return -1;
+        unsigned char *d = acc->data ? acc->data + acc->len : NULL;
+        if (!d && unc) return -1;
+        /* reserve(0) with empty acc may leave data NULL; unc>0 ensures
+         * need>0 so data non-NULL above unless unc==0. */
         uLongf dl = unc;
+        unsigned char dummy = 0;
+        if (!d) d = &dummy;
         if (uncompress(d, &dl, pay, comp) == Z_OK) {
             *got = dl;
-            if (dl == unc) { out->data = d; out->len = dl; return 0; }
-            free(d); return 1;
+            if (dl == unc) { acc->len += dl; return 0; }
+            return 1;
         }
         /* oracle decodes adler-broken streams (case188): raw fallback */
         if (comp > 2) {
@@ -99,35 +138,39 @@ static int decode_block(const unsigned char magic[4],
                 inflateEnd(&zs);
                 if (r == Z_STREAM_END) {
                     *got = tot;
-                    if (tot == unc) { out->data = d; out->len = unc; return 0; }
-                    free(d); return 1;
+                    if (tot == unc) { acc->len += unc; return 0; }
+                    return 1;
                 }
             }
         }
-        free(d); return -1;
+        return -1;
     }
     /* Whole-frame decode via public <compression.h> buffer API (v0.2).
      * Verified black-box per codec: output == oracle inner, byte-exact. */
     compression_algorithm alg = 0;
-    if (!memcmp(magic, "pbze", 4)) alg = COMPRESSION_LZFSE;
-    else if (!memcmp(magic, "pbz4", 4)) alg = COMPRESSION_LZ4;
-    else if (!memcmp(magic, "pbzm", 4)) alg = COMPRESSION_LZRAVEN;
-    else if (!memcmp(magic, "pbzb", 4)) alg = COMPRESSION_LZBITMAP;
-    else if (!memcmp(magic, "pbzx", 4)) alg = COMPRESSION_LZMA;
-    else { return -1; } /* unreachable: known_pbz gated */
+    switch (kind) {
+    case PBZ_LZFSE: alg = COMPRESSION_LZFSE; break;
+    case PBZ_LZ4: alg = COMPRESSION_LZ4; break;
+    case PBZ_LZRAVEN: alg = COMPRESSION_LZRAVEN; break;
+    case PBZ_LZBITMAP: alg = COMPRESSION_LZBITMAP; break;
+    case PBZ_LZMA: alg = COMPRESSION_LZMA; break;
+    default: return -1; /* unreachable: known_pbz gated */
+    }
     /* +1 dst detects over-decode (got>unc, unclo): the API caps
      * at dst_size, so unc+1 returns unc+1 iff true output
      * exceeds unc. -t-1 oracle hard-fails unclo (94039800,
      * no extraction); silent truncation was default-t-only. */
-    unsigned char *d = malloc((size_t)unc + 1);
-    void *scr = malloc(compression_decode_scratch_buffer_size(alg));
-    if (!d || !scr) { free(d); free(scr); return -1; }
-    size_t g = compression_decode_buffer(d, (size_t)unc + 1, pay, comp,
-                                         scr, alg);
-    free(scr);
+    if (acc_reserve(acc, cap, (size_t)unc + 1)) return -1;
+    if (!*scr_p) {
+        size_t ssz = compression_decode_scratch_buffer_size(alg);
+        *scr_p = malloc(ssz ? ssz : 1);
+        if (!*scr_p) return -1;
+    }
+    size_t g = compression_decode_buffer(acc->data + acc->len,
+                                         (size_t)unc + 1, pay, comp,
+                                         *scr_p, alg);
     *got = g;
-    if (g == unc && unc) { out->data = d; out->len = g; return 0; }
-    free(d);
+    if (g == unc && unc) { acc->len += g; return 0; }
     return g ? 1 : -1;
 }
 
@@ -209,10 +252,16 @@ static void emit_midblob(const MidFail *mf) {
     }
 }
 
-static int known_pbz(const unsigned char *d) {
-    return !memcmp(d, "pbze", 4) || !memcmp(d, "pbz4", 4) ||
-           !memcmp(d, "pbzm", 4) || !memcmp(d, "pbzb", 4) ||
-           !memcmp(d, "pbzx", 4) || !memcmp(d, "pbzz", 4);
+static int pbz_kind(uint32_t m) {
+    switch (m) {
+    case MG_PBZE: return PBZ_LZFSE;
+    case MG_PBZ4: return PBZ_LZ4;
+    case MG_PBZM: return PBZ_LZRAVEN;
+    case MG_PBZB: return PBZ_LZBITMAP;
+    case MG_PBZX: return PBZ_LZMA;
+    case MG_PBZZ: return PBZ_ZLIB;
+    default: return PBZ_UNKNOWN;
+    }
 }
 
 /* parse_chain: 0 ok, -1 hard fail (cascade printed), 1 midchain soft
@@ -231,18 +280,16 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
         return inner->data ? 0 : -1;
     }
     if (n < 6) { emit_stream_tail(); fails = 1; return -1; }
-    if (!memcmp(d, "AA01", 4) || !memcmp(d, "YAA1", 4)) {
-        unsigned char *c = malloc(n);
-        if (!c) return -1;
-        memcpy(c, d, n);
-        inner->data = c; inner->len = n;
+    uint32_t mg = rd32le(d);
+    if (mg == MG_AA01 || mg == MG_YAA1) {
+        /* R07: alias file bytes; borrowed=1, freed once via file. */
+        inner->data = file->data; inner->len = n; inner->borrowed = 1;
         *nblocks = 1;
         return 0;
     }
     if (n < 12) { emit_nonsupp(); fails = 1; return -1; }
-    if (!known_pbz(d)) { emit_nonsupp(); fails = 1; return -1; }
-    unsigned char magic[4];
-    memcpy(magic, d, 4);
+    int kind = pbz_kind(mg);
+    if (kind == PBZ_UNKNOWN) { emit_nonsupp(); fails = 1; return -1; }
     /* prefix = magic(4) + bsize u64be; no zero fields (DPROBE-08). */
     uint64_t bsize = rd64be(d + 4);
     *bsize_out = (unsigned long long)bsize;
@@ -254,7 +301,9 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
         fails = 1;
         return -1;
     }
-    Buf acc = { NULL, 0 };
+    Buf acc = { NULL, 0, 0 };
+    size_t acc_cap = 0;
+    void *scr = NULL; /* R05: once per parse_chain, lazy */
     size_t off = 12;
     unsigned long long k = 0;
     while (off < n) {
@@ -269,6 +318,7 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
             mf->b = 16ULL; mf->c = 0; mf->whole = (unsigned long long)acc.len;
             mf->kcut = k;
             *inner = acc;
+            free(scr);
             return 1;
         }
         uint64_t raw = rd64be(d + off), pay = rd64be(d + off + 8);
@@ -284,6 +334,7 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = k;
             *inner = acc;
+            free(scr);
             return 1;
         }
         uint32_t unc = (uint32_t)raw, comp = (uint32_t)pay;
@@ -298,11 +349,12 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
             mf->whole = (unsigned long long)acc.len;
             mf->kcut = k;
             *inner = acc;
+            free(scr);
             return 1;
         }
-        Buf blk = { NULL, 0 };
         size_t got = 0;
-        int dr = decode_block(magic, d + off + 16, comp, unc, &blk, &got);
+        int dr = decode_into_acc(kind, d + off + 16, comp, unc, &acc,
+                                 &acc_cap, &scr, &got);
         if (dr) {
             long long out = dr > 0 ? (long long)got : -1;
             unsigned long long have2 =
@@ -322,23 +374,20 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
             mf->pend = (unsigned long long)(off + 16 + comp);
             mf->bsize = (unsigned long long)bsize;
             *inner = acc;
+            free(scr);
             return 1;
         }
-        unsigned char *nd = realloc(acc.data, acc.len + blk.len);
-        if (!nd && acc.len + blk.len) { free(blk.data); goto err; }
-        acc.data = nd;
-        memcpy(acc.data + acc.len, blk.data, blk.len);
-        acc.len += blk.len;
-        free(blk.data);
         off += 16 + comp;
         k++;
     }
     if (off != n) { FAIL("chain overrun\n"); goto err; }
     *inner = acc;
     *nblocks = (size_t)k;
+    free(scr);
     return 0;
 err:
     free(acc.data);
+    free(scr);
     return -1;
 }
 
@@ -415,7 +464,8 @@ static int parse_inner(const Buf *inner, Item **items, size_t *nitems,
     *shortend = 0;
     while (pos < n) {
         if (pos + 6 > n) { cls = PF_TAIL; break; }
-        if (memcmp(d + pos, "AA01", 4) && memcmp(d + pos, "YAA1", 4)) {
+        uint32_t im = rd32le(d + pos);
+        if (im != MG_AA01 && im != MG_YAA1) {
             cls = pos == 0 ? PF_STREAMMAGIC : PF_BADMAGIC; break;
         }
         size_t hsize = rd16le(d + pos + 4);
@@ -1358,7 +1408,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
 
 int aad_main(int argc, char **argv) {
     if (argc != 3) { fprintf(stderr, "usage: aad IN.aar OUTDIR\n"); return 2; }
-    Buf file = { NULL, 0 }, inner = { NULL, 0 };
+    Buf file = { NULL, 0, 0 }, inner = { NULL, 0, 0 };
     Item *items = NULL;
     size_t nitems = 0, shortidx = (size_t)-1, shortavail = 0, shortend = 0;
     MidFail mf;
@@ -1401,7 +1451,7 @@ int aad_main(int argc, char **argv) {
     }
     rc = 0;
 out:
-    free(file.data); free(inner.data);
+    free(file.data); if (!inner.borrowed) free(inner.data);
     if (items) for (size_t i = 0; i < nitems; i++) free(items[i].ents);
     free(items);
     return fails ? 1 : rc;
