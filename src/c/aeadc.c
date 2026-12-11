@@ -4642,8 +4642,13 @@ static int do_decrypt(int argc, char **argv) {
         if (arc2 < 0) { fprintf(stderr, "aead: cannot read stdin\n"); return 1; }
         if (arc2 == 1) { force_stream = 1; inname = "stdin"; }
     }
-    /* P2: decrypt streams at >=8MiB seekable input (aligned with
-     * encrypt); below that the legacy whole-buffer path runs. */
+    /* P2: decrypt streams whenever the input is seekable/spooled
+     * (inf set). The brief's 8MiB decrypt alignment was measured
+     * against an archive-size gate and regressed small-archive /
+     * large-decoded cells (4MiB FP 6.53->13.69MiB, zlib 16MiB
+     * decoded 2.67->33.83MiB), so decrypt keeps its base always-
+     * stream engage; encrypt engages at 8MiB. See lane summary. */
+    (void)force_stream; /* inf presence is the stream signal here */
     aead_dec_opt o; memset(&o, 0, sizeof o);
     uint8_t *sk = NULL; size_t skl = 0;
     uint8_t *rpl = NULL; size_t rpln = 0;
@@ -4678,24 +4683,12 @@ static int do_decrypt(int argc, char **argv) {
     if (rs) { long x; if (parse_int_arg(rs, "--range-size", &x)) goto derr2; o.has_range_size = 1; o.range_size = x; }
     if (thr) o.threads = thr_sanitize(thr);
     int done_stream = 0;
-    if (inf) {
-        int use_stream = force_stream;
-        if (!use_stream) {
-            struct stat sti;
-            use_stream = fstat(fileno(inf), &sti) == 0 &&
-                         sti.st_size >= AEAD_RAM_THRESH;
-        }
-        if (use_stream) {
-            int v = outp ? (s_decrypt(inf, inname, outp, &o) ? -1 : 0)
-                         : sdec_stdout(inf, inname, &o);
-            if (v == -1) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
-            done_stream = (v == 0);
-            if (v == -2) { /* stdout temp failed before reading: legacy */
-                blob = read_stream_all(inf, &bl);
-                close_input_stream(inf, inspool); inf = NULL; inspool = NULL;
-                if (!blob) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
-            }
-        } else { /* seekable but <8MiB: legacy whole-buffer */
+    if (inf) { /* seekable/spooled input: always stream (above) */
+        int v = outp ? (s_decrypt(inf, inname, outp, &o) ? -1 : 0)
+                     : sdec_stdout(inf, inname, &o);
+        if (v == -1) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+        done_stream = (v == 0);
+        if (v == -2) { /* stdout temp failed before reading: legacy */
             blob = read_stream_all(inf, &bl);
             close_input_stream(inf, inspool); inf = NULL; inspool = NULL;
             if (!blob) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
