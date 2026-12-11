@@ -99,3 +99,32 @@ Pre-existing divergences unchanged by this pass (bytes identical to
 pre-pass base on those cells): lz4 text10m encode vs oracle (parked
 rzc class), dirtree-lzfse header bytes (lists/content identical).
 Wave3 (threading pool, rgram compile split) dispatched after this gate.
+
+## Perf pass wave3 addendum (2026-12-11)
+
+Threading (parent-verified: cli-C 118/118, cli-py 96/96, test_aead_c
+106/106, aea-battery 187/187, c-battery 1073/1073; N-invariance SHA
+identical N=1 vs N=8): default encode (cores cap 8) lzfse text
+61.92->30.96ms (0.500x), zlib 0.527x, lzma 1837.85->988.45ms (0.538x),
+serial interleaved x7 vs wave2 base — at/above oracle-default
+threading on those cells (bench2 oracle: lzfse 32.3ms, lzma 1139ms).
+AEA segment-parallel encrypt/decrypt behind the same `--threads`
+(flag absent = cores cap 8, `--threads 1` = serial path).
+
+Rgram verifier: `--batch` mode (RT-05) — full-floor C-leg 55272 cells
+in 8.32s measured (spawn floor was 281s extrapolated). TU split
+(RT-01..04,06): single 19.3MB TU -> dispatch TU + tables TU + 18
+shards, binary-search dispatch over 7646 disjoint tiers, temp packing
+20266->37 slots, memcmp byte tables + narrowing (INT->uint8/16, PAIRS
+->uint8, STRS blob+offsets). Parent-verified: `make rgramc` 26.8-28.5s
+(was >900s), `make verify-tables` PASS (regen byte-identical),
+batch token diff 0 on 500-cell spot vs pre-rework binary (stdout
+byte-identical). Lane-measured full-floor token diff 0 (55272 cells).
+
+Deferred (not in this pass): aar-list streaming (IO-07), full
+streaming IO rewrite (IO-01), AEA streaming pipeline (AE-10), scrypt
+Y-staging (AE-15, already 1.7x oracle), scrypt V memset removal
+(AE-16, owner/security call — queued), aar-decode threading (decode
+already beats oracle 1-thread), lz4/lzraven/lzbitmap encode threading
+(no per-block API), encrypt block-size floor vs oracle (OBS-1,
+owner decision queued as Q-PERF1).
