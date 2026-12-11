@@ -403,8 +403,59 @@ static void mod_sub(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
     if (!bw) { *r = t; return; }
     uint32_t cy; u256_add_raw(r, &t, m, &cy);
 }
+static u256 P256_P, P256_N; /* moduli globals (values set by p256_init) */
+/* Montgomery REDC, standard representation in/out, R = 2^256.
+ * m' = -m^-1 mod 2^32; R2 = R^2 mod m (per modulus, derived constants).
+ * mod_mul for P/N: to_mont(x) = REDC(x*R2) = x*R mod m, then
+ * REDC(REDC(a_m*b_m)) = a*b mod m. Bit-identical to u512_mod result. */
+static const uint32_t MONT_R2_P[8] = {0x00000003u, 0x00000000u, 0xffffffffu,
+    0xfffffffbu, 0xfffffffeu, 0xffffffffu, 0xfffffffdu, 0x00000004u};
+static const uint32_t MONT_R2_N[8] = {0xbe79eea2u, 0x83244c95u, 0x49bd6fa6u,
+    0x4699799cu, 0x2b6bec59u, 0x2845b239u, 0xf3d95620u, 0x66e12d94u};
+static void mont_redc(u256 *r, const u512 *x, const u256 *m, uint32_t mprime) {
+    uint32_t t[18]; memset(t, 0, sizeof t);
+    for (int i = 0; i < 16; i++) t[i] = x->v[i];
+    for (int i = 0; i < 8; i++) {
+        uint32_t u = (uint32_t)((uint64_t)t[i] * mprime);
+        uint64_t c = 0;
+        for (int j = 0; j < 8; j++) {
+            uint64_t tt = (uint64_t)t[i+j] + (uint64_t)u * m->v[j] + c;
+            t[i+j] = (uint32_t)tt; c = tt >> 32;
+        }
+        for (int k = i + 8; c && k < 18; k++) {
+            uint64_t tt = (uint64_t)t[k] + c;
+            t[k] = (uint32_t)tt; c = tt >> 32;
+        }
+    }
+    uint32_t rr[9]; for (int i = 0; i < 9; i++) rr[i] = t[8+i];
+    int ge;
+    if (rr[8]) ge = 1;
+    else { u256 tmp; for (int i = 0; i < 8; i++) tmp.v[i] = rr[i]; ge = u256_cmp(&tmp, m) >= 0; }
+    if (ge) {
+        uint64_t c = 0;
+        for (int i = 0; i < 8; i++) {
+            uint64_t tt = (uint64_t)rr[i] - m->v[i] - c;
+            rr[i] = (uint32_t)tt; c = (tt >> 63) & 1;
+        }
+    }
+    for (int i = 0; i < 8; i++) r->v[i] = rr[i];
+}
+static void mont_tomont(u256 *r, const u256 *a, const uint32_t R2[8],
+                        const u256 *m, uint32_t mprime) {
+    u256 r2v; memcpy(r2v.v, R2, sizeof r2v);
+    u512 p; u256_mul(&p, a, &r2v); mont_redc(r, &p, m, mprime);
+}
 static void mod_mul(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
-    u512 p; u256_mul(&p, a, b); u512_mod(&p, m, r);
+    const uint32_t *R2; uint32_t mprime;
+    if (m == &P256_P) { R2 = MONT_R2_P; mprime = 1u; }
+    else if (m == &P256_N) { R2 = MONT_R2_N; mprime = 0xee00bc4fu; }
+    else { u512 p; u256_mul(&p, a, b); u512_mod(&p, m, r); return; }
+    u256 am, bm, t; u512 p;
+    mont_tomont(&am, a, R2, m, mprime);
+    if (!u256_cmp(a, b)) bm = am; else mont_tomont(&bm, b, R2, m, mprime);
+    u256_mul(&p, &am, &bm); mont_redc(&t, &p, m, mprime);
+    memset(&p, 0, sizeof p); memcpy(p.v, t.v, sizeof t);
+    mont_redc(r, &p, m, mprime);
 }
 static void mod_pow(u256 *r, const u256 *a, const u256 *e, const u256 *m) {
     u256 base = *a, one; memset(&one, 0, sizeof one); one.v[0] = 1;
@@ -416,7 +467,7 @@ static void mod_pow(u256 *r, const u256 *a, const u256 *e, const u256 *m) {
     *r = acc;
 }
 
-static u256 P256_P, P256_N, P256_GX, P256_GY, P256_B;
+static u256 P256_GX, P256_GY, P256_B;
 static void p256_init(void) {
     static int done = 0; if (done) return; done = 1;
     u256_fromhex(&P256_P, "FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF");
