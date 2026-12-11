@@ -1,7 +1,9 @@
 #!/bin/bash
 # sweep-decode.sh — independent full-gate battery for the DECODE side.
 # Usage: TMPDIR=<nvme-scratch> [CORPUS=<vectors/selfgen>] [WRITER_BIN=<decode-binary>] tests/sweep-decode.sh [tier...]
-# Tiers: pins oracle-health decode-compare full holdout fresh units (default: all)
+# Tiers: pins oracle-health decode-compare full units (default: all).
+# Holdout/fresh decode tiers removed: no disjoint decode corpus exists
+# (tests/aea-wide.sh carries the disjoint-seed holdout/fresh tiers).
 # Verdicts: SWEEP-GREEN (exit 0) / SWEEP-RED (exit 1) / SWEEP-BASELINE (exit 3, no writer code yet)
 # Scratch: mktemp under $TMPDIR (unique per run; never repo tmp/, never /tmp).
 set -u
@@ -64,8 +66,8 @@ tier_compare() { # writer binary vs oracle, per AAR; $1=name $2...=aar files
     od="$SCRATCH/$name/$base.oracle"; wd="$SCRATCH/$name/$base.writer"
     mkdir -p "$od" "$wd"; p0=$pass
     "$ORACLE_AA" extract -t 1 -i "$a" -d "$od" >/dev/null 2>&1 || { echo "  MISMATCH(oracle-exit): $base"; rec "$name" "$base" FAIL "$(wc -c < "$a" | tr -d ' ')" "$(shasum -a 256 "$a" | cut -d' ' -f1)"; continue; }
-    # Writer CLI convention: oracle-compatible `extract -i X -d DIR` (revisit on writer/viewer prescription).
-    if "$WRITER_BIN" extract -i "$a" -d "$wd" >/dev/null 2>&1 && diff -r "$od" "$wd" >/dev/null 2>&1; then
+    # Writer is the unified CLI: `aar-decode IN OUTDIR` (CLI-CONTRACT shape).
+    if "$WRITER_BIN" aar-decode "$a" "$wd" >/dev/null 2>&1 && diff -r "$od" "$wd" >/dev/null 2>&1; then
       pass=$((pass+1))
     else echo "  MISMATCH(writer): $base"; fi
     [ "$pass" -gt "$p0" ] && st=PASS || st=FAIL
@@ -86,14 +88,13 @@ tier_smoke_xcheck() { # adopted T0 as cross-check signal (A-004 Q3 per-tip gate,
     echo "TIER smoke-xcheck: PASS (SMOKE-GREEN)"; return 0
   else echo "TIER smoke-xcheck: FAIL"; return 1; fi
 }
-TIERS="${*:-pins oracle-health smoke-xcheck decode-compare full holdout fresh units}"
+TIERS="${*:-pins oracle-health smoke-xcheck decode-compare full units}"
 for t in $TIERS; do
   case "$t" in
     pins) tier_pins || { FAIL=1; break; } ;;
     oracle-health) tier_oracle_health || FAIL=1 ;;
     smoke-xcheck) tier_smoke_xcheck || FAIL=1 ;;
     decode-compare|full) tier_compare "$t" "$CORPUS"/aar/*.aar || FAIL=1 ;;
-    holdout|fresh) echo "TIER $t: SKIP (no disjoint seeds yet)"; SKIPPED="$SKIPPED $t" ;;
     units) tier_units || FAIL=1 ;;
     *) echo "TIER $t: unknown tier"; FAIL=1 ;;
   esac

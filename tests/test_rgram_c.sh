@@ -11,7 +11,7 @@ set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/.." && pwd)
 W=${1:-$(mktemp -d "$TMPDIR/rgramc.XXXXXX")}
-RGRAMC=${RGRAMC:-/Volumes/NVME/applearchive-cleanroom-ws/build/aae/rgramc}
+RGRAMC=${RGRAMC:-$ROOT/build/rgramc}
 CT=${CT:-/usr/bin/compression_tool}
 PINS=$ROOT/vectors/rgram-PINS.csv
 PY=$ROOT/src/rgram.py

@@ -12,22 +12,8 @@ fail=0
 mk() { # $1=name -> builds $W/in/$1, caller fills, then fix()
   mkdir -p "$W/in/$1"
 }
-fix() { # pin all mtimes under dir ($1) to fixed stamp
-  find "$1" -exec touch -d '2001-02-03 04:05:06' {} + 2>/dev/null
-  touch -h -d '2001-02-03 04:05:06' $(find "$1" -type l) 2>/dev/null
-  return 0
-}
-cell() { # $1=name
-  "$ORACLE" archive -a raw -t 1 -d "$W/in/$1" -o "$W/$1.expect.aar" 2>"$W/$1.err" || { echo "FAIL $1 oracle-exit=$?"; fail=1; return; }
-  $_IMP "$W/in/$1" "$W/$1.got.aar" --alg raw 2>>"$W/$1.err" || { echo "FAIL $1 impl-exit=$?"; fail=1; return; }
-  if cmp -s "$W/$1.expect.aar" "$W/$1.got.aar"; then
-    echo "PASS $1 bytes=$(stat -f %z "$W/$1.got.aar") sha=$(shasum -a 256 "$W/$1.got.aar" | cut -d' ' -f1)"
-  else
-    echo "FAIL $1 expect=$(stat -f %z "$W/$1.expect.aar") got=$(stat -f %z "$W/$1.got.aar")"
-    cmp "$W/$1.expect.aar" "$W/$1.got.aar" | head -n 3
-    fail=1
-  fi
-}
+. "$HERE/lib-cell.sh"
+CELL_ALG=raw; CELL_SUFFIX=; CELL_ROUNDTRIP=0
 # c1 empty
 mk c1; fix "$W/in/c1"
 # c2 one empty file
@@ -64,20 +50,6 @@ mk c10; printf 'U' > "$W/in/c10/réal.txt"; ln -s "réal.txt" "$W/in/c10/liën.t
 printf 'X' > "$W/in/c10/f"; xattr -w user.zzz FIRST "$W/in/c10/f"; xattr -w user.aaa SECOND "$W/in/c10/f"
 fix "$W/in/c10"
 for c in c1 c2 c3 c4 c5 c6 c7 c8 c9 c10; do cell $c; done
-# c12 hardlink pair + solo control (HLC'1' on nlink>1 regular files only)
-mk c12; printf 'LINKME' > "$W/in/c12/orig"; ln "$W/in/c12/orig" "$W/in/c12/hard"; printf 'SOLO' > "$W/in/c12/solo"; fix "$W/in/c12"
-for c in c12; do cell $c; done
-# c13 4.5GB sparse (DAT'C', RUN_BIG-gated: ~10GB transient on NVME, ~15s)
-if [ "${RUN_BIG:-0}" = "1" ]; then
-  BW=${BIGCELL_WS:-/Volumes/NVME/applearchive-cleanroom-ws/tmp/bigcell.$$}; rm -rf "$BW"; mkdir -p "$BW/in"
-  truncate -s 4831838208 "$BW/in/big"; touch -d '2001-02-03 04:05:06' "$BW/in/big" "$BW/in"
-  "$ORACLE" archive -a raw -t 1 -d "$BW/in" -o "$BW/c13.expect.aar" 2>"$W/c13.err" || { echo "FAIL c13 oracle-exit=$?"; fail=1; }
-  $_IMP "$BW/in" "$BW/c13.got.aar" --alg raw 2>>"$W/c13.err" || { echo "FAIL c13 impl-exit=$?"; fail=1; }
-  if cmp -s "$BW/c13.expect.aar" "$BW/c13.got.aar"; then echo "PASS c13 bytes=$(stat -f %z "$BW/c13.got.aar") sha=$(shasum -a 256 "$BW/c13.got.aar" | cut -d' ' -f1)"; else echo "FAIL c13"; fail=1; fi
-  rm -rf "$BW"
-else
-  echo "SKIP c13 (RUN_BIG=1 to run)"
-fi
 # c11 live unix socket (compare-only; short path for AF_UNIX limit)
 C11_IMP="$_IMP" python3 - "$W" "$ROOT" "$ORACLE" <<'EOF'
 import os, shlex, socket, subprocess, sys
@@ -95,5 +67,19 @@ e = open(W + "/c11.expect.aar", "rb").read(); g = open(W + "/c11.got.aar", "rb")
 print(("PASS" if (r1.returncode == 0 and e == g) else "FAIL") + " c11 bytes=%d" % len(g))
 sys.exit(0 if (r1.returncode == 0 and e == g) else 1)
 EOF
+# c12 hardlink pair + solo control (HLC'1' on nlink>1 regular files only)
+mk c12; printf 'LINKME' > "$W/in/c12/orig"; ln "$W/in/c12/orig" "$W/in/c12/hard"; printf 'SOLO' > "$W/in/c12/solo"; fix "$W/in/c12"
+for c in c12; do cell $c; done
+# c13 4.5GB sparse (DAT'C', RUN_BIG-gated: ~10GB transient on NVME, ~15s)
+if [ "${RUN_BIG:-0}" = "1" ]; then
+  BW=${BIGCELL_WS:-/Volumes/NVME/applearchive-cleanroom-ws/tmp/bigcell.$$}; rm -rf "$BW"; mkdir -p "$BW/in"
+  truncate -s 4831838208 "$BW/in/big"; touch -d '2001-02-03 04:05:06' "$BW/in/big" "$BW/in"
+  "$ORACLE" archive -a raw -t 1 -d "$BW/in" -o "$BW/c13.expect.aar" 2>"$W/c13.err" || { echo "FAIL c13 oracle-exit=$?"; fail=1; }
+  $_IMP "$BW/in" "$BW/c13.got.aar" --alg raw 2>>"$W/c13.err" || { echo "FAIL c13 impl-exit=$?"; fail=1; }
+  if cmp -s "$BW/c13.expect.aar" "$BW/c13.got.aar"; then echo "PASS c13 bytes=$(stat -f %z "$BW/c13.got.aar") sha=$(shasum -a 256 "$BW/c13.got.aar" | cut -d' ' -f1)"; else echo "FAIL c13"; fail=1; fi
+  rm -rf "$BW"
+else
+  echo "SKIP c13 (RUN_BIG=1 to run)"
+fi
 [ $? -ne 0 ] && fail=1; [ $fail -eq 0 ] && echo RAWENC-GREEN || echo RAWENC-RED
 exit $fail

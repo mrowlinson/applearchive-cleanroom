@@ -5,7 +5,9 @@
 set -u
 : "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-AEAD_PY=${AEAD_PY:-/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python}
+AEAD_PY=${AEAD_PY:-}
+if [ -z "$AEAD_PY" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python ]; then AEAD_PY=/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python; fi
+[ -x "$AEAD_PY" ] || { echo "set AEAD_PY to venv python (cryptography+lz4)" >&2; exit 2; }
 WORK=$(mktemp -d "$TMPDIR/aea-sweep.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 PW='testpw32....................................'
@@ -21,72 +23,62 @@ chk() { # file tag
     echo "FAIL exit0 $2"; BAD=$((BAD+1))
   fi
 }
-i=0
-while [ "$i" -lt "$SZ" ]; do
-  head -c "$i" "$WORK/t.aea" > "$WORK/tr.aea" 2>/dev/null
-  chk "$WORK/tr.aea" "trunc-$i"
-  i=$((i+1024))
-done
-for k in 0 1 7 8 9 11 12 13 155 156 157; do
-  head -c "$k" "$WORK/t.aea" > "$WORK/tr.aea" 2>/dev/null
-  chk "$WORK/tr.aea" "edge-$k"
-done
-python3 - "$WORK/t.aea" "$WORK" "$WORK/u.aea" <<'EOF'
-import random,sys
-blob=open(sys.argv[1],"rb").read()
-r=random.Random(7)
+# corpus built ONCE (CL-9): trunc/edge files + corrupt c*/d* on disk;
+# the shell chk loops here and the v2 parity leg below consume them.
+python3 - "$WORK/t.aea" "$WORK/u.aea" "$WORK" <<'EOF'
+import random, sys
+t = open(sys.argv[1], "rb").read(); u = open(sys.argv[2], "rb").read(); W = sys.argv[3]
+for blob, pfx in ((t, ""), (u, "p-")):
+    sz = len(blob); i = 0
+    while i < sz:
+        open("%s/%strunc-%d.aea" % (W, pfx, i), "wb").write(blob[:i]); i += 1024
+    for k in (0, 1, 7, 8, 9, 11, 12, 13, 155, 156, 157):
+        open("%s/%sedge-%d.aea" % (W, pfx, k), "wb").write(blob[:k])
+r = random.Random(7)
 for j in range(50):
-    i=r.randrange(len(blob)); b=bytearray(blob); b[i]^=1<<r.randrange(8)
-    open("%s/c%d.aea"%(sys.argv[2],j),"wb").write(bytes(b))
-pblob=open(sys.argv[3],"rb").read()
-r2=random.Random(77)
+    i = r.randrange(len(t)); b = bytearray(t); b[i] ^= 1 << r.randrange(8)
+    open("%s/c%d.aea" % (W, j), "wb").write(bytes(b))
+r2 = random.Random(77)
 for j in range(50):
-    i=r2.randrange(len(pblob)); b=bytearray(pblob); b[i]^=1<<r2.randrange(8)
-    open("%s/d%d.aea"%(sys.argv[2],j),"wb").write(bytes(b))
+    i = r2.randrange(len(u)); b = bytearray(u); b[i] ^= 1 << r2.randrange(8)
+    open("%s/d%d.aea" % (W, j), "wb").write(bytes(b))
 EOF
+i=0
+while [ "$i" -lt "$SZ" ]; do chk "$WORK/trunc-$i.aea" "trunc-$i"; i=$((i+1024)); done
+for k in 0 1 7 8 9 11 12 13 155 156 157; do chk "$WORK/edge-$k.aea" "edge-$k"; done
 j=0
 while [ "$j" -lt 50 ]; do chk "$WORK/c$j.aea" "corrupt-$j"; j=$((j+1)); done
-# padded leg: truncs + edges + corrupts must all exit!=0 too
 i=0
-while [ "$i" -lt "$PZ" ]; do
-  head -c "$i" "$WORK/u.aea" > "$WORK/ptr.aea" 2>/dev/null
-  chk "$WORK/ptr.aea" "p-trunc-$i"
-  i=$((i+1024))
-done
-for k in 0 1 7 8 9 11 12 13 155 156 157; do
-  head -c "$k" "$WORK/u.aea" > "$WORK/ptr.aea" 2>/dev/null
-  chk "$WORK/ptr.aea" "p-edge-$k"
-done
+while [ "$i" -lt "$PZ" ]; do chk "$WORK/p-trunc-$i.aea" "p-trunc-$i"; i=$((i+1024)); done
+for k in 0 1 7 8 9 11 12 13 155 156 157; do chk "$WORK/p-edge-$k.aea" "p-edge-$k"; done
 j=0
 while [ "$j" -lt 50 ]; do chk "$WORK/d$j.aea" "p-corrupt-$j"; j=$((j+1)); done
 # v2 parity: same corpus vs oracle (exit-agreement + accept-byte-agreement)
 export WORK AEAD_PY REPO PW
 PAR_OUT=$(python3 - <<'EOF'
-import hashlib, os, subprocess
+import hashlib, os, re, subprocess
 W = os.environ["WORK"]; py = os.environ["AEAD_PY"]
 repo = os.environ["REPO"]; pw = os.environ["PW"]
 files = []
-bases = [("t.aea", "c%d.aea", ""), ("u.aea", "d%d.aea", "p-")]
-blobs = {}
-for base, _, _ in bases:
-    blobs[base] = open(os.path.join(W, base), "rb").read()
-for base, cpat, pfx in bases:
-    sz = len(blobs[base])
-    i = 0
-    while i < sz:
-        files.append((pfx + "trunc-%d" % i, (base, i, None))); i += 1024
-    for k in (0, 1, 7, 8, 9, 11, 12, 13, 155, 156, 157):
-        files.append((pfx + "edge-%d" % k, (base, k, None)))
-    for j in range(50):
-        files.append((pfx + "corrupt-%d" % j, (base, None, j)))
-cpat_of = {b: c for b, c, _ in bases}
+for fn in os.listdir(W):
+    if re.match(r"(p-)?(trunc|edge)-\d+\.aea$", fn):
+        files.append((fn[:-4], fn))
+    elif re.match(r"c\d+\.aea$", fn):
+        files.append(("corrupt-" + fn[1:-4], fn))
+    elif re.match(r"d\d+\.aea$", fn):
+        files.append(("p-corrupt-" + fn[1:-4], fn))
+_kind = {"trunc": 0, "edge": 1, "corrupt": 2}
+def _k(item):
+    tag = item[0]
+    pfx = tag.startswith("p-")
+    core = tag[2:] if pfx else tag
+    kind, num = core.split("-", 1)
+    return (pfx, _kind[kind], int(num))
+files.sort(key=_k)
 n = bad = acc = 0
 hang = 0
-for tag, (base, tr, cj) in files:
-    if tr is not None:
-        data = blobs[base][:tr]
-    else:
-        data = open(os.path.join(W, cpat_of[base] % cj), "rb").read()
+for tag, fn in files:
+    data = open(os.path.join(W, fn), "rb").read()
     p = os.path.join(W, "par.aea")
     open(p, "wb").write(data)
     try:
@@ -124,6 +116,7 @@ EOF
 echo "$PAR_OUT" | grep -E '^FAIL' || true
 PAR_BAD=$(echo "$PAR_OUT" | sed -n 's/^PARITY n=[0-9]* bad=\([0-9]*\).*/\1/p')
 PAR_N=$(echo "$PAR_OUT" | sed -n 's/^PARITY n=\([0-9]*\).*/\1/p')
+if [ -z "$PAR_BAD" ] || [ -z "$PAR_N" ]; then echo "HARNESS-ERROR parity leg crashed (no PARITY line)" >&2; exit 2; fi
 echo "$PAR_OUT" | grep '^PARITY'
 BAD=$((BAD + PAR_BAD)); N=$((N + PAR_N))
 echo "SWEEP n=$N bad=$BAD"

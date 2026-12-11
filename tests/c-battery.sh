@@ -17,11 +17,24 @@ t1pin() { # $1=oracle-stderr $2=tag: -t shape pin (PARENT-024: every outer cell 
 }
 freeze() { # $1=srcdir: fixed mtimes (DPROBE-17) so self-generated
   # crafts are byte-identical run to run (mtimes embed in stream).
-  find "$1" -exec touch -h -t 202001020304.05 {} + 2>/dev/null || true
+  find "$1" -exec touch -h -t 202001020304.05 {} + || { echo "FAIL freeze $1"; FAIL=1; }
+}
+# rundc: oracle-vs-C decode exit-pair verdict (CL-4; PASS/FAIL names preserved).
+# tag aar wantora wantcrc oraout cout oraerr cerr  (wantora "eq" = ORC==CRC)
+rundc() {
+  _t=$1; _aar=$2; _wo=$3; _wc=$4; _oo=$5; _co=$6; _oe=$7; _ce=$8
+  ORC=0; sh "$ADAPTER" aar-decode "$_aar" "$_oo" >/dev/null 2>"$_oe" || ORC=$?
+  mkdir -p "$_co"
+  CRC=0; "$AAD" "$_aar" "$_co" 2>"$_ce" || CRC=$?
+  case "$_wo" in
+    eq) [ "$ORC" -eq "$CRC" ] && pass "$_t" || fail "$_t";;
+    *) [ "$ORC" -eq "$_wo" ] && [ "$CRC" -eq "$_wc" ] && pass "$_t" || fail "$_t";;
+  esac
 }
 
 command -v cc >/dev/null || die "no cc"
-make -C "$ROOT" OUTDIR="$WORK/build" >/dev/null 2>&1 || die "make failed"
+mkdir -p "$WORK"
+make -C "$ROOT" OUTDIR="$WORK/build" >"$WORK/build.log" 2>&1 || { tail -20 "$WORK/build.log" | sed 's/^/  /' >&2; die "make failed"; }
 { echo '#!/bin/sh'; echo "exec \"$WORK/build/aae-cli\" aar-decode \"\$@\""; } > "$AAD" && chmod +x "$AAD"
 ADAPTER=$ROOT/harness/oracle-adapter.sh
 V=$ROOT/vectors/selfgen
@@ -46,19 +59,7 @@ for a in lzfse lzma lzraven zlib lz4 lzbitmap raw; do
   sh "$ADAPTER" aar-encode --alg "$a" --threads 1 "$WORK/src" "$WORK/$a.aar" >/dev/null 2>&1 || { fail "enc-$a"; continue; }
   sh "$ADAPTER" aar-decode "$WORK/$a.aar" "$WORK/o-$a" >/dev/null 2>&1 || { fail "odec-$a"; continue; }
   "$AAD" "$WORK/$a.aar" "$WORK/c-$a" 2>/dev/null || { fail "cdec-$a"; continue; }
-  python3 - "$WORK/o-$a" "$WORK/c-$a" <<'EOF' >/dev/null 2>&1 && pass "full-$a" || fail "full-$a"
-import os, sys
-def sig(root):
-  d = {}
-  for dp, dn, fn in os.walk(root):
-    for n in sorted(dn + fn):
-      p = os.path.join(dp, n); s = os.lstat(p)
-      d[os.path.relpath(p, root)] = (oct(s.st_mode), s.st_uid, s.st_gid,
-        s.st_mtime_ns, s.st_birthtime,
-        os.readlink(p) if os.path.islink(p) else open(p, 'rb').read() if os.path.isfile(p) else None)
-  return d
-sys.exit(0 if sig(sys.argv[1]) == sig(sys.argv[2]) else 1)
-EOF
+  if python3 "$HERE/sig.py" attr "$WORK/o-$a" "$WORK/c-$a" 2>"$WORK/sig-$a.err"; then pass "full-$a"; else fail "full-$a"; sed 's/^/  /' "$WORK/sig-$a.err"; fi
 done
 
 echo "== cell wide-names (3 algs) =="
@@ -121,9 +122,7 @@ python3 -c "import socket; s=socket.socket(socket.AF_UNIX); s.bind('$WORK/ssrc/s
 printf 'keepme\n' > "$WORK/ssrc/keep.txt"
 freeze "$WORK/ssrc"
 sh "$ADAPTER" aar-encode --alg lzfse --threads 1 "$WORK/ssrc" "$WORK/sk.aar" >/dev/null 2>&1 || die "sk encode"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/sk.aar" "$WORK/o-sk" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/sk.aar" "$WORK/c-sk" 2>/dev/null || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "sk-exit" || fail "sk-exit"
+rundc "sk-exit" "$WORK/sk.aar" 1 1 "$WORK/o-sk" "$WORK/c-sk" "/dev/null" "/dev/null"
 diff -r "$WORK/o-sk" "$WORK/c-sk" >/dev/null 2>&1 && pass "sk-tree" || fail "sk-tree"
 rm -rf "$WORK/o-ff"
 FFRC=0
@@ -139,19 +138,7 @@ if [ "$FFRC" -eq 2 ]; then pass "ff-oracle-hang";
 elif [ "$FFRC" -eq 0 ]; then pass "ff-oracle-exit";
 else fail "ff-oracle-exit"; fi
 if "$AAD" "$V/aar/fifo-mixed.aar" "$WORK/c-ff" 2>/dev/null; then pass "ff-exit"; else fail "ff-exit"; fi
-python3 - "$WORK/o-ff" "$WORK/c-ff" <<'EOF' >/dev/null 2>&1 && pass "ff-tree" || fail "ff-tree"
-import os, stat, sys
-def sig(root):
-    d = {}
-    for dp, dn, fn in os.walk(root):
-        for n in sorted(dn + fn):
-            p = os.path.join(dp, n); s = os.lstat(p); m = s.st_mode
-            ft = "d" if stat.S_ISDIR(m) else "f" if stat.S_ISREG(m) else "l" if stat.S_ISLNK(m) else "p" if stat.S_ISFIFO(m) else "s" if stat.S_ISSOCK(m) else "?"
-            body = open(p, "rb").read() if stat.S_ISREG(m) else None
-            d[os.path.relpath(p, root)] = (ft, oct(stat.S_IMODE(m)), body)
-    assert any(v[0] == "p" for v in sig(sys.argv[1]).values()), "oracle tree lacks fifo"
-    sys.exit(0 if sig(sys.argv[1]) == sig(sys.argv[2]) else 1)
-EOF
+if python3 "$HERE/sig.py" fifo "$WORK/o-ff" "$WORK/c-ff" 2>"$WORK/sig-ff.err"; then pass "ff-tree"; else fail "ff-tree"; sed 's/^/  /' "$WORK/sig-ff.err"; fi
 python3 - "$V/aar/hello-raw.aar" "$WORK/craft-Z.aar" <<'EOF' >/dev/null 2>&1 || die "craft-Z"
 import sys
 d = bytearray(open(sys.argv[1], "rb").read())
@@ -167,23 +154,8 @@ diff -r "$WORK/o-cz" "$WORK/c-cz" >/dev/null 2>&1 && pass "cz-tree" || fail "cz-
 echo "== cell hlink-path =="
 sh "$ADAPTER" aar-decode "$V/aar/hlink-basic.aar" "$WORK/o-hb" >/dev/null 2>&1 && pass "hb-orc" || fail "hb-orc"
 if "$AAD" "$V/aar/hlink-basic.aar" "$WORK/c-hb" 2>/dev/null; then pass "hb-exit"; else fail "hb-exit"; fi
-python3 - "$WORK/o-hb" "$WORK/c-hb" <<'EOF' >/dev/null 2>&1 && pass "hb-links" || fail "hb-links"
-import os, stat, sys
-def sig(root):
-  d, ino2p = {}, {}
-  for dp, dn, fn in os.walk(root):
-    for n in sorted(dn + fn):
-      p = os.path.join(dp, n); s = os.lstat(p); m = s.st_mode
-      ft = "d" if stat.S_ISDIR(m) else "f" if stat.S_ISREG(m) else "?"
-      body = open(p, "rb").read() if stat.S_ISREG(m) else None
-      d[os.path.relpath(p, root)] = (ft, oct(stat.S_IMODE(m)), body)
-      ino2p.setdefault(s.st_ino, []).append(os.path.relpath(p, root))
-  return (d, sorted([tuple(sorted(v)) for v in ino2p.values()]))
-sys.exit(0 if sig(sys.argv[1]) == sig(sys.argv[2]) else 1)
-EOF
-ORC=0; sh "$ADAPTER" aar-decode "$V/aar/hlink-missing.aar" "$WORK/o-hm" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$V/aar/hlink-missing.aar" "$WORK/c-hm" 2>/dev/null || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "hm-exit" || fail "hm-exit"
+if python3 "$HERE/sig.py" hlink "$WORK/o-hb" "$WORK/c-hb" 2>"$WORK/sig-hb.err"; then pass "hb-links"; else fail "hb-links"; sed 's/^/  /' "$WORK/sig-hb.err"; fi
+rundc "hm-exit" "$V/aar/hlink-missing.aar" 1 1 "$WORK/o-hm" "$WORK/c-hm" "/dev/null" "/dev/null"
 diff -r "$WORK/o-hm" "$WORK/c-hm" >/dev/null 2>&1 && pass "hm-tree" || fail "hm-tree"
 python3 - "$V/aar/hello-raw.aar" "$WORK/evil.aar" <<'EOF' >/dev/null 2>&1 || die "craft-evil"
 import sys
@@ -194,15 +166,11 @@ assert i >= 0
 d[i:i + 15] = new
 open(sys.argv[2], "wb").write(bytes(d))
 EOF
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/evil.aar" "$WORK/o-px" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/evil.aar" "$WORK/c-px" 2>/dev/null || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "px-exit" || fail "px-exit"
+rundc "px-exit" "$WORK/evil.aar" 1 1 "$WORK/o-px" "$WORK/c-px" "/dev/null" "/dev/null"
 diff -r "$WORK/o-px" "$WORK/c-px" >/dev/null 2>&1 && pass "px-tree" || fail "px-tree"
 
 echo "== cell device-fail =="
-ORC=0; sh "$ADAPTER" aar-decode "$V/aar/bdev-basic.aar" "$WORK/o-bd" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$V/aar/bdev-basic.aar" "$WORK/c-bd" 2>/dev/null || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "bd-exit" || fail "bd-exit"
+rundc "bd-exit" "$V/aar/bdev-basic.aar" 1 1 "$WORK/o-bd" "$WORK/c-bd" "/dev/null" "/dev/null"
 diff -r "$WORK/o-bd" "$WORK/c-bd" >/dev/null 2>&1 && pass "bd-tree" || fail "bd-tree"
 SXC=0; "$AAD" "$V/aar/mix-fail.aar" "$WORK/c-sx" 2>"$WORK/sx.err" || SXC=$?
 [ "$SXC" -eq 1 ] && pass "sx-exit" || fail "sx-exit"
@@ -263,9 +231,7 @@ for j, o in enumerate(offs):
     open("%s/notyp%d.aar" % (sys.argv[2], j), "wb").write(bytes(b))
 EOF
 for j in 0 1 2; do
-  ORC=0; sh "$ADAPTER" aar-decode "$WORK/notyp$j.aar" "$WORK/o-nt$j" >/dev/null 2>&1 || ORC=$?
-  CRC=0; "$AAD" "$WORK/notyp$j.aar" "$WORK/c-nt$j" 2>/dev/null || CRC=$?
-  [ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "nt-exit$j" || fail "nt-exit$j"
+  rundc "nt-exit$j" "$WORK/notyp$j.aar" 1 1 "$WORK/o-nt$j" "$WORK/c-nt$j" "/dev/null" "/dev/null"
   diff -r "$WORK/o-nt$j" "$WORK/c-nt$j" >/dev/null 2>&1 && pass "nt-tree$j" || fail "nt-tree$j"
 done
 "$AAD" "$WORK/notyp1.aar" "$WORK/c-ntx" 2>"$WORK/ntx.err" || true
@@ -274,9 +240,7 @@ grep -q "no TYP field" "$WORK/ntx.err" && pass "nt-stderr" || fail "nt-stderr"
 echo "== cell xattr-order (XAT applies before chmod; marker, not ambient) =="
 python3 "$HERE/craft.py" setmod "$V/aar/hello-raw.aar" "$WORK/xo1.aar" hello 566 || die "craft-xo"
 python3 "$HERE/craft.py" addxat "$WORK/xo1.aar" "$WORK/mod566.aar" hello com.example.mk566 MK566! || die "craft-xo2"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/mod566.aar" "$WORK/o-xo" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/mod566.aar" "$WORK/c-xo" 2>/dev/null || CRC=$?
-[ "$ORC" -eq 0 ] && [ "$CRC" -eq 0 ] && pass "xo-exit" || fail "xo-exit"
+rundc "xo-exit" "$WORK/mod566.aar" 0 0 "$WORK/o-xo" "$WORK/c-xo" "/dev/null" "/dev/null"
 diff -r "$WORK/o-xo" "$WORK/c-xo" >/dev/null 2>&1 && pass "xo-tree" || fail "xo-tree"
 OM=$(stat -f %p "$WORK/o-xo/hello"); CM=$(stat -f %p "$WORK/c-xo/hello")
 OX=0; xattr -p com.example.mk566 "$WORK/o-xo/hello" >/dev/null 2>&1 || OX=$?
@@ -291,25 +255,19 @@ assert d[201] == 0xac  # pinned flip site (mid-stream, stream-valid)
 d[201] = 0xf3          # breaks adler only
 open(sys.argv[2], "wb").write(bytes(d))
 EOF
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/adler.aar" "$WORK/o-ad" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/adler.aar" "$WORK/c-ad" 2>/dev/null || CRC=$?
-[ "$ORC" -eq 0 ] && [ "$CRC" -eq 0 ] && pass "ad-exit" || fail "ad-exit"
+rundc "ad-exit" "$WORK/adler.aar" 0 0 "$WORK/o-ad" "$WORK/c-ad" "/dev/null" "/dev/null"
 diff -r "$WORK/o-ad" "$WORK/c-ad" >/dev/null 2>&1 && pass "ad-tree" || fail "ad-tree"
 
 echo "== cell xat-file-order (2 bad files; oracle order racy, SET parity) =="
 python3 "$HERE/craft.py" killxat "$V/aar/hello-raw.aar" "$WORK/fsord.aar" 1 2 || die "craft-fsord"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/fsord.aar" "$WORK/o-fo" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/fsord.aar" "$WORK/c-fo" 2>"$WORK/fo.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "fo-exit" || fail "fo-exit"
+rundc "fo-exit" "$WORK/fsord.aar" 1 1 "$WORK/o-fo" "$WORK/c-fo" "/dev/null" "$WORK/fo.err"
 diff -r "$WORK/o-fo" "$WORK/c-fo" >/dev/null 2>&1 && pass "fo-tree" || fail "fo-tree"
 grep -q "2 entries failed to extract" "$WORK/fo.err" && grep -q "greet" "$WORK/fo.err" && grep -q "repeat" "$WORK/fo.err" && pass "fo-tokens" || fail "fo-tokens"
 
 echo "== cell socket-flush (2 sockets: 1 header, forward) =="
 python3 "$HERE/craft.py" settyp "$V/aar/hello-raw.aar" "$WORK/sfl1.aar" 1 S || die "craft-sfl"
 python3 "$HERE/craft.py" settyp "$WORK/sfl1.aar" "$WORK/sfl.aar" 2 S || die "craft-sfl2"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/sfl.aar" "$WORK/o-sf" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/sfl.aar" "$WORK/c-sf" 2>"$WORK/sf.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "sf-exit" || fail "sf-exit"
+rundc "sf-exit" "$WORK/sfl.aar" 1 1 "$WORK/o-sf" "$WORK/c-sf" "/dev/null" "$WORK/sf.err"
 diff -r "$WORK/o-sf" "$WORK/c-sf" >/dev/null 2>&1 && pass "sf-tree" || fail "sf-tree"
 SG=$(grep -n "greet" "$WORK/sf.err" | head -n 1 | cut -d: -f1); SR=$(grep -n "repeat" "$WORK/sf.err" | head -n 1 | cut -d: -f1)
 [ "$(grep -c '^Error' "$WORK/sf.err" || true)" -eq 1 ] && [ "$SG" -lt "$SR" ] && grep -q "2 entries failed to extract" "$WORK/sf.err" && pass "sf-shape" || fail "sf-shape"
@@ -317,17 +275,13 @@ SG=$(grep -n "greet" "$WORK/sf.err" | head -n 1 | cut -d: -f1); SR=$(grep -n "re
 echo "== cell xat-plus-socket (XAT header wins, S bare, count sums) =="
 python3 "$HERE/craft.py" settyp "$V/aar/hello-raw.aar" "$WORK/e4m1.aar" 1 S || die "craft-e4m"
 python3 "$HERE/craft.py" killxat "$WORK/e4m1.aar" "$WORK/e4m.aar" 2 || die "craft-e4m2"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/e4m.aar" "$WORK/o-em" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/e4m.aar" "$WORK/c-em" 2>"$WORK/em.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "em-exit" || fail "em-exit"
+rundc "em-exit" "$WORK/e4m.aar" 1 1 "$WORK/o-em" "$WORK/c-em" "/dev/null" "$WORK/em.err"
 diff -r "$WORK/o-em" "$WORK/c-em" >/dev/null 2>&1 && pass "em-tree" || fail "em-tree"
 [ "$(grep -c '^Error' "$WORK/em.err" || true)" -eq 1 ] && grep -q "0xe8012000" "$WORK/em.err" && grep -q "not implemented yet" "$WORK/em.err" && grep -q "2 entries failed to extract" "$WORK/em.err" && pass "em-shape" || fail "em-shape"
 
 echo "== cell xat-dir (trailer, no count) =="
 python3 "$HERE/craft.py" killxat "$V/aar/hello-raw.aar" "$WORK/xdir.aar" 0 || die "craft-xdir"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/xdir.aar" "$WORK/o-xd" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/xdir.aar" "$WORK/c-xd" 2>"$WORK/xd.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "xd-exit" || fail "xd-exit"
+rundc "xd-exit" "$WORK/xdir.aar" 1 1 "$WORK/o-xd" "$WORK/c-xd" "/dev/null" "$WORK/xd.err"
 diff -r "$WORK/o-xd" "$WORK/c-xd" >/dev/null 2>&1 && pass "xd-tree" || fail "xd-tree"
 grep -q "process dirs" "$WORK/xd.err" && ! grep -q "entries failed" "$WORK/xd.err" && pass "xd-shape" || fail "xd-shape"
 
@@ -336,9 +290,7 @@ mkdir -p "$WORK/x2src/a/b"; printf 'x\n' > "$WORK/x2src/a/b/f.txt"; printf 'y\n'
 freeze "$WORK/x2src"
 sh "$ADAPTER" aar-encode --alg raw --threads 1 "$WORK/x2src" "$WORK/x2.aar" >/dev/null 2>&1 || die "x2 encode"
 python3 "$HERE/craft.py" killxatpat "$WORK/x2.aar" "$WORK/xd2.aar" a a/b || die "craft-xd2"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/xd2.aar" "$WORK/o-x2" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/xd2.aar" "$WORK/c-x2" 2>"$WORK/x2.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "x2-exit" || fail "x2-exit"
+rundc "x2-exit" "$WORK/xd2.aar" 1 1 "$WORK/o-x2" "$WORK/c-x2" "/dev/null" "$WORK/x2.err"
 diff -r "$WORK/o-x2" "$WORK/c-x2" >/dev/null 2>&1 && pass "x2-tree" || fail "x2-tree"
 [ "$(grep -c 'process dirs' "$WORK/x2.err" || true)" -eq 1 ] && ! grep -q "entries failed" "$WORK/x2.err" && pass "x2-shape" || fail "x2-shape"
 
@@ -346,9 +298,7 @@ echo "== cell root-meta (outdir gets root MOD/MTM/XAT) =="
 python3 "$HERE/craft.py" setmod "$V/aar/empty-lzfse.aar" "$WORK/rm1.aar" "" 700 || die "craft-rm"
 python3 "$HERE/craft.py" setmtm "$WORK/rm1.aar" "$WORK/rm2.aar" "" 978307200 || die "craft-rm2"
 python3 "$HERE/craft.py" addxat "$WORK/rm2.aar" "$WORK/rm3.aar" "" com.example.rootmark2 MARK2 || die "craft-rm3"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/rm3.aar" "$WORK/o-rm" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/rm3.aar" "$WORK/c-rm" 2>/dev/null || CRC=$?
-[ "$ORC" -eq 0 ] && [ "$CRC" -eq 0 ] && pass "rm-exit" || fail "rm-exit"
+rundc "rm-exit" "$WORK/rm3.aar" 0 0 "$WORK/o-rm" "$WORK/c-rm" "/dev/null" "/dev/null"
 python3 - "$WORK/o-rm" "$WORK/c-rm" <<'EOF' >/dev/null 2>&1 && pass "rm-root" || fail "rm-root"
 import os, subprocess, sys
 o, c = sys.argv[1], sys.argv[2]
@@ -362,17 +312,13 @@ EOF
 
 echo "== cell no-dat (F without DAT skipped, no count) =="
 python3 "$HERE/craft.py" blankdat "$V/aar/hello-raw.aar" "$WORK/nodat.aar" hello/greet.txt || die "craft-nd"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/nodat.aar" "$WORK/o-nd" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/nodat.aar" "$WORK/c-nd" 2>"$WORK/nd.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "nd-exit" || fail "nd-exit"
+rundc "nd-exit" "$WORK/nodat.aar" 1 1 "$WORK/o-nd" "$WORK/c-nd" "/dev/null" "$WORK/nd.err"
 diff -r "$WORK/o-nd" "$WORK/c-nd" >/dev/null 2>&1 && pass "nd-tree" || fail "nd-tree"
 grep -q "invalid entry final state 0" "$WORK/nd.err" && pass "nd-tok" || fail "nd-tok"
 
 echo "== cell empty-pat-file (EISDIR counted) =="
 python3 "$HERE/craft.py" zeropat "$V/aar/hello-raw.aar" "$WORK/epf.aar" hello/greet.txt || die "craft-epf"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/epf.aar" "$WORK/o-ef" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/epf.aar" "$WORK/c-ef" 2>"$WORK/ef.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "ef-exit" || fail "ef-exit"
+rundc "ef-exit" "$WORK/epf.aar" 1 1 "$WORK/o-ef" "$WORK/c-ef" "/dev/null" "$WORK/ef.err"
 diff -r "$WORK/o-ef" "$WORK/c-ef" >/dev/null 2>&1 && pass "ef-tree" || fail "ef-tree"
 grep -q "Is a directory" "$WORK/ef.err" && grep -q "1 entries failed to extract" "$WORK/ef.err" && pass "ef-tok" || fail "ef-tok"
 
@@ -383,58 +329,44 @@ grep -q "process hlinks" "$WORK/hm.err" && pass "hm-tokens" || fail "hm-tokens"
 echo "== cell socket-plus-abort (S flushes after abort, counted) =="
 python3 "$HERE/craft.py" settyp "$V/aar/hello-raw.aar" "$WORK/sab1.aar" 1 S || die "craft-sab"
 python3 "$HERE/craft.py" blanktyp "$WORK/sab1.aar" "$WORK/sab.aar" 2 || die "craft-sab2"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/sab.aar" "$WORK/o-sa" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/sab.aar" "$WORK/c-sa" 2>"$WORK/sa.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "sa-exit" || fail "sa-exit"
+rundc "sa-exit" "$WORK/sab.aar" 1 1 "$WORK/o-sa" "$WORK/c-sa" "/dev/null" "$WORK/sa.err"
 diff -r "$WORK/o-sa" "$WORK/c-sa" >/dev/null 2>&1 && pass "sa-tree" || fail "sa-tree"
 grep -q "not implemented yet" "$WORK/sa.err" && grep -q "1 entries failed to extract" "$WORK/sa.err" && pass "sa-tok" || fail "sa-tok"
 
 echo "== cell xat-fail-skips-rest (mode stays default) =="
 python3 "$HERE/craft.py" setmod "$V/aar/hello-raw.aar" "$WORK/mx1.aar" hello/greet.txt 600 || die "craft-mx"
 python3 "$HERE/craft.py" killxat "$WORK/mx1.aar" "$WORK/mx.aar" 1 || die "craft-mx2"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/mx.aar" "$WORK/o-mr" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/mx.aar" "$WORK/c-mr" 2>/dev/null || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "mr-exit" || fail "mr-exit"
+rundc "mr-exit" "$WORK/mx.aar" 1 1 "$WORK/o-mr" "$WORK/c-mr" "/dev/null" "/dev/null"
 diff -r "$WORK/o-mr" "$WORK/c-mr" >/dev/null 2>&1 && pass "mr-tree" || fail "mr-tree"
 [ "$(stat -f %p "$WORK/o-mr/hello/greet.txt")" = "$(stat -f %p "$WORK/c-mr/hello/greet.txt")" ] && [ "$(stat -f %p "$WORK/c-mr/hello/greet.txt")" = "100644" ] && pass "mr-mode" || fail "mr-mode"
 
 echo "== cell parse-badmagic (prefix + wrapper) =="
 python3 "$HERE/craft.py" setmagic "$V/aar/hello-raw.aar" "$WORK/f1.aar" 1 5A5A5A5A || die "craft-f1"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/f1.aar" "$WORK/o-pm" >/dev/null 2>"$WORK/pm-o.err" || ORC=$?
-CRC=0; "$AAD" "$WORK/f1.aar" "$WORK/c-pm" 2>"$WORK/pm.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "pm-exit" || fail "pm-exit"
+rundc "pm-exit" "$WORK/f1.aar" 1 1 "$WORK/o-pm" "$WORK/c-pm" "$WORK/pm-o.err" "$WORK/pm.err"
 diff -r "$WORK/o-pm" "$WORK/c-pm" >/dev/null 2>&1 && pass "pm-tree" || fail "pm-tree"
 diff "$WORK/pm-o.err" "$WORK/pm.err" >/dev/null 2>&1 && pass "pm-tok" || fail "pm-tok"
 
 echo "== cell parse-hdrend (trailing byte: 2800) =="
 python3 "$HERE/craft.py" hsdelta "$V/aar/hello-raw.aar" "$WORK/f2.aar" 1 1 || die "craft-f2"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/f2.aar" "$WORK/o-ph" >/dev/null 2>"$WORK/ph-o.err" || ORC=$?
-CRC=0; "$AAD" "$WORK/f2.aar" "$WORK/c-ph" 2>"$WORK/ph.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "ph-exit" || fail "ph-exit"
+rundc "ph-exit" "$WORK/f2.aar" 1 1 "$WORK/o-ph" "$WORK/c-ph" "$WORK/ph-o.err" "$WORK/ph.err"
 diff -r "$WORK/o-ph" "$WORK/c-ph" >/dev/null 2>&1 && pass "ph-tree" || fail "ph-tree"
 diff "$WORK/ph-o.err" "$WORK/ph.err" >/dev/null 2>&1 && pass "ph-tok" || fail "ph-tok"
 
 echo "== cell parse-valover (cut value: a400) =="
 python3 "$HERE/craft.py" hsdelta "$V/aar/hello-raw.aar" "$WORK/hs1.aar" 1 -1 || die "craft-hs1"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/hs1.aar" "$WORK/o-pv" >/dev/null 2>"$WORK/pv-o.err" || ORC=$?
-CRC=0; "$AAD" "$WORK/hs1.aar" "$WORK/c-pv" 2>"$WORK/pv.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "pv-exit" || fail "pv-exit"
+rundc "pv-exit" "$WORK/hs1.aar" 1 1 "$WORK/o-pv" "$WORK/c-pv" "$WORK/pv-o.err" "$WORK/pv.err"
 diff -r "$WORK/o-pv" "$WORK/c-pv" >/dev/null 2>&1 && pass "pv-tree" || fail "pv-tree"
 diff "$WORK/pv-o.err" "$WORK/pv.err" >/dev/null 2>&1 && pass "pv-tok" || fail "pv-tok"
 
 echo "== cell parse-badsubtype (DAT/K: 75) =="
 python3 "$HERE/craft.py" setsub "$V/aar/hello-raw.aar" "$WORK/f4.aar" hello/greet.txt DAT K || die "craft-f4"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/f4.aar" "$WORK/o-pb" >/dev/null 2>"$WORK/pb-o.err" || ORC=$?
-CRC=0; "$AAD" "$WORK/f4.aar" "$WORK/c-pb" 2>"$WORK/pb.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "pb-exit" || fail "pb-exit"
+rundc "pb-exit" "$WORK/f4.aar" 1 1 "$WORK/o-pb" "$WORK/c-pb" "$WORK/pb-o.err" "$WORK/pb.err"
 diff -r "$WORK/o-pb" "$WORK/c-pb" >/dev/null 2>&1 && pass "pb-tree" || fail "pb-tree"
 diff "$WORK/pb-o.err" "$WORK/pb.err" >/dev/null 2>&1 && pass "pb-tok" || fail "pb-tok"
 
 echo "== cell parse-blobover (DAT huge: counted) =="
 python3 "$HERE/craft.py" setbloblen "$V/aar/hello-raw.aar" "$WORK/f3.aar" hello/greet.txt DAT 32767 || die "craft-f3"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/f3.aar" "$WORK/o-po" >/dev/null 2>"$WORK/po-o.err" || ORC=$?
-CRC=0; "$AAD" "$WORK/f3.aar" "$WORK/c-po" 2>"$WORK/po.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "po-exit" || fail "po-exit"
+rundc "po-exit" "$WORK/f3.aar" 1 1 "$WORK/o-po" "$WORK/c-po" "$WORK/po-o.err" "$WORK/po.err"
 diff -r "$WORK/o-po" "$WORK/c-po" >/dev/null 2>&1 && pass "po-tree" || fail "po-tree"
 
 echo "== cell parse-blobover-long (clean A-028 create: n6c-class) =="
@@ -442,9 +374,7 @@ mkdir -p "$WORK/po6src"; python3 -c "import random; r=random.Random(777002); ope
 freeze "$WORK/po6src"
 sh "$ADAPTER" aar-encode --alg lzfse --block 128k --threads 1 "$WORK/po6src" "$WORK/po6c-base.aar" >/dev/null 2>&1 || die "po6 encode"
 python3 "$HERE/craft.py" setbloblen "$WORK/po6c-base.aar" "$WORK/po6c.aar" big2 DAT 2000000 || die "craft-po6c"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/po6c.aar" "$WORK/o-po6" >/dev/null 2>"$WORK/po6-o.err" || ORC=$?
-CRC=0; "$AAD" "$WORK/po6c.aar" "$WORK/c-po6" 2>"$WORK/po6.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "po6-exit" || fail "po6-exit"
+rundc "po6-exit" "$WORK/po6c.aar" 1 1 "$WORK/o-po6" "$WORK/c-po6" "$WORK/po6-o.err" "$WORK/po6.err"
 diff -r "$WORK/o-po6" "$WORK/c-po6" >/dev/null 2>&1 && pass "po6-tree" || fail "po6-tree"
 diff "$WORK/po6-o.err" "$WORK/po6.err" >/dev/null 2>&1 && pass "po6-tok" || fail "po6-tok"
 [ "$(stat -f %z "$WORK/o-po6/big2")" = 0 ] && [ "$(stat -f %z "$WORK/c-po6/big2")" = 0 ] && pass "po6-big2" || fail "po6-big2"
@@ -453,17 +383,13 @@ diff "$WORK/po-o.err" "$WORK/po.err" >/dev/null 2>&1 && pass "po-tok" || fail "p
 
 echo "== cell parse-tail (trailing garbage: full prefix) =="
 python3 "$HERE/craft.py" append "$V/aar/hello-raw.aar" "$WORK/tail1.aar" 5A || die "craft-tail"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/tail1.aar" "$WORK/o-pt" >/dev/null 2>"$WORK/pt-o.err" || ORC=$?
-CRC=0; "$AAD" "$WORK/tail1.aar" "$WORK/c-pt" 2>"$WORK/pt.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "pt-exit" || fail "pt-exit"
+rundc "pt-exit" "$WORK/tail1.aar" 1 1 "$WORK/o-pt" "$WORK/c-pt" "$WORK/pt-o.err" "$WORK/pt.err"
 diff -r "$WORK/o-pt" "$WORK/c-pt" >/dev/null 2>&1 && pass "pt-tree" || fail "pt-tree"
 diff "$WORK/pt-o.err" "$WORK/pt.err" >/dev/null 2>&1 && pass "pt-tok" || fail "pt-tok"
 
 echo "== cell parse-hsbig (hsize overrun: a400) =="
 python3 "$HERE/craft.py" hsdelta "$V/aar/hello-raw.aar" "$WORK/hsbig.aar" 2 1000 || die "craft-hsbig"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/hsbig.aar" "$WORK/o-pg" >/dev/null 2>"$WORK/pg-o.err" || ORC=$?
-CRC=0; "$AAD" "$WORK/hsbig.aar" "$WORK/c-pg" 2>"$WORK/pg.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "pg-exit" || fail "pg-exit"
+rundc "pg-exit" "$WORK/hsbig.aar" 1 1 "$WORK/o-pg" "$WORK/c-pg" "$WORK/pg-o.err" "$WORK/pg.err"
 diff -r "$WORK/o-pg" "$WORK/c-pg" >/dev/null 2>&1 && pass "pg-tree" || fail "pg-tree"
 diff "$WORK/pg-o.err" "$WORK/pg.err" >/dev/null 2>&1 && pass "pg-tok" || fail "pg-tok"
 
@@ -508,9 +434,7 @@ done
 echo "== cell eisdir-order (S < EISDIR < nodat) =="
 python3 "$HERE/craft.py" zeropat "$V/aar/hello-raw.aar" "$WORK/es1a.aar" hello/greet.txt || die "craft-es1"
 python3 "$HERE/craft.py" settyp "$WORK/es1a.aar" "$WORK/es1.aar" 2 S || die "craft-es1b"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/es1.aar" "$WORK/o-eo" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/es1.aar" "$WORK/c-eo" 2>"$WORK/eo.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "eo-exit" || fail "eo-exit"
+rundc "eo-exit" "$WORK/es1.aar" 1 1 "$WORK/o-eo" "$WORK/c-eo" "/dev/null" "$WORK/eo.err"
 diff -r "$WORK/o-eo" "$WORK/c-eo" >/dev/null 2>&1 && pass "eo-tree" || fail "eo-tree"
 ES=$(grep -n "not implemented yet" "$WORK/eo.err" | head -n 1 | cut -d: -f1); EE=$(grep -n "Is a directory" "$WORK/eo.err" | head -n 1 | cut -d: -f1)
 [ "$ES" -lt "$EE" ] && grep -q "2 entries failed to extract" "$WORK/eo.err" && pass "eo-shape" || fail "eo-shape"
@@ -518,9 +442,7 @@ ES=$(grep -n "not implemented yet" "$WORK/eo.err" | head -n 1 | cut -d: -f1); EE
 echo "== cell wrapper-eisdir (wrapper first, EISDIR bare) =="
 python3 "$HERE/craft.py" zeropat "$V/aar/hello-raw.aar" "$WORK/ef1a.aar" hello/greet.txt || die "craft-ef1"
 python3 "$HERE/craft.py" setmagic "$WORK/ef1a.aar" "$WORK/ef1.aar" 2 5A5A5A5A || die "craft-ef1b"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/ef1.aar" "$WORK/o-ew" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/ef1.aar" "$WORK/c-ew" 2>"$WORK/ew.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "ew-exit" || fail "ew-exit"
+rundc "ew-exit" "$WORK/ef1.aar" 1 1 "$WORK/o-ew" "$WORK/c-ew" "/dev/null" "$WORK/ew.err"
 diff -r "$WORK/o-ew" "$WORK/c-ew" >/dev/null 2>&1 && pass "ew-tree" || fail "ew-tree"
 EW=$(grep -n "invalid header magic" "$WORK/ew.err" | head -n 1 | cut -d: -f1); EE=$(grep -n "Is a directory" "$WORK/ew.err" | head -n 1 | cut -d: -f1)
 [ "$EW" -lt "$EE" ] && grep -q "1 entries failed to extract" "$WORK/ew.err" && pass "ew-shape" || fail "ew-shape"
@@ -528,9 +450,7 @@ EW=$(grep -n "invalid header magic" "$WORK/ew.err" | head -n 1 | cut -d: -f1); E
 echo "== cell eisdir-nodat (EISDIR < nodat) =="
 python3 "$HERE/craft.py" blankdat "$V/aar/hello-raw.aar" "$WORK/ne1.aar" hello/greet.txt || die "craft-ne"
 python3 "$HERE/craft.py" zeropat "$WORK/ne1.aar" "$WORK/ne.aar" hello/repeat.txt || die "craft-ne2"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/ne.aar" "$WORK/o-ne" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/ne.aar" "$WORK/c-ne" 2>"$WORK/ne.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "ne-exit" || fail "ne-exit"
+rundc "ne-exit" "$WORK/ne.aar" 1 1 "$WORK/o-ne" "$WORK/c-ne" "/dev/null" "$WORK/ne.err"
 diff -r "$WORK/o-ne" "$WORK/c-ne" >/dev/null 2>&1 && pass "ne-tree" || fail "ne-tree"
 EE=$(grep -n "Is a directory" "$WORK/ne.err" | head -n 1 | cut -d: -f1); NF=$(grep -n "final state" "$WORK/ne.err" | head -n 1 | cut -d: -f1)
 [ "$EE" -lt "$NF" ] && grep -q "1 entries failed to extract" "$WORK/ne.err" && pass "ne-shape" || fail "ne-shape"
@@ -538,9 +458,7 @@ EE=$(grep -n "Is a directory" "$WORK/ne.err" | head -n 1 | cut -d: -f1); NF=$(gr
 echo "== cell notyp-nodat (dd: no-TYP + bare no-DAT, stderr IDENT) =="
 python3 "$HERE/craft.py" blankdat "$V/aar/hello-raw.aar" "$WORK/dd1.aar" hello/greet.txt || die "craft-dd"
 python3 "$HERE/craft.py" blanktyp "$WORK/dd1.aar" "$WORK/dd.aar" 2 || die "craft-dd2"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/dd.aar" "$WORK/o-dd" >/dev/null 2>"$WORK/dd-o.err" || ORC=$?
-CRC=0; "$AAD" "$WORK/dd.aar" "$WORK/c-dd" 2>"$WORK/dd.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "dd-exit" || fail "dd-exit"
+rundc "dd-exit" "$WORK/dd.aar" 1 1 "$WORK/o-dd" "$WORK/c-dd" "$WORK/dd-o.err" "$WORK/dd.err"
 diff -r "$WORK/o-dd" "$WORK/c-dd" >/dev/null 2>&1 && pass "dd-tree" || fail "dd-tree"
 diff "$WORK/dd-o.err" "$WORK/dd.err" >/dev/null 2>&1 && pass "dd-shape" || fail "dd-shape"
 
@@ -551,17 +469,13 @@ sh "$ADAPTER" aar-encode --alg raw --threads 1 "$WORK/trisrc" "$WORK/tri0.aar" >
 python3 "$HERE/craft.py" blankdat "$WORK/tri0.aar" "$WORK/tri1.aar" a/b/f.txt || die "craft-tri"
 python3 "$HERE/craft.py" settyppat "$WORK/tri1.aar" "$WORK/tri2.aar" a/g.txt S || die "craft-tri2"
 python3 "$HERE/craft.py" killxatpat "$WORK/tri2.aar" "$WORK/tri.aar" a/b || die "craft-tri3"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/tri.aar" "$WORK/o-tr" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/tri.aar" "$WORK/c-tr" 2>"$WORK/tr.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "tr-exit" || fail "tr-exit"
+rundc "tr-exit" "$WORK/tri.aar" 1 1 "$WORK/o-tr" "$WORK/c-tr" "/dev/null" "$WORK/tr.err"
 diff -r "$WORK/o-tr" "$WORK/c-tr" >/dev/null 2>&1 && pass "tr-tree" || fail "tr-tree"
 grep -q "not implemented yet" "$WORK/tr.err" && grep -q "final state" "$WORK/tr.err" && grep -q "process dirs" "$WORK/tr.err" && grep -q "1 entries failed to extract" "$WORK/tr.err" && pass "tr-shape" || fail "tr-shape"
 
 echo "== cell nodat-hlink (nodat + H-fail, no count) =="
 python3 "$HERE/craft.py" blankdat "$V/aar/hlink-missing.aar" "$WORK/nh2.aar" hello/repeat.txt || die "craft-nh2"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/nh2.aar" "$WORK/o-nh" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/nh2.aar" "$WORK/c-nh" 2>"$WORK/nh.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "nh-exit" || fail "nh-exit"
+rundc "nh-exit" "$WORK/nh2.aar" 1 1 "$WORK/o-nh" "$WORK/c-nh" "/dev/null" "$WORK/nh.err"
 diff -r "$WORK/o-nh" "$WORK/c-nh" >/dev/null 2>&1 && pass "nh-tree" || fail "nh-tree"
 grep -q "final state" "$WORK/nh.err" && grep -q "process hlinks" "$WORK/nh.err" && ! grep -q "entries failed" "$WORK/nh.err" && pass "nh-shape" || fail "nh-shape"
 
@@ -571,30 +485,21 @@ python3 "$HERE/craft.py" setbsize "$V/aar/empty-lzfse.aar" "$WORK/bs0.aar" 00000
 python3 "$HERE/craft.py" setbsize "$V/aar/empty-lzfse.aar" "$WORK/bsm.aar" 0000000008000001 || die "craft-bsm"
 python3 "$HERE/craft.py" setbsize "$V/aar/empty-lzfse.aar" "$WORK/bshi.aar" ff00000000400000 || die "craft-bshi"
 for T in bs0 bsm bshi; do
-  ORC=0; sh "$ADAPTER" aar-decode "$WORK/$T.aar" "$WORK/o-$T" >/dev/null 2>"$WORK/$T-o.err" || ORC=$?
-  mkdir -p "$WORK/c-$T"
-  CRC=0; "$AAD" "$WORK/$T.aar" "$WORK/c-$T" 2>"$WORK/$T.err" || CRC=$?
-  [ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "$T-exit" || fail "$T-exit"
+  rundc "$T-exit" "$WORK/$T.aar" 1 1 "$WORK/o-$T" "$WORK/c-$T" "$WORK/$T-o.err" "$WORK/$T.err"
   diff -r "$WORK/o-$T" "$WORK/c-$T" >/dev/null 2>&1 && pass "$T-tree" || fail "$T-tree"
   diff "$WORK/$T-o.err" "$WORK/$T.err" >/dev/null 2>&1 && pass "$T-shape" || fail "$T-shape"
 done
 
 echo "== cell outer-blkhdr (unc>bsize cascade, stderr IDENT) =="
 python3 "$HERE/craft.py" setbsize "$V/aar/hello-lzfse.aar" "$WORK/oh.aar" 00000000000003e8 || die "craft-oh"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/oh.aar" "$WORK/o-oh" >/dev/null 2>"$WORK/oh-o.err" || ORC=$?
-mkdir -p "$WORK/c-oh"
-CRC=0; "$AAD" "$WORK/oh.aar" "$WORK/c-oh" 2>"$WORK/oh.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "oh-exit" || fail "oh-exit"
+rundc "oh-exit" "$WORK/oh.aar" 1 1 "$WORK/o-oh" "$WORK/c-oh" "$WORK/oh-o.err" "$WORK/oh.err"
 diff -r "$WORK/o-oh" "$WORK/c-oh" >/dev/null 2>&1 && pass "oh-tree" || fail "oh-tree"
 diff "$WORK/oh-o.err" "$WORK/oh.err" >/dev/null 2>&1 && pass "oh-shape" || fail "oh-shape"
 t1pin "$WORK/oh-o.err" "oh"
 
 echo "== cell outer-raw64 (u64 raw naming, stderr IDENT) =="
 python3 "$HERE/craft.py" setblk "$V/aar/empty-lzfse.aar" "$WORK/r64.aar" 0 01000000000000710000000000000071 || die "craft-r64"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/r64.aar" "$WORK/o-r64" >/dev/null 2>"$WORK/r64-o.err" || ORC=$?
-mkdir -p "$WORK/c-r64"
-CRC=0; "$AAD" "$WORK/r64.aar" "$WORK/c-r64" 2>"$WORK/r64.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "r64-exit" || fail "r64-exit"
+rundc "r64-exit" "$WORK/r64.aar" 1 1 "$WORK/o-r64" "$WORK/c-r64" "$WORK/r64-o.err" "$WORK/r64.err"
 diff -r "$WORK/o-r64" "$WORK/c-r64" >/dev/null 2>&1 && pass "r64-tree" || fail "r64-tree"
 diff "$WORK/r64-o.err" "$WORK/r64.err" >/dev/null 2>&1 && pass "r64-shape" || fail "r64-shape"
 t1pin "$WORK/r64-o.err" "r64"
@@ -603,17 +508,13 @@ echo "== cell outer-multiblock (2-block chains) =="
 python3 "$HERE/craft.py" mbcat "$V/aar/hello-lzfse.aar" "$WORK/mb12.aar" "$V/aar/empty-lzfse.aar" || die "craft-mb12"
 python3 "$HERE/craft.py" mbcat "$V/aar/empty-lzfse.aar" "$WORK/mb21.aar" "$V/aar/hello-lzfse.aar" || die "craft-mb21"
 for T in mb12 mb21; do
-  ORC=0; sh "$ADAPTER" aar-decode "$WORK/$T.aar" "$WORK/o-$T" >/dev/null 2>&1 || ORC=$?
-  CRC=0; "$AAD" "$WORK/$T.aar" "$WORK/c-$T" 2>/dev/null || CRC=$?
-  [ "$ORC" -eq 0 ] && [ "$CRC" -eq 0 ] && pass "$T-exit" || fail "$T-exit"
+  rundc "$T-exit" "$WORK/$T.aar" 0 0 "$WORK/o-$T" "$WORK/c-$T" "/dev/null" "/dev/null"
   diff -r "$WORK/o-$T" "$WORK/c-$T" >/dev/null 2>&1 && pass "$T-tree" || fail "$T-tree"
 done
 
 echo "== cell mode-suid (chown-before-chmod keeps setgid) =="
 python3 "$HERE/craft.py" setmod "$V/aar/hello-raw.aar" "$WORK/suid.aar" hello/greet.txt 3244 || die "craft-suid"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/suid.aar" "$WORK/o-suid" >/dev/null 2>&1 || ORC=$?
-CRC=0; "$AAD" "$WORK/suid.aar" "$WORK/c-suid" 2>/dev/null || CRC=$?
-[ "$ORC" -eq 0 ] && [ "$CRC" -eq 0 ] && pass "suid-exit" || fail "suid-exit"
+rundc "suid-exit" "$WORK/suid.aar" 0 0 "$WORK/o-suid" "$WORK/c-suid" "/dev/null" "/dev/null"
 [ "$(stat -f %p "$WORK/o-suid/hello/greet.txt")" = "$(stat -f %p "$WORK/c-suid/hello/greet.txt")" ] && [ "$(stat -f %p "$WORK/c-suid/hello/greet.txt")" = "103244" ] && pass "suid-mode" || fail "suid-mode"
 chmod u+r "$WORK/o-suid/hello/greet.txt" "$WORK/c-suid/hello/greet.txt"
 diff -r "$WORK/o-suid" "$WORK/c-suid" >/dev/null 2>&1 && pass "suid-tree" || fail "suid-tree"
@@ -621,10 +522,7 @@ diff -r "$WORK/o-suid" "$WORK/c-suid" >/dev/null 2>&1 && pass "suid-tree" || fai
 echo "== cell hsize-floor (u16<6: f000 + echo, stderr IDENT) =="
 for NV in 0 2 5; do
   python3 "$HERE/craft.py" sethsize "$V/aar/hello-raw.aar" "$WORK/hf$NV.aar" 0 "$NV" || die "craft-hf$NV"
-  ORC=0; sh "$ADAPTER" aar-decode "$WORK/hf$NV.aar" "$WORK/o-hf$NV" >/dev/null 2>"$WORK/hf$NV-o.err" || ORC=$?
-  mkdir -p "$WORK/c-hf$NV"
-  CRC=0; "$AAD" "$WORK/hf$NV.aar" "$WORK/c-hf$NV" 2>"$WORK/hf$NV.err" || CRC=$?
-  [ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "hf$NV-exit" || fail "hf$NV-exit"
+  rundc "hf$NV-exit" "$WORK/hf$NV.aar" 1 1 "$WORK/o-hf$NV" "$WORK/c-hf$NV" "$WORK/hf$NV-o.err" "$WORK/hf$NV.err"
   diff -r "$WORK/o-hf$NV" "$WORK/c-hf$NV" >/dev/null 2>&1 && pass "hf$NV-tree" || fail "hf$NV-tree"
   diff "$WORK/hf$NV-o.err" "$WORK/hf$NV.err" >/dev/null 2>&1 && pass "hf$NV-shape" || fail "hf$NV-shape"
 done
@@ -633,10 +531,7 @@ echo "== cell hsize-end (u16 end>n: bd011800, stderr IDENT) =="
 python3 "$HERE/craft.py" sethsize "$V/aar/hello-raw.aar" "$WORK/he1.aar" 0 2446 || die "craft-he1"
 python3 "$HERE/craft.py" sethsize "$V/aar/hello-raw.aar" "$WORK/he2.aar" 0 65535 || die "craft-he2"
 for T in he1 he2; do
-  ORC=0; sh "$ADAPTER" aar-decode "$WORK/$T.aar" "$WORK/o-$T" >/dev/null 2>"$WORK/$T-o.err" || ORC=$?
-  mkdir -p "$WORK/c-$T"
-  CRC=0; "$AAD" "$WORK/$T.aar" "$WORK/c-$T" 2>"$WORK/$T.err" || CRC=$?
-  [ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "$T-exit" || fail "$T-exit"
+  rundc "$T-exit" "$WORK/$T.aar" 1 1 "$WORK/o-$T" "$WORK/c-$T" "$WORK/$T-o.err" "$WORK/$T.err"
   diff -r "$WORK/o-$T" "$WORK/c-$T" >/dev/null 2>&1 && pass "$T-tree" || fail "$T-tree"
   diff "$WORK/$T-o.err" "$WORK/$T.err" >/dev/null 2>&1 && pass "$T-shape" || fail "$T-shape"
 done
@@ -654,10 +549,7 @@ head -c 31 "$WORK/Q3f.aar" > "$WORK/Q3.aar" || die "craft-Q3t"
 python3 "$HERE/craft.py" setblk "$V/aar/empty-lzfse.aar" "$WORK/Q4f.aar" 0 00000000000000000000000000000000 || die "craft-Q4"
 head -c 28 "$WORK/Q4f.aar" > "$WORK/Q4.aar" || die "craft-Q4t"
 for T in L0 L1 L5 L6 L11 L12 L13 L27 L28 L29 LX LBs0 PQ Q2 Q3 Q4; do
-  ORC=0; sh "$ADAPTER" aar-decode "$WORK/$T.aar" "$WORK/o-$T" >/dev/null 2>"$WORK/$T-o.err" || ORC=$?
-  mkdir -p "$WORK/c-$T"
-  CRC=0; "$AAD" "$WORK/$T.aar" "$WORK/c-$T" 2>"$WORK/$T.err" || CRC=$?
-  [ "$ORC" -eq "$CRC" ] && pass "$T-exit" || fail "$T-exit"
+  rundc "$T-exit" "$WORK/$T.aar" eq eq "$WORK/o-$T" "$WORK/c-$T" "$WORK/$T-o.err" "$WORK/$T.err"
   diff -r "$WORK/o-$T" "$WORK/c-$T" >/dev/null 2>&1 && pass "$T-tree" || fail "$T-tree"
   diff "$WORK/$T-o.err" "$WORK/$T.err" >/dev/null 2>&1 && pass "$T-shape" || fail "$T-shape"
   case "$T" in L13|L27|L28|L29) t1pin "$WORK/$T-o.err" "$T";; esac
@@ -669,9 +561,7 @@ python3 "$HERE/craft.py" settyprec "$V/aar/hello-raw.aar" "$WORK/m44.aar" 1 5459
 python3 "$HERE/craft.py" settyprec "$V/aar/hello-raw.aar" "$WORK/m4F.aar" 1 5459503446000000 || die "craft-m4F"
 python3 "$HERE/craft.py" settyprec "$V/aar/hello-raw.aar" "$WORK/m1f.aar" 1 5459503166 || die "craft-m1f"
 for T in mFA m44 m4F m1f; do
-  ORC=0; sh "$ADAPTER" aar-decode "$WORK/$T.aar" "$WORK/o-$T" >/dev/null 2>&1 || ORC=$?
-  CRC=0; "$AAD" "$WORK/$T.aar" "$WORK/c-$T" 2>/dev/null || CRC=$?
-  [ "$ORC" -eq 0 ] && [ "$CRC" -eq 0 ] && pass "$T-exit" || fail "$T-exit"
+  rundc "$T-exit" "$WORK/$T.aar" 0 0 "$WORK/o-$T" "$WORK/c-$T" "/dev/null" "/dev/null"
   diff -r "$WORK/o-$T" "$WORK/c-$T" >/dev/null 2>&1 && pass "$T-tree" || fail "$T-tree"
 done
 [ ! -e "$WORK/c-mFA/hello/greet.txt" ] && pass "mFA-skip" || fail "mFA-skip"
@@ -710,10 +600,7 @@ head -c "$MCOFF3" "$WORK/mc.aar" > "$WORK/mc3.aar" || die "craft-mc3"
 python3 "$HERE/craft.py" setblk "$WORK/mc.aar" "$WORK/mcbv.aar" 2 "$MCBV" || die "craft-mcbv"
 mcnorm() { grep -v '^reading payload$' "$1" | sed 's/^[12] entries failed to extract$/1 entries failed to extract/'; }
 for T in mc1 mc2 mc3 mc4 mcbv; do
-  ORC=0; sh "$ADAPTER" aar-decode "$WORK/$T.aar" "$WORK/o-$T" >/dev/null 2>"$WORK/$T-o.err" || ORC=$?
-  mkdir -p "$WORK/c-$T"
-  CRC=0; "$AAD" "$WORK/$T.aar" "$WORK/c-$T" 2>"$WORK/$T.err" || CRC=$?
-  [ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "$T-exit" || fail "$T-exit"
+  rundc "$T-exit" "$WORK/$T.aar" 1 1 "$WORK/o-$T" "$WORK/c-$T" "$WORK/$T-o.err" "$WORK/$T.err"
   mcnorm "$WORK/$T-o.err" > "$WORK/$T-o.n"; mcnorm "$WORK/$T.err" > "$WORK/$T.n"
   diff "$WORK/$T-o.n" "$WORK/$T.n" >/dev/null 2>&1 && pass "$T-shape" || fail "$T-shape"
   t1pin "$WORK/$T-o.err" "$T"
@@ -759,10 +646,7 @@ while o < len(d):
 print(bs[1][0]+16)") || die "mz walk"
 python3 "$HERE/craft.py" patch "$WORK/mz.aar" "$WORK/mz1.aar" "$MZ1" ff || die "craft-mz1"
 python3 "$HERE/craft.py" patch "$WORK/mz.aar" "$WORK/mz0.aar" 28 ff || die "craft-mz0"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/mz1.aar" "$WORK/o-mz1" >/dev/null 2>"$WORK/mz1-o.err" || ORC=$?
-mkdir -p "$WORK/c-mz1"
-CRC=0; "$AAD" "$WORK/mz1.aar" "$WORK/c-mz1" 2>"$WORK/mz1.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "mz1-exit" || fail "mz1-exit"
+rundc "mz1-exit" "$WORK/mz1.aar" 1 1 "$WORK/o-mz1" "$WORK/c-mz1" "$WORK/mz1-o.err" "$WORK/mz1.err"
 # mz1: same exists-bit phase-race as mc2 (EMPTY-modal vs ABSENT legs); C pinned EMPTY.
 if [ -e "$WORK/o-mz1/f" ]; then MZ1OS=$(stat -f %z "$WORK/o-mz1/f"); MZ1OM=$(stat -f %p "$WORK/o-mz1/f"); else MZ1OS=ABS; MZ1OM=ABS; fi
 { [ "$MZ1OS" = 0 ] || [ "$MZ1OS" = ABS ]; } && pass "mz1-tree" || fail "mz1-tree"
@@ -770,19 +654,13 @@ if [ -e "$WORK/o-mz1/f" ]; then MZ1OS=$(stat -f %z "$WORK/o-mz1/f"); MZ1OM=$(sta
 { [ "$MZ1OM" = 100644 ] || [ "$MZ1OM" = ABS ]; } && pass "mz1-omode" || fail "mz1-omode"
 mcnorm "$WORK/mz1-o.err" > "$WORK/mz1-o.n"; mcnorm "$WORK/mz1.err" > "$WORK/mz1.n"
 diff "$WORK/mz1-o.n" "$WORK/mz1.n" >/dev/null 2>&1 && pass "mz1-shape" || fail "mz1-shape"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/mz0.aar" "$WORK/o-mz0" >/dev/null 2>"$WORK/mz0-o.err" || ORC=$?
-mkdir -p "$WORK/c-mz0"
-CRC=0; "$AAD" "$WORK/mz0.aar" "$WORK/c-mz0" 2>"$WORK/mz0.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "mz0-exit" || fail "mz0-exit"
+rundc "mz0-exit" "$WORK/mz0.aar" 1 1 "$WORK/o-mz0" "$WORK/c-mz0" "$WORK/mz0-o.err" "$WORK/mz0.err"
 diff -r "$WORK/o-mz0" "$WORK/c-mz0" >/dev/null 2>&1 && pass "mz0-tree" || fail "mz0-tree"
 diff "$WORK/mz0-o.err" "$WORK/mz0.err" >/dev/null 2>&1 && pass "mz0-shape" || fail "mz0-shape"
 
 echo "== cell midchain-e4 (complete prefix + cut; tiny UNPINNED, Q-020) =="
 cat "$WORK/mc.aar" > "$WORK/e4.aar"; printf '\0\0\0\0\0\0\0\0\0\0' >> "$WORK/e4.aar"
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/e4.aar" "$WORK/o-e4" >/dev/null 2>"$WORK/e4-o.err" || ORC=$?
-mkdir -p "$WORK/c-e4"
-CRC=0; "$AAD" "$WORK/e4.aar" "$WORK/c-e4" 2>"$WORK/e4.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "e4-exit" || fail "e4-exit"
+rundc "e4-exit" "$WORK/e4.aar" 1 1 "$WORK/o-e4" "$WORK/c-e4" "$WORK/e4-o.err" "$WORK/e4.err"
 mcnorm "$WORK/e4-o.err" > "$WORK/e4-o.n"; mcnorm "$WORK/e4.err" > "$WORK/e4.n"
 diff "$WORK/e4-o.n" "$WORK/e4.n" >/dev/null 2>&1 && pass "e4-shape" || fail "e4-shape"
 cmp -s "$WORK/o-e4/big1" "$WORK/c-e4/big1" && pass "e4-big1" || fail "e4-big1"
@@ -844,10 +722,7 @@ cmp -s "$WORK/cxFsrc/b1" "$WORK/o-cxF/b1" && pass "cxF-b1full" || fail "cxF-b1fu
 mkcx 100 8 G
 # cxG: multi-file chunk1 RACY (oracle 262144-or-524288, MT flush;
 # single-file chunk1 stable 9/9). Mine = modal 524288. Unpinned: no size/cmp.
-ORC=0; sh "$ADAPTER" aar-decode "$WORK/cxGc.aar" "$WORK/o-cxG" >/dev/null 2>"$WORK/cxG-o.err" || ORC=$?
-mkdir -p "$WORK/c-cxG"
-CRC=0; "$AAD" "$WORK/cxGc.aar" "$WORK/c-cxG" 2>"$WORK/cxG.err" || CRC=$?
-[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && pass "cxG-exit" || fail "cxG-exit"
+rundc "cxG-exit" "$WORK/cxGc.aar" 1 1 "$WORK/o-cxG" "$WORK/c-cxG" "$WORK/cxG-o.err" "$WORK/cxG.err"
 mcnorm "$WORK/cxG-o.err" > "$WORK/cxG-o.n"; mcnorm "$WORK/cxG.err" > "$WORK/cxG.n"
 diff "$WORK/cxG-o.n" "$WORK/cxG.n" >/dev/null 2>&1 && pass "cxG-shape" || fail "cxG-shape"
 [ -f "$WORK/o-cxG/b2" ] && [ -f "$WORK/c-cxG/b2" ] && pass "cxG-exists" || fail "cxG-exists"

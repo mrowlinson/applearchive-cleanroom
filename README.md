@@ -81,8 +81,9 @@ Pure C top to bottom: the CLI dispatcher, all 7 encode paths, all 7
 decode paths, and all 6 AEA profiles. Beside it sits the Python
 reference implementation it was ported from — every C port had to
 prove byte-parity (port == prototype == Apple oracle) before it
-counted. The lzraven codec grammar alone is 110,000+ pinned behavior
-cells covering every input length 0..390836.
+counted. The lzraven codec grammar alone carries 110,544 pin rows
+over 55,272 sampled zeros-N lengths to 390836; the every-length
+0..390836 census (390,837 lengths) is the separate row below.
 
 Everything was derived black-box: feed Apple's tools inputs, record
 outputs, implement to the observations. See
@@ -92,8 +93,10 @@ outputs, implement to the observations. See
 
 - Output is byte-identical to Apple tools on macOS 27.x for all
   covered operations.
-- lzraven general compressible inputs: supported through the closed
-  grammar; anything outside it errors cleanly.
+- lzraven: parity through the closed grammar (zeros to scope 820 +
+  stored edges). Outside-grammar patterned inputs emit stored-guess
+  bytes (known divergence, loud GAP-DOCUMENTED cells); unclosed
+  zeros runs refuse with exit 2.
 - lzbitmap: narrow parity class (empty + pure-random inputs); all other
   inputs are refused with a clear error rather than approximated.
 - AEA encryption is salted (nondeterministic like Apple's): decrypts
@@ -130,7 +133,7 @@ Apple's tools on this machine (macOS 27.2). Current master HEAD:
 | AEA (`aea-battery.sh`) | 187/187 |
 | AEA encrypt + units | 49/49, 14/14 |
 | CLI, C (`test_cli.sh` + `CLI_BIN`) | 118/118 |
-| CLI, Python reference (`test_cli.sh`) | 118/118 |
+| CLI, Python reference (`test_cli.sh`) | 96/96 |
 | AEA C (`test_aead_c.sh`) | 106/106 |
 | lzraven / lzbitmap C (`test_lzraven_c.sh`, `test_lzbitmap_c.sh`) | 64/64, 32/32 |
 | lzraven / lzbitmap / lz4 (+full, +C parity) | 64/64, 32/32, 8/8 + 60x3 + 11/11 |

@@ -11,10 +11,10 @@ SO=${2:-0}
 ORACLE=${ORACLE:-/usr/bin/aa}
 _IMP=${ENC_BIN:-python3 "$ROOT/src/encode.py"}
 ok=0; bad=0; badlist=""
-fix() { find "$1" -exec touch -d '2001-02-03 04:05:06' {} + 2>/dev/null; return 0; }
-gen() { # $1=name $2=pycode(body bytes)
+. "$HERE/lib-cell.sh"
+gen() { # $1=name $2=pycode(body bytes) $3=seed-index
   mkdir -p "$W/in/$1"
-  python3 -c "import random;random.seed($SO+$3);open('$W/in/$1/n','wb').write($2)"
+  python3 -c "import random,sys;random.seed(int(sys.argv[2])+int(sys.argv[3]));open(sys.argv[1],'wb').write(eval(sys.argv[4]))" "$W/in/$1/n" "$SO" "$3" "$2"
   fix "$W/in/$1"
   "$ORACLE" archive -a lz4 -t 1 -d "$W/in/$1" -o "$W/$1.expect.aar" 2>/dev/null
   $_IMP "$W/in/$1" "$W/$1.got.aar" --alg lz4 2>/dev/null

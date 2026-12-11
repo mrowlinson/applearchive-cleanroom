@@ -17,13 +17,16 @@ adapter probe
 
 adapter aar-encode --alg ALG [--block SIZE] [--threads N] SRCDIR OUT.aar
   Vendor: aa archive -d SRCDIR -a ALG [-b SIZE] [-t N] -o OUT.aar
+  (adapter always passes -t, default 1).
+  (adapter always passes -t, default 1).
   NOTE: dir-in, not byte-pipe. Vendor limitation. Impl matches same shape.
   SIZE: integer + optional b/k/m/g suffix (aa CLI shape); impl
   lowercase-only (aar-encode/rb2 paths). aea --block keeps its own
   case-insensitive shape (documented, not unified).
 
 adapter aar-decode IN.aar OUTDIR
-  Vendor: aa extract -i IN.aar -d OUTDIR
+  Vendor: aa extract -t 1 -wt 1 -i IN.aar -d OUTDIR
+  (adapter pins -t 1 -wt 1 for determinism: PARENT-024/025).
 
 adapter aar-list IN.aar
   Vendor: aa list -i IN.aar. Bytes-in, text-out. Text compared loosely (see BATTERY.md).
@@ -32,10 +35,12 @@ adapter aea-encrypt --profile P [profile opts] IN OUT
   Vendor: aea encrypt -profile P ... -i IN -o OUT. True byte pipe (IN/OUT may be - for stdio).
   Flag forwarding (verified wiring): -a/--alg, -b/--block, --checksum,
   --padding, --password/--password-file, --key/--key-value/--key-file,
-  --recipient-pub, --sign-priv, --auth-data/--auth-data-value/--auth-data-key.
-  --threads accepted, single-threaded (validated int > 0, else exit 2).
+  --recipient-pub, --sign-priv, --auth-data/--auth-data-value/--auth-data-key
+  (auth-data* forwarded single-occurrence; oracle keys a following
+  -auth-data/-auth-data-value with the preceding -auth-data-key).
+  --threads accepted, forwarded as -t (validated int > 0, else exit 2).
 
-adapter aea-decrypt [--password PW|--key HEX|...] [--range-offset N --range-size M] IN OUT
+adapter aea-decrypt [--password PW|--password-file F|--key HEX|--key-value V|--key-file F|--sign-pub F|--recipient-priv F] [--range-offset N --range-size M] IN OUT
   Vendor: aea decrypt -i IN -o OUT. True byte pipe. Key material must be
   hex:... or base64:... prefixed (oracle rejects bare values in
   -key-value). The Python reference rejects bare values; the C binary
@@ -43,8 +48,9 @@ adapter aea-decrypt [--password PW|--key HEX|...] [--range-offset N --range-size
   patch pending with the C lane).
 
 adapter aea-id IN
-  Vendor: aea id -i IN. Bytes-in, text-out. IN may be - (stdin spool via
-  TMPDIR temp file; test-only shape, not an oracle argv).
+  Vendor: aea id -i IN. Bytes-in, text-out. IN may be - (adapter spools
+  stdin via a $TMPDIR temp file, then calls aea id on it; test-only shape,
+  not an oracle argv).
 ```
 
 ## Observed oracle capabilities (macOS 27.2, arm64, `aa -h` / `aea -h`)

@@ -6,11 +6,19 @@
 set -u
 : "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-AEAD_PY=${AEAD_PY:-/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python}
-LZFSE_BIN=${LZFSE_BIN:-/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzfse/build/bin/lzfse}
-ZBM_BIN=${ZBM_BIN:-/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/zbm/zbmcat}
-LZR_BIN=${LZR_BIN:-/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzraven/build/lzraven_dec}
-export LZFSE_BIN ZBM_BIN LZR_BIN
+AEAD_PY=${AEAD_PY:-}
+if [ -z "$AEAD_PY" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python ]; then AEAD_PY=/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python; fi
+[ -x "$AEAD_PY" ] || { echo "set AEAD_PY to venv python (cryptography+lz4)" >&2; exit 2; }
+LZFSE_BIN=${LZFSE_BIN:-}
+if [ -z "$LZFSE_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzfse/build/bin/lzfse ]; then LZFSE_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzfse/build/bin/lzfse; fi
+[ -n "$LZFSE_BIN" ] || { echo "set LZFSE_BIN to own-built lzfse CLI" >&2; exit 2; }
+ZBM_BIN=${ZBM_BIN:-}
+if [ -z "$ZBM_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/zbm/zbmcat ]; then ZBM_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/zbm/zbmcat; fi
+[ -n "$ZBM_BIN" ] || { echo "set ZBM_BIN to own-built zbmcat" >&2; exit 2; }
+LZR_BIN=${LZR_BIN:-}
+if [ -z "$LZR_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzraven/build/lzraven_dec ]; then LZR_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzraven/build/lzraven_dec; fi
+[ -n "$LZR_BIN" ] || { echo "set LZR_BIN to own-built lzraven_dec" >&2; exit 2; }
+export AEAD_PY LZFSE_BIN ZBM_BIN LZR_BIN
 WORK=$(mktemp -d "$TMPDIR/aea-wide.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0
@@ -28,19 +36,25 @@ open(sys.argv[3],'wb').write(bytes(r.randrange(256) for _ in range(n)))
 
 one() { # tag profile alg cksum infile [pad: none|N|default]
   tag=$1; prof=$2; alg=$3; ck=$4; in=$5; pad=${6:-none}
+  set -- aea encrypt -profile "$prof"
   case $prof in
-    1) CRED="-key $WORK/key32.bin"; PCRED="--key $WORK/key32.bin";;
-    5) CRED="-password-value $PW"; PCRED="--password $PW";;
+    1) set -- "$@" -key "$WORK/key32.bin";;
+    5) set -- "$@" -password-value "$PW";;
+    *) echo "FAIL $tag-enc (unknown profile $prof)"; FAIL=$((FAIL+1)); return;;
   esac
-  case $pad in
-    default) PADF="";; *) PADF="-padding $pad";;
-  esac
-  # shellcheck disable=SC2086
-  if ! eval aea encrypt -profile "$prof" "$CRED" -a "$alg" $PADF -checksum "$ck" -i "$in" -o "$WORK/t.aea" 2>/dev/null; then
+  set -- "$@" -a "$alg"
+  case $pad in default) ;; *) set -- "$@" -padding "$pad";; esac
+  set -- "$@" -checksum "$ck" -i "$in" -o "$WORK/t.aea"
+  if ! "$@" 2>/dev/null; then
     echo "FAIL $tag-enc"; FAIL=$((FAIL+1)); return
   fi
-  # shellcheck disable=SC2086
-  if ! "$AEAD_PY" "$REPO/proto/aead.py" decrypt $PCRED -i "$WORK/t.aea" -o "$WORK/t.out" 2>/dev/null; then
+  set -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt
+  case $prof in
+    1) set -- "$@" --key "$WORK/key32.bin";;
+    5) set -- "$@" --password "$PW";;
+  esac
+  set -- "$@" -i "$WORK/t.aea" -o "$WORK/t.out"
+  if ! "$@" 2>/dev/null; then
     echo "FAIL $tag-dec"; FAIL=$((FAIL+1)); return
   fi
   if cmp -s "$WORK/t.out" "$in"; then PASS=$((PASS+1)); else echo "FAIL $tag-cmp"; FAIL=$((FAIL+1)); fi
