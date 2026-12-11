@@ -300,19 +300,28 @@ def build_inner(rootb):
         ROOTB = prev
 
 
-def script_main(wrap):
+def script_main(wrap, alg=None):
     """Shared __main__ for the single-alg wrapper scripts (pbze/pbzx/
-    pbzb/pbz4): build_inner(SRCDIR) -> wrap(inner) -> OUTFILE."""
-    if len(sys.argv) != 3:
+    pbzb/pbz4): build_inner(SRCDIR) -> wrap(inner) -> OUTFILE.
+    alg="raw" (rawenc only) also accepts legacy trailing `--alg raw`;
+    any other trailing form/value is a usage exit 2 before any work."""
+    argv = sys.argv[1:]
+    if alg is not None and len(argv) == 4:
+        if argv[2] != "--alg" or argv[3] != alg:
+            sys.stderr.write("usage: %s SRCDIR OUT.aar\n"
+                             % os.path.basename(sys.argv[0] or "rawenc.py"))
+            raise SystemExit(2)
+        argv = argv[:2]
+    if len(argv) != 2:
         sys.stderr.write("usage: %s SRCDIR OUT.aar\n"
                          % os.path.basename(sys.argv[0] or "rawenc.py"))
         raise SystemExit(2)
-    data = build_inner(os.fsencode(sys.argv[1]))
+    data = build_inner(os.fsencode(argv[0]))
     out = wrap(data)  # evaluated BEFORE open: a wrap failure must
     # never truncate a pre-existing OUTFILE.
-    with open(sys.argv[2], "wb") as f:
+    with open(argv[1], "wb") as f:
         f.write(out)
 
 
 if __name__ == "__main__":
-    script_main(lambda d: d)
+    script_main(lambda d: d, alg="raw")
