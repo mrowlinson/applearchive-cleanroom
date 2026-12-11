@@ -549,6 +549,8 @@ static void pt_mul(const jpt *p, const u256 *k, jpt *r) { /* L-to-R dbl-add */
     *r = acc;
 }
 static void pt_to_aff(const jpt *p, u256 *x, u256 *y) {
+    u256 one; memset(&one, 0, sizeof one); one.v[0] = 1;
+    if (!u256_cmp(&p->z, &one)) { *x = p->x; *y = p->y; return; } /* already affine */
     u256 zi, z2; /* z^-1 via Fermat; z^2 */
     u256 e; e = P256_P; /* e = p-2 */
     u256 two; memset(&two, 0, sizeof two); two.v[0] = 2;
