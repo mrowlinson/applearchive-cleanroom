@@ -128,3 +128,50 @@ Y-staging (AE-15, already 1.7x oracle), scrypt V memset removal
 already beats oracle 1-thread), lz4/lzraven/lzbitmap encode threading
 (no per-block API), encrypt block-size floor vs oracle (OBS-1,
 owner decision queued as Q-PERF1).
+
+## Perf pass wave4 addendum (2026-12-11): streaming, remaining threading, NEON trials
+
+All deferred items addressed; each lane parent-verified first-hand on
+the merged tree (final gate: c-battery 1073/1073, aea-battery 187/187,
+test_aead_c 106/106, cli-C 118/118, smoke GREEN, port 32/32).
+
+- Decode streaming + list streaming + decode threading: extract RSS on
+  240MiB archive 323.0MiB -> 6.7MiB (wall +1.1% t1); list RSS
+  218.2MiB -> 14.6MiB, wall -60%. One documented BLOCKED-BYTE sub-case
+  (large midchain corrupt archive truncation side-effect; batteries
+  at <=16MiB take the legacy path, unchanged).
+- Encode streaming (temp+rename pipeline) + lz4/lzraven/lzbitmap
+  threading: 211MiB tree RSS 259620864B -> 8716288B parent-spot,
+  output bytes identical; lz4 per-block entry oracle-equal on
+  non-multiple blocksizes where the old whole-stream path overran
+  blocks. Documented carries: symlink-destination and read-only-dir
+  temp divergences on non-gated cells; tiny-block (800B) lzraven
+  pipeline overhead at non-default blocksizes.
+- AEA streaming pipeline + OBS-1 + scrypt: encrypt clamp to probed
+  oracle floor 16384 (post-fix matrix 47/47, oracle accepts our 1k
+  requests); AE-16 V-memset removed (owner-authorized 2026-12-11);
+  AE-15 BlockMix ping-pong staging; AE-10 spool streaming — 320MiB
+  encrypt RSS 1010450432B -> 7749632B parent-spot, decrypt 5.5MiB.
+  Streaming segment work was serial in wave4a (+48.9% default-threads
+  wall on >=64MiB encrypt, single-rep); wave4b segment pool closes it:
+  parent three-way 320MiB defaults enc 280.0ms @ 8.9MiB vs whole-buffer
+  parallel 287.0ms @ 1010MiB, dec 349.2ms (fastest of three).
+- EC __int128: P/N Montgomery mul via 4x64 limbs (kernel -59% claimed;
+  parent pair timing p3 enc+dec 12.05ms -> 8.52ms vs wave4a binary).
+  FORCE_SCALAR build retained + selftest 97/97 on both variants.
+- NEON trials (opus-consult advised, bench decided): Salsa20/8 NEON
+  BLOCKED-NOWIN (-124% chained ROMix-shape, 73.2 vs 32.6ns/salsa —
+  scalar AArch64 ROR-fold wins single-block p=1; not kept); lz4
+  match-extension NEON BLOCKED-NOWIN (+2.9% text / +0.5% rand
+  whole-encode vs 3% bar; reverted); murmur64a NEON skipped per
+  consult (serial 64-bit mul chain, no NEON instruction).
+- Port decoder NEON kept (wave4a): unfilter_x86 guarded NEON scan
+  (+29.5% x86-128k, +49.5% mixed-006 kernels; whole-decoder parity);
+  unfilter_arm64 scalar kept (both NEON candidates BLOCKED-NOWIN).
+
+Remaining known carries (documented in lane summaries, non-gated
+cells): decode-stream midchain truncation sub-case; encode temp
+symlink/read-only-dir divergences; AEA dual-fault error precedence
+and ENOSPC no-partial-vs-partial-write on crafted cells; pre-existing
+lz4 rzc-class and dirtree header divergences vs oracle (unchanged,
+bytes identical to pre-pass base).
