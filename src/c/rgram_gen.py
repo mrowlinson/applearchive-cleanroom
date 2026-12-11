@@ -459,6 +459,82 @@ class Emit:
         self.need = set()  # helper usage flags
         self.tabN = set()  # tables needing _N const
         self.folded = set()  # generated _uK folded arrays
+        self.temp_bound = {}  # _tK -> proven max incl-NUL length or None
+        self.sbound = {}  # S/FH var -> proven max incl-NUL length or None
+
+    def note_temp(self, buf, b):
+        if buf in self.temp_bound:
+            old = self.temp_bound[buf]
+            self.temp_bound[buf] = None if (old is None or b is None) \
+                else max(old, b)
+        else:
+            self.temp_bound[buf] = b
+
+    def note_var(self, nm, b):
+        if nm in self.sbound:
+            old = self.sbound[nm]
+            self.sbound[nm] = None if (old is None or b is None) \
+                else max(old, b)
+        else:
+            self.sbound[nm] = b
+
+    def expr_bound(self, e):
+        """Proven max content length incl NUL for S-expr e, or None."""
+        if isinstance(e, ast.Constant) and isinstance(e.value, str):
+            return len(e.value) + 1
+        if isinstance(e, ast.Name):
+            if e.id in self.tabs and self.tabs[e.id].kind == "STR":
+                return len(self.tabs[e.id].val) + 1
+            if e.id in self.vt and self.vt[e.id][0] in ("S", "FH"):
+                return self.sbound.get(e.id)
+            return None
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+            a = self.expr_bound(e.left)
+            b = self.expr_bound(e.right)
+            return a + b - 1 if a is not None and b is not None else None
+        if isinstance(e, ast.IfExp):
+            a = self.expr_bound(e.body)
+            b = self.expr_bound(e.orelse)
+            return max(a, b) if a is not None and b is not None else None
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) \
+                and e.func.attr == "hex":
+            base = e.func.value
+            if isinstance(base, ast.Name) and base.id in self.vt and \
+                    self.vt[base.id][0] == "B":
+                off, ln = self.vt[base.id][1]
+                return 2 * (ln - off) + 1
+            if isinstance(base, ast.Subscript) and \
+                    isinstance(base.value, ast.Name) and \
+                    base.value.id == "pay" and \
+                    isinstance(base.slice, ast.Slice) and \
+                    base.slice.step is None and \
+                    isinstance(base.slice.lower, ast.Constant) and \
+                    isinstance(base.slice.upper, ast.Constant) and \
+                    isinstance(base.slice.lower.value, int) and \
+                    isinstance(base.slice.upper.value, int):
+                lo = base.slice.lower.value
+                hi = base.slice.upper.value
+                return 2 * (hi - lo) + 1 if 0 <= lo <= hi else None
+            if isinstance(base, ast.Call) and isinstance(base.func,
+                    ast.Name) and base.func.id == "bytes" and \
+                    len(base.args) == 1 and isinstance(base.args[0],
+                    (ast.Tuple, ast.List)):
+                return 2 * len(base.args[0].elts) + 1
+            return None
+        if isinstance(e, ast.Subscript):
+            if isinstance(e.slice, ast.Slice):
+                if isinstance(e.value, ast.Call):
+                    return self.expr_bound(e.value)
+                return self.expr_bound(e.value)
+            v = e.value
+            if isinstance(v, ast.Name) and v.id in self.tabs:
+                t = self.tabs[v.id]
+                if t.kind == "STRS":
+                    return max(len(s) for s in t.val) + 1
+                if t.kind == "DICT":
+                    return max(len(s) for _, s in t.val) + 1
+            return None
+        return None
 
     def newtemp(self):
         self.tempn += 1
@@ -1097,6 +1173,7 @@ class Emit:
 
     # ---- S materialization: emit stmts writing node into buf ----
     def M(self, e, buf):
+        self.note_temp(buf, self.expr_bound(e))
         if isinstance(e, ast.Constant) and isinstance(e.value, str):
             self.pending.append((0, 'strcpy(%s, "%s");' % (
                 buf, c_escape(e.value))))
@@ -1176,6 +1253,7 @@ class Emit:
         abort(e, "materialize " + type(e).__name__)
 
     def M_hex(self, e, buf):
+        self.note_temp(buf, self.expr_bound(e))
         self.need.add("hex_of")
         b = e.func.value
         if isinstance(b, ast.Name) and b.id == "pay":
@@ -1308,6 +1386,7 @@ class Emit:
             self.M(v, t)
             self.flush(ind)
             self.w(ind, "strcpy(%s, %s);" % (nm, t))
+            self.note_var(nm, self.temp_bound.get(t))
             return
         if tag == "FH":
             # fromhex bytes held as hex string; indexed via hexval
@@ -1319,6 +1398,7 @@ class Emit:
             self.M(v.args[0], t)
             self.flush(ind)
             self.w(ind, "strcpy(%s, %s);" % (nm, t))
+            self.note_var(nm, self.temp_bound.get(t))
             return
         if tag == "P":
             if isinstance(v, ast.IfExp):
@@ -1756,7 +1836,7 @@ def stmt_list_always_returns(stmts):
     return any(stmt_always_returns(s) for s in stmts)
 
 
-def var_decl_lines(vt, names, temps):
+def var_decl_lines(vt, names, temps, sbound=None):
     """Prologue decl lines (indent-1) for vt vars in names + temp ids."""
     out = []
     names = set(names)
@@ -1768,9 +1848,11 @@ def var_decl_lines(vt, names, temps):
         if tag == "L":
             out.append("    long %s = 0;" % nm)
         elif tag == "S":
-            out.append("    char %s[512] = {0};" % nm)
+            sz = sbound.get(nm) if sbound else None
+            out.append("    char %s[%d] = {0};" % (nm, sz if sz else 512))
         elif tag == "FH":
-            out.append("    char %s[512] = {0};" % nm)
+            sz = sbound.get(nm) if sbound else None
+            out.append("    char %s[%d] = {0};" % (nm, sz if sz else 512))
         elif tag == "B":
             off, ln = ex
             out.append("    /* bytes %s = pay[%d:%d] */" % (nm, off, ln))
@@ -2221,7 +2303,55 @@ def main(argv):
     if not fall_lines or fall_lines[-1].strip() != "return 2;":
         raise SystemExit("fallthrough tail shape: %r" % (fall_lines[-2:],))
 
-    def decls_for(seg_list):
+    pack_stats = []
+
+    def pack_temps(seg_list):
+        """Line-interval coloring of _tK temps into shared _s slots.
+
+        A temp's live interval is [first, last] emitted-line mentions
+        (writes precede reads in emission order; pending blocks and
+        loops included). Temps with disjoint intervals share a slot;
+        slot size is the max proven bound of its temps (512 if any
+        temp unproven)."""
+        flat = [ln for seg in seg_list for ln in seg]
+        first = {}
+        last = {}
+        for i, ln in enumerate(flat):
+            for m in re.finditer(r"\b_t(\d+)\b", ln):
+                k = int(m.group(1))
+                if k not in first:
+                    first[k] = i
+                last[k] = i
+        slot_end = []
+        slot_size = []
+        assign = {}
+        for k in sorted(first, key=lambda kk: (first[kk], kk)):
+            b = em.temp_bound.get("_t%d" % k)
+            need = 512 if b is None else max(b, 1)
+            placed = None
+            for s in range(len(slot_end)):
+                if slot_end[s] < first[k]:
+                    placed = s
+                    break
+            if placed is None:
+                placed = len(slot_end)
+                slot_end.append(-1)
+                slot_size.append(0)
+            assign[k] = placed
+            slot_end[placed] = max(slot_end[placed], last[k])
+            slot_size[placed] = max(slot_size[placed], need)
+
+        def repl(m):
+            return "_s%d" % assign[int(m.group(1))]
+
+        packed = [[re.sub(r"\b_t(\d+)\b", repl, ln) for ln in seg]
+                  for seg in seg_list]
+        decls = ["    char _s%d[%d];" % (s, slot_size[s])
+                 for s in range(len(slot_size))]
+        pack_stats.append((len(first), len(slot_size), list(slot_size)))
+        return packed, decls
+
+    def process(seg_list):
         raw = "\n".join(ln for seg in seg_list for ln in seg)
         txt = "\n".join(ln for ln in raw.splitlines()
                         if not ln.strip().startswith("/*"))
@@ -2233,9 +2363,9 @@ def main(argv):
                     re.search(r"\b%s_none\b" % e, txt) or \
                     re.search(r"\b%s_n\b" % e, txt):
                 names.append(nm)
-        temps = sorted({int(m.group(1)) for m in
-                        re.finditer(r"\b_t(\d+)\b", txt)})
-        return var_decl_lines(inf.vt, names, temps)
+        packed, slot_decls = pack_temps(seg_list)
+        return var_decl_lines(inf.vt, names, [], em.sbound) + slot_decls, \
+            packed
 
     # shard banding: tiers sorted by effective lo, balanced by seg lines
     order = sorted(range(len(tiers)), key=lambda i: (
@@ -2306,9 +2436,10 @@ def main(argv):
               "long n) {" % j,
               "    const uint8_t *pay = 0;",
               "    long paylen = 0;"]
-        sl += decls_for(seg_list)
+        dlines, packed = process(seg_list)
+        sl += dlines
         sl += pay_lines
-        for seg in seg_list:
+        for seg in packed:
             sl += seg
         sl.append('    fprintf(stderr, "N out of scope\\n");')
         sl.append("    return 2;")
@@ -2349,7 +2480,10 @@ def main(argv):
                   "long n) {")
     chunks.append("    const uint8_t *pay = 0;")
     chunks.append("    long paylen = 0;")
-    chunks += decls_for([g["lines"] for g in guards])
+    _gdecls, _gpacked = process([g["lines"] for g in guards])
+    for _g, _pl in zip(guards, _gpacked):
+        _g["lines"] = _pl
+    chunks += _gdecls
     for g in guards:
         if not g["pre_pay"]:
             continue
@@ -2393,6 +2527,14 @@ def main(argv):
           "shards=%d pieces=%d upto=%s -> %s" % (
               len(used), len(tabs), em.tempn, em.loopn,
               nbumps, nshard, len(piece_rows), upto, outc))
+    _pt = sum(x[0] for x in pack_stats)
+    _ps = sum(x[1] for x in pack_stats)
+    _sizes = [s for x in pack_stats for s in x[2]]
+    print("rgram_gen: pack temps=%d slots=%d slot512=%d slotmax=%d "
+          "sbound=%s" % (_pt, _ps,
+                         sum(1 for s in _sizes if s >= 512),
+                         max(_sizes) if _sizes else 0,
+                         {k: v for k, v in sorted(em.sbound.items())}))
 
 
 if __name__ == "__main__":
