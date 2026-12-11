@@ -1420,6 +1420,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     jpt sender, recip, spub;
     int has_sender = 0, has_recip = 0, has_spub = 0;
     uint8_t pub[65]; size_t publen = 0;
+    uint8_t sender96[65]; /* cached sender X9.62, converted once (AE-04) */
     if (profile == 0) {
         if (!o->sign_priv) return fail("sign_priv required");
         u256 d;
@@ -1456,8 +1457,8 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
             pt_mul(&G, &epriv, &sender);
         }
         has_sender = 1;
-        uint8_t sx[65]; ec_x962(&sender, sx);
-        memcpy(pub, sx, 65); publen = 65;
+        ec_x962(&sender, sender96); /* cached for AMK info below */
+        memcpy(pub, sender96, 65); publen = 65;
         if (ecdh(&epriv, &recip, symkey)) {
             memset(&epriv, 0, sizeof epriv); return -1;
         }
@@ -1493,7 +1494,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     memcpy(info, "AEA_AMK", 7); il = 7;
     info[il++] = profile & 0xFF; info[il++] = (profile >> 8) & 0xFF;
     info[il++] = (profile >> 16) & 0xFF; info[il++] = sstr;
-    if (has_sender) { ec_x962(&sender, info + il); il += 65; }
+    if (has_sender) { memcpy(info + il, sender96, 65); il += 65; }
     if (has_recip) { ec_x962(&recip, info + il); il += 65; }
     if (has_spub) { ec_x962(&spub, info + il); il += 65; }
     KD kd; kd.ks = ks;
