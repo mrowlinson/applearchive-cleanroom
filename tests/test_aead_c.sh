@@ -186,6 +186,10 @@ ex() { # $1=tag $2=want-exit $3=want-msg-or-empty rest=args($CLI aeadc ...)
   if [ $_rc -eq "$_want" ] && [ -n "$_out" ] && { [ -z "$_msg" ] || echo "$_out" | grep -qF "$_msg"; }; then ok "$_tag"; else bad "$_tag(rc=$_rc out=$_out)"; fi
 }
 ex err-bad-profile 1 "bad profile" encrypt --profile 9 --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
+# bed Q3: ALL invalid profile forms -> rc1 bad profile (no rc2 split)
+ex err-prof-space 1 "bad profile" encrypt --profile ' ' --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
+ex err-prof-4x 1 "bad profile" encrypt --profile '4x' --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
+ex err-prof-0x10 1 "bad profile" encrypt --profile '0x10' --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-nokey 1 "symmetric key required (32B)" encrypt --profile 1 -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-badalg 1 "bad algorithm" encrypt --profile 1 --key "$WORK/key32.bin" -a bogus -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-badck 1 "bad checksum" encrypt --profile 1 --key "$WORK/key32.bin" --checksum bogus -i "$WORK/msg.txt" -o "$WORK/x.aea"
@@ -239,6 +243,18 @@ for rs in "10 20" "0 100" "100000 5000"; do
   "$CLI" aeadc decrypt --key "$WORK/key32.bin" --range-offset "$1" --range-size "$2" -i "$WORK/rng.aea" -o "$WORK/rng-c.out" 2>/dev/null &&
   cmp -s "$WORK/rng-c.out" "$WORK/rng-exp.out" && ok "range-$1-$2" || bad "range-$1-$2"
 done
+# bed Q3: range-offset invalid -> rc1 'Decryption' (+warn) with 0B out;
+# range-size garbage/sentinel -> rc0 full out (+warn on garbage-suffix)
+ex err-rangeoff-neg 1 "Decryption" decrypt --key "$WORK/key32.bin" --range-offset '-1' -i "$WORK/rng.aea" -o "$WORK/x.out"
+ex err-rangeoff-4x 1 "invalid size: 4xDecryption" decrypt --key "$WORK/key32.bin" --range-offset '4x' -i "$WORK/rng.aea" -o "$WORK/x.out"
+rm -f "$WORK/rgoff.out"
+"$CLI" aeadc decrypt --key "$WORK/key32.bin" --range-offset ' ' -i "$WORK/rng.aea" -o "$WORK/rgoff.out" 2>/dev/null; _rc=$?
+if [ $_rc -eq 1 ] && [ -f "$WORK/rgoff.out" ] && [ ! -s "$WORK/rgoff.out" ]; then ok rangeoff-space-0b; else bad rangeoff-space-0b; fi
+printf 'invalid size: 4x' > "$WORK/warn-exp.txt"
+"$CLI" aeadc decrypt --key "$WORK/key32.bin" --range-offset 0 --range-size '4x' -i "$WORK/rng.aea" -o "$WORK/rgs.out" 2>"$WORK/rgs.err"; _rc=$?
+if [ $_rc -eq 0 ] && cmp -s "$WORK/rgs.out" "$WORK/big.txt" && cmp -s "$WORK/rgs.err" "$WORK/warn-exp.txt"; then ok range-size-garbage; else bad range-size-garbage; fi
+"$CLI" aeadc decrypt --key "$WORK/key32.bin" --range-offset 0 --range-size ' ' -i "$WORK/rng.aea" -o "$WORK/rgs.out" 2>"$WORK/rgs.err"; _rc=$?
+if [ $_rc -eq 0 ] && cmp -s "$WORK/rgs.out" "$WORK/big.txt" && [ ! -s "$WORK/rgs.err" ]; then ok range-size-space; else bad range-size-space; fi
 # stdio: stdin->stdout roundtrip, literal '-' file
 "$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/std.aea" 2>/dev/null
 "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/std.aea" > "$WORK/std.out" 2>/dev/null && cmp -s "$WORK/std.out" "$WORK/msg.txt" && ok stdio-out || bad stdio-out
@@ -256,7 +272,21 @@ printf '%s\n' "$PW" > "$WORK/pwfile-nl.txt"
 "$CLI" aeadc decrypt --password-file "$WORK/pwfile.txt" -i "$WORK/pwf.aea" -o "$WORK/pwf.out" 2>/dev/null &&
 cmp -s "$WORK/pwf.out" "$WORK/msg.txt" && ok pwfile || bad pwfile
 printf '\377\376' > "$WORK/pwfile-bad.bin"
-ex err-pwfile-text 1 "password file not text" encrypt --profile 5 --password-file "$WORK/pwfile-bad.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
+# bed Q4: no text gate -- short binary pwfile is just too short now
+ex err-pwfile-short 1 "Password is too short" encrypt --profile 5 --password-file "$WORK/pwfile-bad.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
+# bed Q4: long-enough non-UTF8/NUL pwfiles accepted byte-exact (roundtrip)
+printf '\351' > "$WORK/pwfile-latin1.bin"; head -c 64 /dev/zero | tr '\0' 'a' >> "$WORK/pwfile-latin1.bin"; printf '\n' >> "$WORK/pwfile-latin1.bin"
+"$CLI" aeadc encrypt --profile 5 --password-file "$WORK/pwfile-latin1.bin" -a none -i "$WORK/msg.txt" -o "$WORK/pwlat.aea" 2>/dev/null &&
+"$CLI" aeadc decrypt --password-file "$WORK/pwfile-latin1.bin" -i "$WORK/pwlat.aea" -o "$WORK/pwlat.out" 2>/dev/null &&
+cmp -s "$WORK/pwlat.out" "$WORK/msg.txt" && ok pwfile-latin1 || bad pwfile-latin1
+printf '\200' > "$WORK/pwfile-cont80.bin"; head -c 64 /dev/zero | tr '\0' 'a' >> "$WORK/pwfile-cont80.bin"; printf '\n' >> "$WORK/pwfile-cont80.bin"
+"$CLI" aeadc encrypt --profile 5 --password-file "$WORK/pwfile-cont80.bin" -a none -i "$WORK/msg.txt" -o "$WORK/pwcon.aea" 2>/dev/null &&
+"$CLI" aeadc decrypt --password-file "$WORK/pwfile-cont80.bin" -i "$WORK/pwcon.aea" -o "$WORK/pwcon.out" 2>/dev/null &&
+cmp -s "$WORK/pwcon.out" "$WORK/msg.txt" && ok pwfile-cont80 || bad pwfile-cont80
+printf '\0' > "$WORK/pwfile-nul.bin"; head -c 64 /dev/zero | tr '\0' 'a' >> "$WORK/pwfile-nul.bin"; printf '\n' >> "$WORK/pwfile-nul.bin"
+"$CLI" aeadc encrypt --profile 5 --password-file "$WORK/pwfile-nul.bin" -a none -i "$WORK/msg.txt" -o "$WORK/pwnul.aea" 2>/dev/null &&
+"$CLI" aeadc decrypt --password-file "$WORK/pwfile-nul.bin" -i "$WORK/pwnul.aea" -o "$WORK/pwnul.out" 2>/dev/null &&
+cmp -s "$WORK/pwnul.out" "$WORK/msg.txt" && ok pwfile-nul || bad pwfile-nul
 K64=$(od -A n -t x1 "$WORK/key32.bin" | tr -d ' \n')
 B64=$(openssl base64 -A -in "$WORK/key32.bin")
 "$CLI" aeadc encrypt --profile 1 --key-value "hex:$K64" -i "$WORK/msg.txt" -o "$WORK/kvh.aea" 2>/dev/null &&
@@ -289,6 +319,22 @@ for bs in 64k 16k 4k 1k; do
   "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/bs.aea" -o "$WORK/bs.out" 2>/dev/null &&
   cmp -s "$WORK/bs.out" "$WORK/msg.txt" && ok "bs-$bs" || bad "bs-$bs"
 done
+# bed Q3: --block huge/space/-1 -> rc0 silent (sentinel clamp); 4x -> rc0
+# with stderr exactly 'invalid size: 4x' (no NL)
+"$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a none -b '99999999999999999999' -i "$WORK/msg.txt" -o "$WORK/blk.aea" 2>/dev/null &&
+"$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/blk.aea" -o "$WORK/blk.out" 2>/dev/null &&
+cmp -s "$WORK/blk.out" "$WORK/msg.txt" && ok blk-huge || bad blk-huge
+"$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a none -b ' ' -i "$WORK/msg.txt" -o "$WORK/blk.aea" 2>/dev/null &&
+"$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/blk.aea" -o "$WORK/blk.out" 2>/dev/null &&
+cmp -s "$WORK/blk.out" "$WORK/msg.txt" && ok blk-space || bad blk-space
+"$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a none -b '-1' -i "$WORK/msg.txt" -o "$WORK/blk.aea" 2>/dev/null &&
+"$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/blk.aea" -o "$WORK/blk.out" 2>/dev/null &&
+cmp -s "$WORK/blk.out" "$WORK/msg.txt" && ok blk-neg || bad blk-neg
+"$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a none -b '4x' -i "$WORK/msg.txt" -o "$WORK/blk.aea" 2>"$WORK/blk.err"; _rc=$?
+printf 'invalid size: 4x' > "$WORK/warn-exp.txt"
+if [ $_rc -eq 0 ] && cmp -s "$WORK/blk.err" "$WORK/warn-exp.txt" &&
+"$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/blk.aea" -o "$WORK/blk.out" 2>/dev/null &&
+cmp -s "$WORK/blk.out" "$WORK/msg.txt"; then ok blk-garbage; else bad blk-garbage; fi
 # concat: decrypt uses first blob only
 cat "$WORK/p1-c.aea" "$WORK/e5.aea" > "$WORK/concat.aea"
 "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/concat.aea" -o "$WORK/concat.out" 2>/dev/null &&
