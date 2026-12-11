@@ -1602,44 +1602,190 @@ class Emit:
 
 
 # ---------------- table emission ----------------
-def emit_tables(tabs, used, tabN):
-    out = []
+def emit_tables_split(tabs, used, tabN):
+    """(header decl lines, rgramc_tab.c def lines) for used tables."""
+    decls = []
+    defs = []
     for nm in tabs:
         if nm not in used:
             continue
         t = tabs[nm]
         if t.kind == "INT":
-            out.append("static const long %s[] = {%s};" % (
+            decls.append("extern const long %s[];" % nm)
+            defs.append("const long %s[] = {%s};" % (
                 nm, ", ".join(repr(v) for v in t.val)))
         elif t.kind == "STR":
-            out.append('static const char %s[] = "%s";' % (
+            decls.append("extern const char %s[];" % nm)
+            defs.append('const char %s[] = "%s";' % (
                 nm, c_escape(t.val)))
         elif t.kind == "STRS":
-            out.append("static const char *%s[] = {" % nm)
+            decls.append("extern const char *%s[];" % nm)
+            defs.append("const char *%s[] = {" % nm)
             for s in t.val:
-                out.append('    "%s",' % c_escape(s))
-            out.append("};")
+                defs.append('    "%s",' % c_escape(s))
+            defs.append("};")
         elif t.kind == "PAIRS":
             w = t.width
-            out.append("enum { PAIRW_%s = %d };" % (nm, w))
-            out.append("static const long %s[][PAIRW_%s] = {" % (
+            decls.append("enum { PAIRW_%s = %d };" % (nm, w))
+            decls.append("extern const long %s[][PAIRW_%s];" % (
                 nm, nm))
+            defs.append("const long %s[][PAIRW_%s] = {" % (nm, nm))
             for row in t.val:
-                out.append("    {%s}," % ", ".join(repr(v)
+                defs.append("    {%s}," % ", ".join(repr(v)
                                                    for v in row))
-            out.append("};")
+            defs.append("};")
             if nm in tabN:
-                out.append("static const long %s_N = %d;" % (
+                decls.append("extern const long %s_N;" % nm)
+                defs.append("const long %s_N = %d;" % (
                     nm, len(t.val)))
         elif t.kind == "DICT":
-            out.append("static const long %s_KEYS[] = {%s};" % (
+            decls.append("extern const long %s_KEYS[];" % nm)
+            decls.append("extern const char *%s_VALS[];" % nm)
+            decls.append("extern const long %s_N;" % nm)
+            defs.append("const long %s_KEYS[] = {%s};" % (
                 nm, ", ".join(repr(k) for k, _ in t.val)))
-            out.append("static const char *%s_VALS[] = {" % nm)
+            defs.append("const char *%s_VALS[] = {" % nm)
             for _, s in t.val:
-                out.append('    "%s",' % c_escape(s))
-            out.append("};")
-            out.append("static const long %s_N = %d;" % (
+                defs.append('    "%s",' % c_escape(s))
+            defs.append("};")
+            defs.append("const long %s_N = %d;" % (
                 nm, len(t.val)))
+    return decls, defs
+
+
+HELPER_ORDER = ("failf", "bit", "grp_list", "grp_range", "hex_of",
+                "hexval", "lmin", "dictstr", "dict_has")
+HELPER_PROTO = {
+    "failf": "int failf(const char *fmt, ...);",
+    "bit": "long bit_at(const uint8_t *pay, long paylen, long i);",
+    "grp_list": ("long grp_list(const uint8_t *pay, long paylen,\n"
+                 "              const long *idx, long k);"),
+    "grp_range": ("long grp_range(const uint8_t *pay, long paylen,\n"
+                  "              long a, long b);"),
+    "hex_of": "void hex_of(const uint8_t *p, long n, char *out);",
+    "hexval": "long hexval(const char *p, long n);",
+    "lmin": "long lmin(long a, long b);",
+    "dictstr": ("const char *dictstr(const long *keys,\n"
+                "                    const char **vals, long n,\n"
+                "                    long key);"),
+    "dict_has": "long dict_has(const long *keys, long n, long key);",
+}
+
+
+def helper_def(key):
+    txt = HELPERS[key]
+    if txt.startswith("static "):
+        txt = txt[len("static "):]
+    return txt
+
+
+# ---------------- tier intervals / dispatch ----------------
+def tier_interval(test):
+    """Top-level n-test -> (lo, hi) inclusive over n>=0, or None (guard)."""
+    if isinstance(test, ast.Compare) and len(test.ops) == 2 and \
+            all(isinstance(o, ast.LtE) for o in test.ops):
+        l, m, r = test.left, test.comparators[0], test.comparators[1]
+        if isinstance(l, ast.Constant) and isinstance(l.value, int) and \
+                isinstance(m, ast.Name) and m.id == "n" and \
+                isinstance(r, ast.Constant) and isinstance(r.value, int):
+            return (l.value, r.value)
+        raise SystemExit("tier chain shape: " + ast.dump(test)[:200])
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 and \
+            isinstance(test.ops[0], ast.Eq):
+        l, r = test.left, test.comparators[0]
+        if isinstance(l, ast.Name) and l.id == "n" and \
+                isinstance(r, ast.Constant) and isinstance(r.value, int):
+            return (r.value, r.value)
+        if isinstance(l, ast.Constant) and isinstance(l.value, int) and \
+                isinstance(r, ast.Name) and r.id == "n":
+            return (l.value, l.value)
+        raise SystemExit("tier eq shape: " + ast.dump(test)[:200])
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 and \
+            isinstance(test.ops[0], ast.LtE):
+        l, r = test.left, test.comparators[0]
+        if isinstance(l, ast.Name) and l.id == "n" and \
+                isinstance(r, ast.Constant) and isinstance(r.value, int):
+            return (0, r.value)
+        raise SystemExit("tier upper shape: " + ast.dump(test)[:200])
+    return None
+
+
+def iv_subtract(iv, claimed):
+    lo, hi = iv
+    pieces = []
+    cur = lo
+    for clo, chi in claimed:
+        if chi < cur:
+            continue
+        if clo > hi:
+            break
+        if clo > cur:
+            pieces.append((cur, min(clo - 1, hi)))
+        cur = max(cur, chi + 1)
+        if cur > hi:
+            break
+    if cur <= hi:
+        pieces.append((cur, hi))
+    return pieces
+
+
+def iv_add(claimed, iv):
+    lo, hi = iv
+    out = []
+    nlo, nhi = lo, hi
+    for clo, chi in claimed:
+        if chi + 1 < nlo or nhi + 1 < clo:
+            out.append((clo, chi))
+        else:
+            nlo, nhi = min(nlo, clo), max(nhi, chi)
+    out.append((nlo, nhi))
+    return sorted(out)
+
+
+def stmt_always_returns(s):
+    if isinstance(s, ast.Return):
+        return True
+    if isinstance(s, ast.If):
+        return bool(s.orelse) and \
+            stmt_list_always_returns(s.body) and \
+            stmt_list_always_returns(s.orelse)
+    return False
+
+
+def stmt_list_always_returns(stmts):
+    return any(stmt_always_returns(s) for s in stmts)
+
+
+def var_decl_lines(vt, names, temps):
+    """Prologue decl lines (indent-1) for vt vars in names + temp ids."""
+    out = []
+    names = set(names)
+    if any(vt[nm][0] == "P" for nm in names):
+        out.append("    enum { PAIRW_P2 = 2 };")
+    for nm, (tag, ex) in vt.items():
+        if nm not in names:
+            continue
+        if tag == "L":
+            out.append("    long %s = 0;" % nm)
+        elif tag == "S":
+            out.append("    char %s[512] = {0};" % nm)
+        elif tag == "FH":
+            out.append("    char %s[512] = {0};" % nm)
+        elif tag == "B":
+            off, ln = ex
+            out.append("    /* bytes %s = pay[%d:%d] */" % (nm, off, ln))
+        elif tag == "P":
+            out.append("    const long (*%s)[PAIRW_%s] = 0;" % (
+                nm, "P%d" % ex))
+            out.append("    long %s_n = 0;" % nm)
+        elif tag == "ROW":
+            out.append("    long %s[%d] = {0};" % (nm, ex))
+        elif tag == "N1":
+            out.append("    long %s = 0; int %s_none = 1;" % (nm, nm))
+        elif tag == "LD":
+            out.append("    /* local dict %s (statics at site) */" % nm)
+    for k in temps:
+        out.append("    char _t%d[512];" % k)
     return out
 
 
@@ -1726,6 +1872,7 @@ CHEAD = """/* rgramc -- lzraven zeros-N payload grammar verifier.
  * Usage: rgramc FILE.rav N. Exit 0 + CLOSED / 1 + GRAMMAR-BREAK / 2.
  */
 #include "rgramc.h"
+#include "rgramc_tab.h"
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -1943,6 +2090,7 @@ def main(argv):
     src = outc = None
     upto = None
     outh = None
+    shard_lines = 12000
     i = 0
     while i < len(argv):
         if argv[i] == "--upto":
@@ -1950,6 +2098,9 @@ def main(argv):
             i += 2
         elif argv[i] == "--header":
             outh = argv[i + 1]
+            i += 2
+        elif argv[i] == "--shard-lines":
+            shard_lines = int(argv[i + 1])
             i += 2
         elif src is None:
             src = argv[i]
@@ -1980,7 +2131,9 @@ def main(argv):
     used = collect_used(body, tabs)
     em = Emit(tabs, inf.vt, srclines)
     prologue = set()
+    segs = []  # (stmt, start, end, marker) tiling em.out
     for st in body:
+        start = len(em.out)
         c = tier_comment(srclines, st)
         if c is not None and isinstance(st, ast.If):
             em.out.append("    " + c)
@@ -1989,66 +2142,257 @@ def main(argv):
             prologue.add(r)
         if isinstance(st, ast.If):
             em.out.append("")
-    if upto is not None:
-        em.w(1, 'fprintf(stderr, "N out of scope\\n");')
-        em.w(1, "return 2;")
+        segs.append((st, start, len(em.out), r))
     if prologue != {"argv", "raw", "ninit"}:
         raise SystemExit("prologue incomplete: %s" % prologue)
     if em.pending:
         raise SystemExit("pending lines left over")
+    pos = 0
+    for _st, s0, s1, _r in segs:
+        if s0 != pos:
+            raise SystemExit("segment tile gap at %d != %d" % (s0, pos))
+        pos = s1
+    if pos != len(em.out):
+        raise SystemExit("segment tile tail mismatch")
     need = set(em.need)
     if "grp_list" in need or "grp_range" in need:
         need.add("bit")
+    for nm, (tag, ex) in inf.vt.items():
+        if tag == "P" and ex != 2:
+            raise SystemExit("P var width != 2: %s" % nm)
+    import os
+    import re
+    INF = 1 << 62
+    pay_lines = None
+    pay_seg_idx = None
+    tiers = []   # {"lines", "raw", "pieces", "lineno"}
+    guards = []  # {"lines", "lo", "pre_pay"}
+    tails = []
+    claimed = []
+    for si, ((st, s0, s1, r), lines) in enumerate(
+            zip(segs, [em.out[a:b] for _s, a, b, _r in segs])):
+        if r in ("argv", "raw", "ninit"):
+            if [ln for ln in lines if ln.strip()]:
+                raise SystemExit("prologue segment nonempty: %r" % (lines,))
+            continue
+        if em.is_pay_assign(st):
+            pay_lines = list(lines)
+            pay_seg_idx = si
+            continue
+        if isinstance(st, ast.If):
+            iv = tier_interval(st.test)
+            if iv is None:
+                dom = iv_subtract((0, INF), claimed)
+                if len(dom) != 1 or dom[0][1] != INF:
+                    raise SystemExit("guard domain not suffix: %r" % (dom,))
+                guards.append({"lines": list(lines), "lo": dom[0][0],
+                               "pre_pay": pay_seg_idx is None})
+                continue
+            if not stmt_list_always_returns(st.body):
+                raise SystemExit("tier not always-returning ln %s" % (
+                    getattr(st, "lineno", "?"),))
+            pieces = iv_subtract(iv, claimed)
+            tiers.append({"lines": list(lines), "raw": iv,
+                          "pieces": pieces,
+                          "lineno": getattr(st, "lineno", 0)})
+            claimed = iv_add(claimed, iv)
+            continue
+        tails.append(list(lines))
+    if pay_lines is None or len(pay_lines) != 2:
+        raise SystemExit("pay segment shape: %r" % (pay_lines,))
+    allpieces = []
+    for t in tiers:
+        allpieces.extend(t["pieces"])
+    allpieces.sort()
+    for a, b in zip(allpieces, allpieces[1:]):
+        if b[0] <= a[1]:
+            raise SystemExit("effective pieces overlap %r %r" % (a, b))
+    for lo, hi in allpieces:
+        if not any(clo <= lo and hi <= chi for clo, chi in claimed):
+            raise SystemExit("piece outside claimed union %r" % ((lo, hi),))
+    if sum(hi - lo + 1 for lo, hi in allpieces) != \
+            sum(hi - lo + 1 for lo, hi in claimed):
+        raise SystemExit("coverage mismatch pieces vs claimed")
+    if tails:
+        fall_lines = [ln for seg in tails for ln in seg]
+    else:
+        fall_lines = ['    fprintf(stderr, "N out of scope\\n");',
+                      "    return 2;"]
+    if not fall_lines or fall_lines[-1].strip() != "return 2;":
+        raise SystemExit("fallthrough tail shape: %r" % (fall_lines[-2:],))
+
+    def decls_for(seg_list):
+        raw = "\n".join(ln for seg in seg_list for ln in seg)
+        txt = "\n".join(ln for ln in raw.splitlines()
+                        if not ln.strip().startswith("/*"))
+        txt = re.sub(r'"(?:\\.|[^"\\])*"', '""', txt)
+        names = []
+        for nm in inf.vt:
+            e = re.escape(nm)
+            if re.search(r"\b%s\b" % e, txt) or \
+                    re.search(r"\b%s_none\b" % e, txt) or \
+                    re.search(r"\b%s_n\b" % e, txt):
+                names.append(nm)
+        temps = sorted({int(m.group(1)) for m in
+                        re.finditer(r"\b_t(\d+)\b", txt)})
+        return var_decl_lines(inf.vt, names, temps)
+
+    # shard banding: tiers sorted by effective lo, balanced by seg lines
+    order = sorted(range(len(tiers)), key=lambda i: (
+        tiers[i]["pieces"][0][0] if tiers[i]["pieces"]
+        else tiers[i]["raw"][0], tiers[i]["raw"][0], i))
+    shard_of = [0] * len(tiers)
+    shard_tiers = []
+    cur = []
+    cur_lines = 0
+    for i in order:
+        if not shard_tiers and not cur:
+            pass
+        shard_of[i] = len(shard_tiers)
+        cur.append(i)
+        cur_lines += len(tiers[i]["lines"])
+        if cur_lines >= shard_lines:
+            shard_tiers.append(cur)
+            cur = []
+            cur_lines = 0
+    if cur or not shard_tiers:
+        shard_tiers.append(cur)
+    # shard_of must reflect closed-list index for tiers after a close:
+    shard_of = [0] * len(tiers)
+    for j, idxs in enumerate(shard_tiers):
+        for i in idxs:
+            shard_of[i] = j
+    nshard = len(shard_tiers)
+
+    outdir = os.path.dirname(os.path.abspath(outc))
+    tab_decls, tab_defs = emit_tables_split(tabs, used, em.tabN)
+    # rgramc_tab.h
+    th = ["/* rgramc_tab.h -- generated tables/shard/helper decls",
+          " * (rgram_gen.py; RT-01 split). */",
+          "#ifndef AAE_RGRAMC_TAB_H",
+          "#define AAE_RGRAMC_TAB_H",
+          "#include <stddef.h>",
+          "#include <stdint.h>",
+          ""]
+    th += tab_decls
+    if "zero" in need:
+        th.append("extern const uint8_t ZERO76[76];")
+    for k in HELPER_ORDER:
+        if k in need or k == "failf":
+            th.append(HELPER_PROTO[k])
+    for j in range(nshard):
+        th.append("int rgram_shard%d(const uint8_t *raw, long rawlen, "
+                  "long n);" % j)
+    th.append("#endif")
+    # rgramc_tab.c
+    tc = ["/* rgramc_tab.c -- generated const tables (rgram_gen.py). */",
+          '#include "rgramc_tab.h"', ""]
+    tc += tab_defs
+    # shard TUs
+    shard_names = []
+    shard_texts = {}
+    for j, idxs in enumerate(shard_tiers):
+        seg_list = [tiers[i]["lines"] for i in sorted(idxs)]
+        sl = [("/* rgramc_shard%02d.c -- generated verify shard %d/%d"
+               " (rgram_gen.py; tier bodies verbatim). */"
+               % (j, j, nshard - 1)),
+              '#include "rgramc_tab.h"',
+              "#include <stdint.h>",
+              "#include <stdio.h>",
+              "#include <stdlib.h>",
+              "#include <string.h>",
+              "",
+              "int rgram_shard%d(const uint8_t *raw, long rawlen, "
+              "long n) {" % j,
+              "    const uint8_t *pay = 0;",
+              "    long paylen = 0;"]
+        sl += decls_for(seg_list)
+        sl += pay_lines
+        for seg in seg_list:
+            sl += seg
+        sl.append('    fprintf(stderr, "N out of scope\\n");')
+        sl.append("    return 2;")
+        sl.append("}")
+        nm = "rgramc_shard%02d.c" % j
+        shard_names.append(nm)
+        shard_texts[nm] = "\n".join(sl) + "\n"
+    for f in os.listdir(outdir):
+        if re.fullmatch(r"rgramc_shard\d+\.c", f) and f not in shard_names:
+            os.remove(os.path.join(outdir, f))
+    for nm, txt in shard_texts.items():
+        open(os.path.join(outdir, nm), "w").write(txt)
+    open(os.path.join(outdir, "rgramc_tab.h"), "w").write("\n".join(th) + "\n")
+    open(os.path.join(outdir, "rgramc_tab.c"), "w").write("\n".join(tc) + "\n")
+    # dispatch TU (outc): helpers + RTAB binary search + guards + fallthrough
     chunks = [CHEAD]
-    chunks.append(HELPERS["failf"])
+    chunks.append(HELPERS["failf"].replace("static int failf",
+                                           "int failf", 1))
     for k in ("zero", "bit", "grp_list", "grp_range", "hex_of",
               "hexval", "lmin", "dictstr", "dict_has"):
         if k in need:
-            chunks.append(HELPERS[k])
-    chunks.append("\n".join(emit_tables(tabs, used, em.tabN)))
+            chunks.append(helper_def(k))
+    chunks.append("static const struct rtab_ent { long lo; long hi; "
+                  "int (*fn)(const uint8_t *, long, long); } RTAB[] = {")
+    piece_rows = []
+    for ti, t in enumerate(tiers):
+        for lo, hi in t["pieces"]:
+            piece_rows.append((lo, hi, shard_of[ti]))
+    piece_rows.sort()
+    if not piece_rows:
+        piece_rows = [(0, -1, 0)]
+    for lo, hi, sj in piece_rows:
+        chunks.append("    {%d, %d, rgram_shard%d}," % (lo, hi, sj))
+    chunks.append("};")
+    chunks.append("enum { RTAB_N = %d };" % len(piece_rows))
     chunks.append("")
     chunks.append("int rgram_verify(const uint8_t *raw, long rawlen, "
                   "long n) {")
     chunks.append("    const uint8_t *pay = 0;")
     chunks.append("    long paylen = 0;")
-    for nm, (tag, ex) in inf.vt.items():
-        if tag == "P" and ex != 2:
-            raise SystemExit("P var width != 2: %s" % nm)
-    if any(tag == "P" for tag, _ in inf.vt.values()):
-        chunks.append("    enum { PAIRW_P2 = 2 };")
-    for nm, (tag, ex) in inf.vt.items():
-        if tag == "L":
-            chunks.append("    long %s = 0;" % nm)
-        elif tag == "S":
-            chunks.append("    char %s[512] = {0};" % nm)
-        elif tag == "FH":
-            chunks.append("    char %s[512] = {0};" % nm)
-        elif tag == "B":
-            off, ln = ex
-            chunks.append("    /* bytes %s = pay[%d:%d] */" % (
-                nm, off, ln))
-        elif tag == "P":
-            chunks.append("    const long (*%s)[PAIRW_%s] = 0;" % (
-                nm, "P%d" % ex))
-            chunks.append("    long %s_n = 0;" % nm)
-        elif tag == "ROW":
-            chunks.append("    long %s[%d] = {0};" % (nm, ex))
-        elif tag == "N1":
-            chunks.append("    long %s = 0; int %s_none = 1;" % (
-                nm, nm))
-        elif tag == "LD":
-            chunks.append("    /* local dict %s (statics at site) */" % nm)
-    for k in range(1, em.tempn + 1):
-        chunks.append("    char _t%d[512];" % k)
-    chunks.append("\n".join(em.out))
+    chunks += decls_for([g["lines"] for g in guards])
+    for g in guards:
+        if not g["pre_pay"]:
+            continue
+        if g["lo"] == 0:
+            chunks += g["lines"]
+        else:
+            chunks.append("    if ((n) >= (%d)) {" % g["lo"])
+            chunks += [("    " + ln) if ln.strip() else ln
+                       for ln in g["lines"]]
+            chunks.append("    }")
+    chunks += pay_lines
+    chunks.append("    (void)pay;")
+    for g in guards:
+        if g["pre_pay"]:
+            continue
+        if g["lo"] == 0:
+            chunks += g["lines"]
+        else:
+            chunks.append("    if ((n) >= (%d)) {" % g["lo"])
+            chunks += [("    " + ln) if ln.strip() else ln
+                       for ln in g["lines"]]
+            chunks.append("    }")
+    chunks.append("    int lo_i = 0, hi_i = RTAB_N - 1;")
+    chunks.append("    while (lo_i <= hi_i) {")
+    chunks.append("        int mid = lo_i + (hi_i - lo_i) / 2;")
+    chunks.append("        if (n < RTAB[mid].lo) {")
+    chunks.append("            hi_i = mid - 1;")
+    chunks.append("        } else if (n > RTAB[mid].hi) {")
+    chunks.append("            lo_i = mid + 1;")
+    chunks.append("        } else {")
+    chunks.append("            return RTAB[mid].fn(raw, rawlen, n);")
+    chunks.append("        }")
+    chunks.append("    }")
+    chunks += fall_lines
     chunks.append("}")
     chunks.append(CMAIN)
-    open(outc, "w").write("\n".join(chunks))
+    open(outc, "w").write("\n".join(chunks) + "\n")
     if outh is not None:
         open(outh, "w").write(HFILE)
     print("rgram_gen: tables=%d/%d temps=%d loops=%d bumps=%d "
-          "upto=%s -> %s" % (len(used), len(tabs), em.tempn, em.loopn,
-                              nbumps, upto, outc))
+          "shards=%d pieces=%d upto=%s -> %s" % (
+              len(used), len(tabs), em.tempn, em.loopn,
+              nbumps, nshard, len(piece_rows), upto, outc))
 
 
 if __name__ == "__main__":
