@@ -1836,8 +1836,13 @@ static void dec_seg_task(void *ctx, size_t idx) {
     j->plainls[idx] = plainl;
 }
 
-int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
-                 uint8_t **out, size_t *out_len) {
+static int dec_hdr_parse(const uint8_t *blob, size_t blen, cur *c_out,
+                         const uint8_t **auth_out, const uint8_t **sig_out,
+                         const uint8_t **pub_out, const uint8_t **salt_out,
+                         const uint8_t **rmac_out, const uint8_t **rdata_out,
+                         const uint8_t **cmac_out, int *prof_out, int *sstr_out,
+                         uint32_t *auth_sz_out, size_t *sig_start_out,
+                         size_t *sig_end_out, size_t *prologue_end_out) {
     p256_init();
     cur c = {blob, blen, 0};
     const uint8_t *hdr, *auth, *sig, *pub, *salt, *rmac, *rdata, *cmac;
@@ -1858,7 +1863,17 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
     if (cread(&c, 48, &rdata)) return fail("truncated prologue");
     if (cread(&c, 32, &cmac)) return fail("truncated prologue");
     size_t prologue_end = c.pos;
+    *c_out = c; *auth_out = auth; *sig_out = sig; *pub_out = pub;
+    *salt_out = salt; *rmac_out = rmac; *rdata_out = rdata; *cmac_out = cmac;
+    *prof_out = prof; *sstr_out = sstr; *auth_sz_out = auth_sz;
+    *sig_start_out = sig_start; *sig_end_out = sig_end;
+    *prologue_end_out = prologue_end;
+    return 0;
+}
 
+static int dec_key_setup(const aead_dec_opt *o, int prof, int sstr,
+                         const uint8_t *pub, const uint8_t *salt,
+                         jpt *spub_out, KD *kd_out) {
     uint8_t symkey[AEAD_KEY_MAX]; size_t symlen = 0;
     jpt sender, recip, spub;
     int has_sender = 0, has_recip = 0, has_spub = 0;
@@ -1899,7 +1914,13 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
     KD kd; kd.ks = PROF_INFO[prof].ksz; kd.prk0_ok = 0;
     hkdf(symkey, symlen, info, il, kdsalt, 32, kd.main, 32);
     hkdf_prk(kd.main, 32, NULL, 0, kd.prk0); kd.prk0_ok = 1;
+    *spub_out = spub; *kd_out = kd;
+    return 0;
+}
 
+static int dec_sig_verify(int prof, const uint8_t *sig, const uint8_t *blob,
+                          size_t sig_start, size_t sig_end,
+                          size_t prologue_end, KD kd, jpt spub) {
     if (prof == 0 || prof == 2 || prof == 4) {
         uint8_t s[128];
         if (prof != 0) {
@@ -1924,7 +1945,16 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
         uint8_t h[32]; sha256(pro.p, pro.n, h); bfree(&pro);
         if (ecdsa_verify(&spub, h, s, derlen)) return -1;
     }
-    /* root */
+    return 0;
+}
+
+static int dec_root_parse(KD kd, const uint8_t *cmac, const uint8_t *auth,
+                          uint32_t auth_sz, size_t blen, const uint8_t *rdata,
+                          const uint8_t *rmac,
+                          uint64_t *orig_out, uint64_t *arc_out,
+                          uint32_t *segper_out, uint32_t *segbs_out,
+                          char *comp_out, int *ckalg_out,
+                          uint8_t *padkey_out) {
     uint8_t rk[AEAD_KEY_MAX]; kd_rootkey(&kd, rk);
     uint8_t csalt[64]; memcpy(csalt, cmac, 32); memcpy(csalt + 32, auth, auth_sz);
     uint8_t *rh = NULL; size_t rhl = 0;
@@ -1943,43 +1973,49 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
     if (blen < arc) return fail("truncated archive");
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
-    if (orig == 0) {
-        if (arc > prologue_end) {
-            uint8_t m[32];
-            /* HMAC(padkey, blob[pe:arc]) == cmac */
-            hmac_sha256(padkey, 32, blob + prologue_end,
-                        arc - prologue_end, m);
-            if (ct_eq(m, cmac, 32)) return fail("padding auth failed");
-        }
-        return slice_range(blob, 0, o->has_range_off, o->range_off,
-                           o->has_range_size, o->range_size, out, out_len);
-    }
-    size_t shsz = 8 + CSZ[ckalg];
-    buf obuf = {0}; breserve_soft(&obuf, (size_t)orig);
-    int ci = 0;
-    for (;;) {
+    *orig_out = orig; *arc_out = arc; *segper_out = segper;
+    *segbs_out = segbs; *comp_out = comp; *ckalg_out = ckalg;
+    memcpy(padkey_out, padkey, 32);
+    return 0;
+}
+
+static int dec_cluster_header(cur *c, KD kd, int ci, uint32_t segper,
+                              size_t shsz, const uint8_t *cmac, buf *obuf,
+                              uint8_t **sh_out, const uint8_t **nmac_out,
+                              const uint8_t **sms_out, uint8_t *prkck_out) {
         uint8_t ck[32]; kd_clustkey(&kd, ci, ck);
         uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
         uint8_t chk[AEAD_KEY_MAX]; kd_chek_prk(prkck, kd.ks, chk);
         const uint8_t *shs, *nmac, *sms;
-        if (cread(&c, shsz * segper, &shs) || cread(&c, 32, &nmac) ||
-            cread(&c, 32 * (size_t)segper, &sms))
-            { bfree(&obuf); return fail("truncated cluster header"); }
+        if (cread(c, shsz * segper, &shs) || cread(c, 32, &nmac) ||
+            cread(c, 32 * (size_t)segper, &sms))
+            { bfree(obuf); return fail("truncated cluster header"); }
         size_t nsslen = 32 + 32 * (size_t)segper;
         uint8_t *nss = build_nss(nmac, sms, segper);
-        if (!nss) { bfree(&obuf); return fail("out of memory"); }
+        if (!nss) { bfree(obuf); return fail("out of memory"); }
         uint8_t *sh = NULL; size_t shl = 0;
         int dvr = dec_ver(chk, kd.ks, shs, shsz * segper, nss, nsslen,
                           cmac, &sh, &shl);
         free(nss);
         if (dvr) {
-            bfree(&obuf); return -1;
+            bfree(obuf); return -1;
         }
         memset(chk, 0, 80);
         if (shl != shsz * segper) {
-            free(sh); bfree(&obuf); return fail("internal error");
+            free(sh); bfree(obuf); return fail("internal error");
         }
-        if (segper) {
+    *sh_out = sh; *nmac_out = nmac; *sms_out = sms;
+    memcpy(prkck_out, prkck, 32);
+    return 0;
+}
+
+static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
+                           size_t shsz, uint32_t segper, const uint8_t *sms,
+                           uint8_t *prkck, KD kd, char comp, int ckalg,
+                           const aead_dec_opt *o, buf *obuf, uint8_t *padkey,
+                           const uint8_t *nmac, uint64_t orig, uint64_t arc,
+                           uint32_t segbs,
+                           uint8_t **out, size_t *out_len, cur *c) {
             /* Segments run in parallel only after the cluster header
              * tag verified above (no plaintext released before it,
              * as serial). Only segments up to the first cumulative
@@ -1988,8 +2024,8 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
              * lowest index wins with the serial message, matching
              * serial first-failure verdicts exactly. Header/KD/EC/
              * scrypt work stays serial around this. */
-            size_t data_start = c.pos;
-            size_t have0 = obuf.n;
+            size_t data_start = c->pos;
+            size_t have0 = obuf->n;
             size_t *offs = malloc(segper * sizeof *offs);
             char *trunc = calloc(segper, 1);
             uint8_t **plains = calloc(segper, sizeof *plains);
@@ -2000,7 +2036,7 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                 !errs) {
                 free(offs); free(trunc); free(plains); free(plainls);
                 free(fcodes); free(errs);
-                free(sh); bfree(&obuf); return fail("out of memory");
+                free(sh); bfree(obuf); return fail("out of memory");
             }
             size_t need = segper, cum = 0;
             uint64_t csum = 0;
@@ -2049,20 +2085,20 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                 for (size_t k = 0; k < need; k++) free(plains[k]);
                 free(offs); free(trunc); free(plains); free(plainls);
                 free(fcodes); free(errs);
-                free(sh); bfree(&obuf); return -1;
+                free(sh); bfree(obuf); return -1;
             }
             for (size_t i = 0; i < need; i++) {
-                if (bput(&obuf, plains[i], plainls[i])) {
+                if (bput(obuf, plains[i], plainls[i])) {
                     free(plains[i]);
                     for (size_t k = i + 1; k < need; k++) free(plains[k]);
                     free(offs); free(trunc); free(plains);
                     free(plainls); free(fcodes); free(errs);
-                    free(sh); bfree(&obuf); return -1;
+                    free(sh); bfree(obuf); return -1;
                 }
                 free(plains[i]);
                 plains[i] = NULL;
             }
-            if (obuf.n >= orig) {
+            if (obuf->n >= orig) {
                 size_t padstart = data_start + offs[need - 1] +
                     get32le(sh + shsz * (need - 1) + 4);
                 int failed = 0;
@@ -2076,10 +2112,10 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                     err_set_tls("padding auth failed");
                     free(offs); free(trunc); free(plains);
                     free(plainls); free(fcodes); free(errs);
-                    free(sh); bfree(&obuf); return -1;
+                    free(sh); bfree(obuf); return -1;
                 }
-                uint8_t *full = obuf.p;
-                size_t fulll = obuf.n;
+                uint8_t *full = obuf->p;
+                size_t fulll = obuf->n;
                 free(offs); free(trunc); free(plains); free(plainls);
                 free(fcodes); free(errs);
                 if (!o->has_range_off && !o->has_range_size) {
@@ -2098,14 +2134,78 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                 if (rc2) return -1;
                 *out = sl; *out_len = sll; return 0;
             }
-            c.pos = data_start + cum;
+            c->pos = data_start + cum;
             free(offs); free(trunc); free(plains); free(plainls);
             free(fcodes); free(errs);
+    return 1;
+}
+
+static int dec_clusters(const uint8_t *blob, size_t blen, cur c, KD kd,
+                        uint8_t *padkey, const aead_dec_opt *o,
+                        uint8_t **out, size_t *out_len, uint64_t orig,
+                        uint64_t arc, uint32_t segper, uint32_t segbs,
+                        const uint8_t *cmac, char comp, int ckalg) {
+    size_t shsz = 8 + CSZ[ckalg];
+    buf obuf = {0}; breserve_soft(&obuf, (size_t)orig);
+    int ci = 0;
+    for (;;) {
+        const uint8_t *nmac, *sms;
+        uint8_t *sh;
+        uint8_t prkck[32];
+        int rc = dec_cluster_header(&c, kd, ci, segper, shsz, cmac, &obuf,
+                                    &sh, &nmac, &sms, prkck);
+        if (rc) return rc;
+        if (segper) {
+            rc = dec_segment_run(blob, blen, sh, shsz, segper, sms, prkck, kd,
+                                 comp, ckalg, o, &obuf, padkey, nmac, orig, arc,
+                                 segbs, out, out_len, &c);
+            if (rc != 1) return rc;
         }
         free(sh);
         cmac = nmac; ci++;
         if (ci > AEAD_MAX_CLUSTERS) { bfree(&obuf); return fail("truncated archive"); }
     }
+    return -1; /* unreachable: loop exits only via returns above */
+}
+
+int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
+                 uint8_t **out, size_t *out_len) {
+    cur c;
+    const uint8_t *auth, *sig, *pub, *salt, *rmac, *rdata, *cmac;
+    int prof, sstr;
+    uint32_t auth_sz;
+    size_t sig_start, sig_end, prologue_end;
+    jpt spub;
+    KD kd;
+    uint64_t orig, arc;
+    uint32_t segper, segbs;
+    char comp;
+    int ckalg;
+    uint8_t padkey[32];
+    int rc = dec_hdr_parse(blob, blen, &c, &auth, &sig, &pub, &salt, &rmac,
+                           &rdata, &cmac, &prof, &sstr, &auth_sz, &sig_start,
+                           &sig_end, &prologue_end);
+    if (rc) return rc;
+    rc = dec_key_setup(o, prof, sstr, pub, salt, &spub, &kd);
+    if (rc) return rc;
+    rc = dec_sig_verify(prof, sig, blob, sig_start, sig_end, prologue_end, kd, spub);
+    if (rc) return rc;
+    rc = dec_root_parse(kd, cmac, auth, auth_sz, blen, rdata, rmac, &orig,
+                        &arc, &segper, &segbs, &comp, &ckalg, padkey);
+    if (rc) return rc;
+    if (orig == 0) {
+        if (arc > prologue_end) {
+            uint8_t m[32];
+            /* HMAC(padkey, blob[pe:arc]) == cmac */
+            hmac_sha256(padkey, 32, blob + prologue_end,
+                        arc - prologue_end, m);
+            if (ct_eq(m, cmac, 32)) return fail("padding auth failed");
+        }
+        return slice_range(blob, 0, o->has_range_off, o->range_off,
+                           o->has_range_size, o->range_size, out, out_len);
+    }
+    return dec_clusters(blob, blen, c, kd, padkey, o, out, out_len, orig, arc,
+                        segper, segbs, cmac, comp, ckalg);
 }
 
 static size_t seg_plain_len(size_t data_len, size_t bs, size_t gi) {
@@ -2279,9 +2379,9 @@ static void free_encrypted_state(cluster *cls, size_t ncl,
     free(storedl);
     free(padB);
 }
-int aead_encrypt(const uint8_t *data, size_t data_len,
-                 const aead_enc_opt *o, uint8_t **out, size_t *out_len) {
-    p256_init();
+static int enc_validate(const aead_enc_opt *o, int *profile_out,
+                        char *comp_out, int *ckalg_out, uint64_t *padq_out,
+                        int *sstr_out, size_t *ks_out) {
     int profile = o->profile;
     if (profile < 0 || profile > 5) return fail("bad profile");
     /* P3: block sizes are u32 in the format; >u32 cannot be
@@ -2299,7 +2399,16 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     if (padq != 0 && padq < 16) return fail("bad padding (must be 0/none or >= 16)");
     int sstr = 0; /* pinned (proto v1/v2: scrypt strength 0 on encrypt) */
     size_t ks = PROF_INFO[profile].ksz;
+    *profile_out = profile; *comp_out = comp; *ckalg_out = ckalg;
+    *padq_out = padq; *sstr_out = sstr; *ks_out = ks;
+    return 0;
+}
 
+static int enc_profile_setup(const aead_enc_opt *o, int profile, int sstr,
+                             size_t ks,
+                             u256 *signd_out, int *has_signd_out,
+                             uint8_t *pub_out, size_t *publen_out,
+                             uint8_t *salt_out, KD *kd_out) {
     uint8_t symkey[AEAD_KEY_MAX]; size_t symlen = 0;
     u256 epriv; /* always established below (parsed or generated) */
     u256 signd; int has_signd = 0; /* retained sign_priv scalar (AE-02) */
@@ -2364,7 +2473,21 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     KD kd; kd.ks = ks; kd.prk0_ok = 0;
     hkdf(symkey, symlen, info, il, kdsalt, 32, kd.main, 32);
     hkdf_prk(kd.main, 32, NULL, 0, kd.prk0); kd.prk0_ok = 1;
+    *signd_out = signd; *has_signd_out = has_signd;
+    memcpy(pub_out, pub, 65); *publen_out = publen;
+    memcpy(salt_out, salt, 32); *kd_out = kd;
+    return 0;
+}
 
+static int enc_precompress(const uint8_t *data, size_t data_len,
+                           const aead_enc_opt *o, char comp, int ckalg,
+                           int profile, size_t publen, uint64_t padq, KD kd,
+                           size_t *segper_out, size_t *bs_out, size_t *nseg_out,
+                           uint8_t ***stored_out, size_t **storedl_out,
+                           size_t *ncl_out, size_t *shsz_out, uint32_t *asz_out,
+                           size_t *siglen_out, size_t *publlen_out,
+                           size_t *padlen_out, size_t *arc_out,
+                           uint8_t *padkey_out, uint8_t **pad_out) {
     /* segment pre-compress; OBS-1 clamp (decrypt reads segper from the
      * authenticated header and never needs this value). */
     size_t bs = (size_t)(o->block_size < AEAD_MIN_SEG_SIZE
@@ -2446,13 +2569,21 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         }
         randbytes(pad, padlen);
     }
+    *segper_out = segper; *bs_out = bs; *nseg_out = nseg;
+    *stored_out = stored;
+    *storedl_out = storedl; *ncl_out = ncl; *shsz_out = shsz;
+    *asz_out = asz; *siglen_out = siglen; *publlen_out = publlen;
+    *padlen_out = padlen; *arc_out = arc; memcpy(padkey_out, padkey, 32);
+    *pad_out = pad;
+    return 0;
+}
 
-    cluster *cls = calloc(ncl ? ncl : 1, sizeof *cls);
-    uint8_t cmacA[32];
-    int stage = 0; /* 0 ok, 1 oom, 2 crypto-fail, 3 smacs, 4 nmacs */
-    size_t cix = 0;
-    if (ncl && !cls) stage = 1;
-    uint8_t *padB = pad; pad = NULL; /* cls cleanup owns padB below */
+static int enc_forward(const uint8_t *data, size_t data_len,
+                       const aead_enc_opt *o, char comp, int ckalg, size_t bs,
+                       size_t nseg, uint8_t **stored, size_t *storedl,
+                       size_t ncl, size_t shsz, const size_t segper, KD kd,
+                       cluster *cls, int *stage_out, size_t *cix_out) {
+    int stage = 0; size_t cix = 0;
     for (cix = 0; stage == 0 && cix < ncl; cix++) {
         uint8_t ck[32]; kd_clustkey(&kd, (uint32_t)cix, ck);
         uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
@@ -2545,6 +2676,25 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         cls[cix].sms = sms; cls[cix].segp = segp; cls[cix].segn = segn;
         cls[cix].nsegc = nblobs; cls[cix].tab = tab;
     }
+    *stage_out = stage; *cix_out = cix;
+    return 0;
+}
+
+static int enc_clusters(const uint8_t *data, size_t data_len,
+                        const aead_enc_opt *o, char comp, int ckalg, size_t bs,
+                        size_t nseg, uint8_t **stored, size_t *storedl,
+                        size_t ncl, size_t shsz, const size_t segper,
+                        size_t padlen, uint8_t *padkey, uint8_t *pad, KD kd,
+                        cluster **cls_out, uint8_t *cmacA_out,
+                        uint8_t **padB_out) {
+    cluster *cls = calloc(ncl ? ncl : 1, sizeof *cls);
+    uint8_t cmacA[32];
+    int stage = 0; /* 0 ok, 1 oom, 2 crypto-fail, 3 smacs, 4 nmacs */
+    size_t cix = 0;
+    if (ncl && !cls) stage = 1;
+    uint8_t *padB = pad; pad = NULL; /* cls cleanup owns padB below */
+    enc_forward(data, data_len, o, comp, ckalg, bs, nseg, stored, storedl, ncl,
+                shsz, segper, kd, cls, &stage, &cix);
     /* reverse pass: cluster header tags + nmac chaining (oracle-observed:
      * nmac[i] = tag[i+1]; last nmac = pad-auth or random). Fixed nmacs stay
      * verbatim (proto parity; oracle-rejected for ncl>1, like the proto). */
@@ -2589,6 +2739,19 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         if (stage == 1) return fail("out of memory");
         return -1;
     }
+    *cls_out = cls; memcpy(cmacA_out, cmacA, 32); *padB_out = padB;
+    return 0;
+}
+
+static int enc_trailer(size_t data_len, size_t arc, size_t bs,
+                       const size_t segper, size_t shsz, uint32_t asz,
+                       size_t siglen, size_t publlen, uint8_t *pub,
+                       uint8_t *salt, int profile, int sstr, char comp,
+                       int ckalg, const aead_enc_opt *o, KD kd, u256 signd,
+                       int has_signd, cluster *cls, uint8_t *cmacA,
+                       uint8_t **stored, size_t *storedl, size_t nseg,
+                       size_t ncl, uint8_t *padB, size_t padlen,
+                       uint8_t **out, size_t *out_len) {
     uint8_t rh[48]; memset(rh, 0, 48);
     put64le(rh, data_len); put64le(rh + 8, arc);
     put32le(rh + 16, (uint32_t)bs); put32le(rh + 20, (uint32_t)segper);
@@ -2679,6 +2842,45 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     free_encrypted_state(cls, ncl, stored, storedl, nseg, padB);
     if (owr || ob.n != arc) { bfree(&ob); return fail("internal error"); }
     *out = ob.p; *out_len = ob.n; return 0;
+}
+
+int aead_encrypt(const uint8_t *data, size_t data_len,
+                 const aead_enc_opt *o, uint8_t **out, size_t *out_len) {
+    int profile, ckalg, sstr, has_signd = 0;
+    char comp;
+    uint64_t padq;
+    size_t ks;
+    u256 signd;
+    uint8_t pub[65]; size_t publen = 0;
+    uint8_t salt[32];
+    KD kd;
+    int rc = enc_validate(o, &profile, &comp, &ckalg, &padq, &sstr, &ks);
+    if (rc) return rc;
+    rc = enc_profile_setup(o, profile, sstr, ks, &signd, &has_signd, pub,
+                           &publen,
+                           salt, &kd);
+    if (rc) return rc;
+    size_t bs, nseg, ncl, shsz, segper, siglen, publlen, padlen, arc;
+    uint32_t asz;
+    uint8_t **stored, *pad = NULL;
+    size_t *storedl;
+    uint8_t padkey[32];
+    rc = enc_precompress(data, data_len, o, comp, ckalg, profile, publen, padq,
+                         kd, &segper, &bs, &nseg, &stored, &storedl, &ncl,
+                         &shsz,
+                         &asz, &siglen, &publlen, &padlen, &arc, padkey, &pad);
+    if (rc) return rc;
+    cluster *cls;
+    uint8_t cmacA[32];
+    uint8_t *padB;
+    rc = enc_clusters(data, data_len, o, comp, ckalg, bs, nseg, stored,
+                      storedl, ncl, shsz, segper, padlen, padkey, pad, kd,
+                      &cls, cmacA, &padB);
+    if (rc) return rc;
+    return enc_trailer(data_len, arc, bs, segper, shsz, asz, siglen, publlen,
+                       pub, salt, profile, sstr, comp, ckalg, o, kd, signd,
+                       has_signd, cls, cmacA, stored, storedl, nseg, ncl,
+                       padB, padlen, out, out_len);
 }
 
 /* ================= CLI helpers (mirror proto/aead.py main) ============ */
@@ -3769,8 +3971,11 @@ static int senc_compute(void *ctx, size_t slotidx) {
  * (library order checks those per cluster inside its loop), and
  * randbytes draw order around pad generation (observable only in
  * nondeterministic mode, where bytes differ run to run anyway). */
-static int s_encrypt(FILE *inf, const char *inname, const char *outp,
-                     const aead_enc_opt *o) {
+static int senc_setup(FILE *inf, const aead_enc_opt *o, int *profile_out,
+                      char *comp_out, int *ckalg_out, uint64_t *padq_out,
+                      int *scrypt_strength_out, size_t *ks_out,
+                      u256 *signd_out, int *has_signd_out, uint8_t *pub_out,
+                      size_t *publen_out, uint8_t *salt_out, KD *kd_out) {
     (void)setvbuf(inf, NULL, _IOFBF, 1 << 20);
     p256_init();
     int profile = o->profile;
@@ -3856,6 +4061,29 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
     hkdf_prk(kd.main, 32, NULL, 0, kd.prk0); kd.prk0_ok = 1;
     if (o->nmacs && (o->nmacs_len % 32)) return fail("nmacs must be 32B multiples");
     if (o->smacs && (o->smacs_len % 32)) return fail("smacs must be 32B multiples");
+    *profile_out = profile; *comp_out = comp; *ckalg_out = ckalg;
+    *padq_out = padq; *scrypt_strength_out = scrypt_strength; *ks_out = ks;
+    *signd_out = signd; *has_signd_out = has_signd;
+    memcpy(pub_out, pub, 65); *publen_out = publen;
+    memcpy(salt_out, salt, 32); *kd_out = kd;
+    return 0;
+}
+
+static int senc_open_out(FILE *inf, const char *inname, const char *outp,
+                         const aead_enc_opt *o, int profile, char comp,
+                         int ckalg, size_t ks, size_t publen, struct stat *ist_out,
+                         uint64_t *data_len_out, size_t *bs_out,
+                         size_t *segper_out, size_t *shsz_out, size_t *nseg_out,
+                         size_t *ncl_out, uint32_t *asz_out, size_t *siglen_out,
+                         char **odir_out, size_t *prologue_end0_out,
+                         size_t *hdrlen0_out, char **metapath_out,
+                         char **outpath_t_out, FILE **metasp_out, FILE **outf_out,
+                         uint64_t **cl_bytes_out, uint64_t **cl_off_out,
+                         uint8_t **plainbuf_out, uint64_t *outseg_off_out,
+                         segwin **win_out, senc_job **wjob_out,
+                         size_t *nw_slots_out, size_t *metarec_out,
+                         uint64_t *segsum_out, int *failed_out,
+                         uint8_t **tab_c_out, uint8_t **sms_c_out) {
     struct stat ist;
     if (fstat(fileno(inf), &ist) != 0 || ist.st_size < 0)
         return fail("cannot read %s", inname);
@@ -3943,6 +4171,29 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
     uint8_t *tab_c = calloc(shsz * segper, 1);
     uint8_t *sms_c = malloc(32 * segper);
     if (!tab_c || !sms_c) { fail("out of memory"); failed = 1; }
+    *ist_out = ist; *data_len_out = data_len; *bs_out = bs;
+    *segper_out = segper; *shsz_out = shsz; *nseg_out = nseg; *ncl_out = ncl;
+    *asz_out = asz; *siglen_out = siglen; *odir_out = odir;
+    *prologue_end0_out = prologue_end0; *hdrlen0_out = hdrlen0;
+    *metapath_out = metapath; *outpath_t_out = outpath_t;
+    *metasp_out = metasp; *outf_out = outf; *cl_bytes_out = cl_bytes;
+    *cl_off_out = cl_off; *plainbuf_out = plainbuf;
+    *outseg_off_out = outseg_off; *win_out = win; *wjob_out = wjob;
+    *nw_slots_out = nw_slots; *metarec_out = metarec; *segsum_out = segsum;
+    *failed_out = failed; *tab_c_out = tab_c; *sms_c_out = sms_c;
+    return 0;
+}
+
+static int senc_forward(FILE *inf, const char *inname, const char *outp,
+                        const aead_enc_opt *o, char comp, int ckalg, size_t ks,
+                        size_t bs, uint64_t data_len, size_t shsz,
+                        const size_t segper, size_t nseg, size_t ncl,
+                        size_t hdrlen0, uint8_t *plainbuf, uint8_t *tab_c,
+                        uint8_t *sms_c, FILE *outf, FILE *metasp,
+                        uint64_t *cl_bytes, segwin *win, senc_job *wjob,
+                        size_t nw_slots, KD kd, uint64_t segsum,
+                        uint64_t outseg_off, int failed,
+                        uint64_t *segsum_out, int *failed_out) {
     for (size_t cix = 0; cix < ncl && !failed; cix++) {
         uint8_t ck[32]; kd_clustkey(&kd, (uint32_t)cix, ck);
         uint8_t *tab = tab_c, *sms = sms_c; /* hoisted; fully overwritten per cluster */
@@ -4044,16 +4295,30 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
                    !write_exact(metasp, sms, 32 * segper);
         if (werr) { fail("cannot write %s", outp); failed = 1; }
     }
-    int senc_rc = -1;
-    uint8_t *pad = NULL, *tabbuf = NULL, *smsbuf = NULL, *nssbuf_enc = NULL;
-    uint8_t *rdata_stored = NULL;
+    *segsum_out = segsum; *failed_out = failed;
+    return 0;
+}
+
+static int senc_first(const aead_enc_opt *o, FILE *inf, const char *inname,
+                      int failed, uint64_t data_len, struct stat ist,
+                      size_t prologue_end0, size_t hdrlen0, size_t ncl,
+                      uint64_t segsum, uint64_t padq, KD kd, uint64_t *cl_bytes,
+                      uint64_t *cl_off, size_t shsz, const size_t segper,
+                      FILE *metasp, size_t metarec, uint8_t *tabbuf,
+                      uint8_t *smsbuf, uint8_t *nssbuf_enc, FILE *outf,
+                      const char *outp, size_t ks, uint8_t **pad_out,
+                      uint8_t **tabbuf_out, uint8_t **smsbuf_out,
+                      uint8_t **nssbuf_enc_out, uint8_t *cmacA_out,
+                      uint64_t *arc_out, size_t *padlen_out,
+                      uint64_t *padstart_out) {
+    uint8_t *pad = NULL;
     if (!failed && o->smacs && o->smacs_len < 32 * segper * ncl) {
         fail("smacs too short"); failed = 1;
     }
     if (!failed && o->nmacs && o->nmacs_len < 32 * ncl) {
         fail("nmacs too short"); failed = 1;
     }
-    if (failed) goto senc_out;
+    if (failed) return -1;
     /* TOCTOU recheck: the input must still match the size/mtime
      * snapshot taken before pass 1; a changed file fails with the
      * existing cannot-read class instead of mixing snapshot and live
@@ -4064,7 +4329,7 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
             (uint64_t)ist3.st_size != data_len ||
             ist3.st_mtimespec.tv_sec != ist.st_mtimespec.tv_sec ||
             ist3.st_mtimespec.tv_nsec != ist.st_mtimespec.tv_nsec) {
-            fail("cannot read %s", inname); goto senc_out;
+            fail("cannot read %s", inname); return -1;
         }
     }
     size_t prologue_end = prologue_end0;
@@ -4077,7 +4342,8 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
     if (padlen) {
         pad = malloc(padlen);
-        if (!pad) { fail("out of memory"); goto senc_out; }
+    *pad_out = pad;
+        if (!pad) { fail("out of memory"); return -1; }
         randbytes(pad, padlen);
     }
     { /* per-cluster header offsets in the output temp layout */
@@ -4087,19 +4353,21 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
     tabbuf = malloc(shsz * segper);
     smsbuf = malloc(32 * segper);
     nssbuf_enc = malloc(32 + 32 * segper);
-    if (!tabbuf || !smsbuf || !nssbuf_enc) { fail("out of memory"); goto senc_out; }
+    *tabbuf_out = tabbuf; *smsbuf_out = smsbuf;
+    *nssbuf_enc_out = nssbuf_enc;
+    if (!tabbuf || !smsbuf || !nssbuf_enc) { fail("out of memory"); return -1; }
     uint8_t cmacA[32]; int have_cmac = 0;
     if (ncl) {
         uint8_t next[32];
         for (size_t r = ncl; r-- > 0;) {
             if (fseeko(metasp, (off_t)(r * metarec), SEEK_SET)) {
-                fail("internal error"); goto senc_out;
+                fail("internal error"); return -1;
             }
             uint8_t ckbuf[32];
             if (!fread_exact(metasp, ckbuf, 32) ||
                 !fread_exact(metasp, tabbuf, shsz * segper) ||
                 !fread_exact(metasp, smsbuf, 32 * segper)) {
-                fail("internal error"); goto senc_out;
+                fail("internal error"); return -1;
             }
             uint8_t prkck[32]; hkdf_prk(ckbuf, 32, NULL, 0, prkck);
             uint8_t chk[AEAD_KEY_MAX]; kd_chek_prk(prkck, ks, chk);
@@ -4117,18 +4385,38 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
             int evr = enc_ver(chk, ks, tabbuf, shsz * segper, nss,
                               32 + 32 * segper, &shs, &shsl, want);
             memset(chk, 0, 80);
-            if (evr) { free(shs); goto senc_out; }
+            if (evr) { free(shs); return -1; }
             int werr = pwrite_exact(outf, shs, shsz * segper, cl_off[r]) ||
                        pwrite_exact(outf, nmac, 32, cl_off[r] + shsz * segper) ||
                        pwrite_exact(outf, smsbuf, 32 * segper,
                                     cl_off[r] + shsz * segper + 32);
             free(shs);
-            if (werr) { fail("cannot write %s", outp); goto senc_out; }
+            if (werr) { fail("cannot write %s", outp); return -1; }
             if (r == 0) { memcpy(cmacA, want, 32); have_cmac = 1; }
             else memcpy(next, want, 32);
         }
     }
     if (!have_cmac) randbytes(cmacA, 32);
+    memcpy(cmacA_out, cmacA, 32); *arc_out = arc; *padlen_out = padlen;
+    *padstart_out = padstart;
+    return 0;
+}
+
+static int senc_second(uint64_t data_len, uint64_t arc, size_t bs,
+                       const size_t segper, int profile, char comp, int ckalg,
+                       size_t ks, uint32_t asz, size_t siglen,
+                       int scrypt_strength, uint8_t *pub, size_t publen,
+                       uint8_t *salt, const aead_enc_opt *o, KD kd, u256 signd,
+                       int has_signd, uint8_t *cmacA, uint8_t *pad,
+                       size_t padlen, uint64_t padstart, FILE *outf,
+                       const char *outp, FILE *metasp, char *metapath,
+                       char *outpath_t, char *odir, uint64_t *cl_bytes,
+                       uint64_t *cl_off, uint8_t *plainbuf, uint8_t *tabbuf,
+                       uint8_t *smsbuf, uint8_t *nssbuf_enc, uint8_t *tab_c,
+                       uint8_t *sms_c, segwin *win, senc_job *wjob,
+                       size_t nw_slots) {
+    int senc_rc = -1;
+    uint8_t *rdata_stored = NULL;
     uint8_t rh[48]; memset(rh, 0, 48);
     put64le(rh, data_len); put64le(rh + 8, arc);
     put32le(rh + 16, (uint32_t)bs); put32le(rh + 20, (uint32_t)segper);
@@ -4231,6 +4519,103 @@ senc_out:
     return senc_rc;
 }
 
+static int senc_trailer(FILE *inf, const char *inname, const char *outp,
+                        const aead_enc_opt *o, struct stat ist,
+                        uint64_t data_len, size_t bs, const size_t segper,
+                        size_t shsz, size_t ncl, uint32_t asz, size_t siglen,
+                        int profile, char comp, int ckalg, size_t ks,
+                        uint64_t padq,
+                        int scrypt_strength, uint8_t *pub, size_t publen,
+                        uint8_t *salt, KD kd, u256 signd, int has_signd,
+                        FILE *metasp, FILE *outf, char *metapath,
+                        char *outpath_t, char *odir, uint64_t *cl_bytes,
+                        uint64_t *cl_off, uint8_t *plainbuf, uint64_t segsum,
+                        int failed, size_t prologue_end0, size_t hdrlen0,
+                        size_t metarec, uint8_t *tab_c, uint8_t *sms_c,
+                        segwin *win, senc_job *wjob, size_t nw_slots) {
+    int senc_rc = -1;
+    uint8_t *pad = NULL, *tabbuf = NULL, *smsbuf = NULL, *nssbuf_enc = NULL;
+    uint8_t *rdata_stored = NULL;
+    uint8_t cmacA[32];
+    uint64_t arc, padstart;
+    size_t padlen;
+    int rc = senc_first(o, inf, inname, failed, data_len, ist, prologue_end0,
+                        hdrlen0, ncl, segsum, padq, kd, cl_bytes, cl_off, shsz,
+                        segper, metasp, metarec, tabbuf, smsbuf, nssbuf_enc,
+                        outf, outp, ks, &pad, &tabbuf, &smsbuf, &nssbuf_enc,
+                        cmacA, &arc, &padlen, &padstart);
+    if (rc) goto senc_out;
+    return senc_second(data_len, arc, bs, segper, profile, comp, ckalg, ks,
+                       asz, siglen, scrypt_strength, pub, publen, salt, o, kd,
+                       signd, has_signd, cmacA, pad, padlen, padstart, outf,
+                       outp, metasp, metapath, outpath_t, odir, cl_bytes,
+                       cl_off, plainbuf, tabbuf, smsbuf, nssbuf_enc, tab_c,
+                       sms_c, win, wjob, nw_slots);
+senc_out:
+    segwin_free(win);
+    if (wjob) {
+        if (wjob->slots) {
+            segwin_free_field(wjob->slots, nw_slots, sizeof(senc_slot),
+                              offsetof(senc_slot, plain));
+            free(wjob->slots);
+        }
+        free(wjob);
+    }
+    temp_close_unlink(metasp, metapath);
+    if (outf) temp_close_unlink(outf, outpath_t);
+    else if (outpath_t) { unlink(outpath_t); free(outpath_t); }
+    free(cl_bytes); free(cl_off);
+    free(pad); free(plainbuf); free(tabbuf); free(smsbuf); free(nssbuf_enc);
+    free(tab_c); free(sms_c);
+    free(rdata_stored); free(odir);
+    return senc_rc;
+}
+
+static int s_encrypt(FILE *inf, const char *inname, const char *outp,
+                     const aead_enc_opt *o) {
+    int profile, ckalg, scrypt_strength, has_signd = 0, failed;
+    char comp;
+    uint64_t padq;
+    size_t ks;
+    u256 signd;
+    uint8_t pub[65]; size_t publen = 0;
+    uint8_t salt[32];
+    KD kd;
+    int rc = senc_setup(inf, o, &profile, &comp, &ckalg, &padq,
+                        &scrypt_strength, &ks, &signd, &has_signd, pub,
+                        &publen, salt, &kd);
+    if (rc) return rc;
+    struct stat ist;
+    uint64_t data_len, outseg_off, segsum;
+    size_t bs, segper, shsz, nseg, ncl, siglen, prologue_end0, hdrlen0;
+    size_t metarec, nw_slots;
+    uint32_t asz;
+    char *odir, *metapath, *outpath_t;
+    FILE *metasp, *outf;
+    uint64_t *cl_bytes, *cl_off;
+    uint8_t *plainbuf, *tab_c, *sms_c;
+    segwin *win;
+    senc_job *wjob;
+    rc = senc_open_out(inf, inname, outp, o, profile, comp, ckalg, ks, publen,
+                       &ist, &data_len, &bs, &segper, &shsz, &nseg, &ncl,
+                       &asz, &siglen, &odir, &prologue_end0, &hdrlen0,
+                       &metapath, &outpath_t, &metasp, &outf, &cl_bytes,
+                       &cl_off, &plainbuf, &outseg_off, &win, &wjob,
+                       &nw_slots, &metarec, &segsum, &failed, &tab_c, &sms_c);
+    if (rc) return rc;
+    senc_forward(inf, inname, outp, o, comp, ckalg, ks, bs, data_len, shsz,
+                 segper, nseg, ncl, hdrlen0, plainbuf, tab_c, sms_c, outf,
+                 metasp, cl_bytes, win, wjob, nw_slots, kd, segsum,
+                 outseg_off, failed, &segsum, &failed);
+    return senc_trailer(inf, inname, outp, o, ist, data_len, bs, segper, shsz,
+                        ncl, asz, siglen, profile, comp, ckalg, ks, padq,
+                        scrypt_strength, pub, publen, salt, kd, signd,
+                        has_signd, metasp, outf, metapath, outpath_t, odir,
+                        cl_bytes, cl_off, plainbuf, segsum, failed,
+                        prologue_end0, hdrlen0, metarec, tab_c, sms_c, win,
+                        wjob, nw_slots);
+}
+
 /* Streaming-decrypt window job cluster header tag verifies
  * serially first (dec_ver on shs, unchanged); only then per-segment
  * dec_ver+decomp+cksum run in workers on slot cdata buffers that
@@ -4315,40 +4700,38 @@ static void sdec_fmsg(const sdec_slot *s, char out[256]) {
  * (every segment up to the one reaching orig is still decrypted and
  * checksum-verified, exactly as the whole-buffer path verifies
  * before slicing). Rename on success only. */
-static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
-                     const aead_dec_opt *o) {
-    int sdec_rc = -1;
-    char *odir = NULL, *outpath_t = NULL;
-    FILE *outf = NULL;
-    uint8_t *auth = NULL;
-    uint8_t *shs_enc_buf = NULL, *sms_buf = NULL, *cdata_buf = NULL;
-    size_t cdata_cap = 0;
-    segwin *win = NULL;
-    sdec_job *wjob = NULL;
-    size_t nw_slots = 0;
+static int sdec_hdr_key(FILE *blobf, const char *inname,
+                        const aead_dec_opt *o, uint8_t **auth_out,
+                        size_t *prologue_end_out, uint8_t *cmac_cur_out,
+                        KD *kd_out, uint64_t *orig_out, uint64_t *arc_out,
+                        uint32_t *segper_out, uint32_t *bs_dec_out,
+                        char *comp_out, int *ckalg_out, uint8_t *padkey_out,
+                        uint64_t *blen_out) {
     uint32_t bs_dec = 0;
+    uint8_t *auth = NULL;
     (void)setvbuf(blobf, NULL, _IOFBF, 1 << 20);
     p256_init();
     struct stat bst;
     if (fstat(fileno(blobf), &bst) != 0 || bst.st_size < 0) {
-        fail("cannot read %s", inname); goto sdec_out;
+        fail("cannot read %s", inname); return -1;
     }
     uint64_t blen = (uint64_t)bst.st_size;
     uint8_t hdr[12];
     if (!fread_exact(blobf, hdr, 12) || memcmp(hdr, "AEA1", 4)) {
-        fail("bad magic"); goto sdec_out;
+        fail("bad magic"); return -1;
     }
     int prof = hdr[4] | (hdr[5] << 8) | (hdr[6] << 16);
     int hdr_byte7 = hdr[7];
-    if (prof > 5) { fail("bad profile"); goto sdec_out; }
+    if (prof > 5) { fail("bad profile"); return -1; }
     if (prof == 5 && hdr_byte7 > 3) {
-        fail("bad scrypt strength"); goto sdec_out;
+        fail("bad scrypt strength"); return -1;
     }
     uint32_t auth_sz = get32le(hdr + 8);
     auth = malloc(auth_sz ? auth_sz : 1);
-    if (!auth) { fail("out of memory"); goto sdec_out; }
+    *auth_out = auth;
+    if (!auth) { fail("out of memory"); return -1; }
     if (!fread_exact(blobf, auth, auth_sz)) {
-        fail("truncated prologue"); goto sdec_out;
+        fail("truncated prologue"); return -1;
     }
     uint8_t sig[AEAD_SIG_MAX], pub[65], salt[32], rmac[32], rdata[48], cmac_cur[32];
     if (!fread_exact(blobf, sig, PROF_INFO[prof].ssz) ||
@@ -4357,7 +4740,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
         !fread_exact(blobf, rmac, 32) ||
         !fread_exact(blobf, rdata, 48) ||
         !fread_exact(blobf, cmac_cur, 32)) {
-        fail("truncated prologue"); goto sdec_out;
+        fail("truncated prologue"); return -1;
     }
     size_t prologue_end = 12 + (size_t)auth_sz + PROF_INFO[prof].ssz + PROF_INFO[prof].psz +
                           32 + 32 + 48 + 32;
@@ -4370,36 +4753,36 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
         memcpy(symkey, pub, 32); symlen = 32;
     } else if (prof == 1 || prof == 2) {
         if (!o->symkey || o->symkey_len != 32) {
-            fail("symmetric key required (32B)"); goto sdec_out;
+            fail("symmetric key required (32B)"); return -1;
         }
         memcpy(symkey, o->symkey, 32); symlen = 32;
     } else if (prof == 3 || prof == 4) {
         u256 d;
-        if (!o->recip_priv) { fail("recipient_priv required"); goto sdec_out; }
+        if (!o->recip_priv) { fail("recipient_priv required"); return -1; }
         if (ec_parse(o->recip_priv, o->recip_priv_len, "recipient_priv", 1,
                      &d, &recip))
-            goto sdec_out;
+            return -1;
         has_recip = 1;
-        if (ec_peer(pub, &sender)) goto sdec_out;
+        if (ec_peer(pub, &sender)) return -1;
         has_sender = 1;
-        if (ecdh(&d, &sender, symkey)) { memset(&d, 0, sizeof d); goto sdec_out; }
+        if (ecdh(&d, &sender, symkey)) { memset(&d, 0, sizeof d); return -1; }
         symlen = 32;
         memset(&d, 0, sizeof d);
     } else if (prof == 5) {
-        if (check_password(o->password)) goto sdec_out;
-        if (scrypt_derive(o->password, salt, hdr_byte7, symkey, kdsalt)) goto sdec_out;
+        if (check_password(o->password)) return -1;
+        if (scrypt_derive(o->password, salt, hdr_byte7, symkey, kdsalt)) return -1;
         symlen = 32;
     }
     if (prof == 0 || prof == 2 || prof == 4) {
-        if (!o->sign_pub) { fail("sign_pub required"); goto sdec_out; }
+        if (!o->sign_pub) { fail("sign_pub required"); return -1; }
         if (ec_parse_pub(o->sign_pub, o->sign_pub_len, "sign_pub", &spub))
-            goto sdec_out;
+            return -1;
         has_spub = 1;
     }
     uint8_t info[7 + 4 + 65 * 3]; size_t il = 0;
     if (build_amk_info(prof, hdr_byte7, &sender, NULL, has_sender,
                        &recip, has_recip, &spub, has_spub, info, &il))
-        goto sdec_out;
+        return -1;
     KD kd; kd.ks = PROF_INFO[prof].ksz; kd.prk0_ok = 0;
     hkdf(symkey, symlen, info, il, kdsalt, 32, kd.main, 32);
     hkdf_prk(kd.main, 32, NULL, 0, kd.prk0); kd.prk0_ok = 1;
@@ -4410,8 +4793,8 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
             uint8_t *sp = NULL; size_t sl = 0;
             int rc = dec_ver(sk, 80, sig, 128, NULL, 0, sig + 128, &sp, &sl);
             memset(sk, 0, 80);
-            if (rc) goto sdec_out;
-            if (sl != 128) { free(sp); fail("signature invalid"); goto sdec_out; }
+            if (rc) return -1;
+            if (sl != 128) { free(sp); fail("signature invalid"); return -1; }
             memcpy(s, sp, 128); free(sp);
         } else memcpy(s, sig, 128);
         size_t derlen = (size_t)s[1] + 2;
@@ -4419,56 +4802,51 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
         prologue_fields pf = { hdr, auth, auth_sz, NULL, PROF_INFO[prof].ssz,
                                pub, PROF_INFO[prof].psz, salt, rmac, rdata, cmac_cur };
         uint8_t h[32]; prologue_hash(&pf, 1, h);
-        if (ecdsa_verify(&spub, h, s, derlen)) goto sdec_out;
+        if (ecdsa_verify(&spub, h, s, derlen)) return -1;
     }
     uint8_t rk[AEAD_KEY_MAX]; kd_rootkey(&kd, rk);
     uint8_t *csalt = malloc(32 + auth_sz);
-    if (!csalt) { memset(rk, 0, 80); fail("out of memory"); goto sdec_out; }
+    if (!csalt) { memset(rk, 0, 80); fail("out of memory"); return -1; }
     memcpy(csalt, cmac_cur, 32);
     memcpy(csalt + 32, auth, auth_sz);
     uint8_t *rh = NULL; size_t rhl = 0;
     int rrc = dec_ver(rk, kd.ks, rdata, 48, csalt, 32 + auth_sz, rmac,
                       &rh, &rhl);
     free(csalt); memset(rk, 0, 80);
-    if (rrc) goto sdec_out;
-    if (rhl < 26) { free(rh); fail("HMAC mismatch"); goto sdec_out; }
+    if (rrc) return -1;
+    if (rhl < 26) { free(rh); fail("HMAC mismatch"); return -1; }
     uint64_t orig = get64le(rh);
     uint64_t arc = get64le(rh + 8);
     uint32_t segper = get32le(rh + 20);
     bs_dec = get32le(rh + 16); /* segment size, for P4 slot sizing */
     char comp = (char)rh[24]; int ckalg = rh[25];
     free(rh);
-    if (ckalg > 2) { fail("bad checksum alg"); goto sdec_out; }
-    if (bs_dec > AEAD_MAX_SEG_SIZE) { fail("segment size wrong"); goto sdec_out; }
-    if (blen < arc) { fail("truncated archive"); goto sdec_out; }
+    if (ckalg > 2) { fail("bad checksum alg"); return -1; }
+    if (bs_dec > AEAD_MAX_SEG_SIZE) { fail("segment size wrong"); return -1; }
+    if (blen < arc) { fail("truncated archive"); return -1; }
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
-    odir = dir_of(outp);
-    if (!odir) { fail("out of memory"); goto sdec_out; }
-    if (orig == 0) {
-        if (arc > prologue_end) {
-            if (check_pad_auth(blobf, prologue_end,
-                               arc - prologue_end, padkey, cmac_cur)) {
-                fail("padding auth failed"); goto sdec_out;
-            }
-        }
-        outf = mk_temp(odir, ".aae-out-", &outpath_t, 1);
-        if (!outf) { fail("cannot open %s", outp); goto sdec_out; }
-        if (fflush(outf) || fclose(outf)) {
-            outf = NULL; fail("cannot write %s", outp); goto sdec_out;
-        }
-        outf = NULL;
-        if (rename(outpath_t, outp)) {
-            fail("cannot write %s", outp); goto sdec_out;
-        }
-        free(outpath_t); outpath_t = NULL;
-        sdec_rc = 0; goto sdec_out;
-    }
+    *prologue_end_out = prologue_end; memcpy(cmac_cur_out, cmac_cur, 32);
+    *kd_out = kd; *orig_out = orig; *arc_out = arc; *segper_out = segper;
+    *bs_dec_out = bs_dec; *comp_out = comp; *ckalg_out = ckalg;
+    memcpy(padkey_out, padkey, 32); *blen_out = blen;
+    return 0;
+}
+
+static int sdec_window(const aead_dec_opt *o, char comp, uint32_t bs_dec,
+                       KD kd, int ckalg, const char *outp, char *odir,
+                       uint64_t orig, FILE **outf_out, char **outpath_t_out,
+                       uint64_t *rstart_out, uint64_t *rend_out,
+                       segwin **win_out, sdec_job **wjob_out,
+                       size_t *nw_slots_out) {
+    FILE *outf = NULL; char *outpath_t = NULL;
+    segwin *win = NULL; sdec_job *wjob = NULL; size_t nw_slots = 0;
     uint64_t rstart, rend;
     range_bounds(orig, o->has_range_off, o->range_off,
                  o->has_range_size, o->range_size, &rstart, &rend);
     outf = mk_temp(odir, ".aae-out-", &outpath_t, 1);
-    if (!outf) { fail("cannot open %s", outp); goto sdec_out; }
+    *outf_out = outf; *outpath_t_out = outpath_t;
+    if (!outf) { fail("cannot open %s", outp); return -1; }
     /* windowed pool for per-segment decrypt when threads>1.
      * Slot cdata buffers are bs_dec-sized; clusters whose needed
      * segments exceed that (or truncate) fall back to serial. */
@@ -4499,12 +4877,21 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
             }
         }
     }
-    {
-        size_t shsz = 8 + CSZ[ckalg];
-        size_t shs_len = shsz * (size_t)segper;
-        uint64_t total_plain = 0;
-        int ci = 0;
-        for (;;) {
+    *rstart_out = rstart; *rend_out = rend; *win_out = win;
+    *wjob_out = wjob; *nw_slots_out = nw_slots;
+    return 0;
+}
+
+static int sdec_cluster_header(FILE *blobf, uint64_t blen, uint32_t segper,
+                               size_t shs_len, KD kd, int ci,
+                               uint8_t *cmac_cur, uint8_t *shs_enc_buf_in,
+                               uint8_t *sms_buf_in, uint8_t **sh_out,
+                               const uint8_t **sms_out, uint8_t *nmacb_out,
+                               uint8_t *prkck_out, uint64_t *segpos_out,
+                               uint8_t **shs_enc_buf_out,
+                               uint8_t **sms_buf_out) {
+    uint8_t *shs_enc_buf = shs_enc_buf_in;
+    uint8_t *sms_buf = sms_buf_in;
             uint8_t ck[32]; kd_clustkey(&kd, (uint32_t)ci, ck);
             uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
             uint8_t chk[AEAD_KEY_MAX]; kd_chek_prk(prkck, kd.ks, chk);
@@ -4513,27 +4900,29 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
                               32ull * (uint64_t)segper;
             if (hdr_pos < 0 || (uint64_t)hdr_pos > blen ||
                 hbytes > blen - (uint64_t)hdr_pos) {
-                fail("truncated cluster header"); goto sdec_out;
+                fail("truncated cluster header"); return -1;
             }
             if (!shs_enc_buf) shs_enc_buf = malloc(shs_len ? shs_len : 1);
             if (!sms_buf) sms_buf = malloc(segper ? 32ull * segper : 1);
+    *shs_enc_buf_out = shs_enc_buf;
+    *sms_buf_out = sms_buf;
             uint8_t *shs_enc = shs_enc_buf;
             uint8_t *sms = sms_buf;
             uint8_t nmacb[32];
             if (!shs_enc || !sms) {
-                fail("out of memory"); goto sdec_out;
+                fail("out of memory"); return -1;
             }
             if (!fread_exact(blobf, shs_enc, shs_len) ||
                 !fread_exact(blobf, nmacb, 32) ||
                 !fread_exact(blobf, sms, 32ull * segper)) {
                 
-                fail("truncated cluster header"); goto sdec_out;
+                fail("truncated cluster header"); return -1;
             }
             uint64_t segpos = (uint64_t)hdr_pos + hbytes;
             uint8_t *nss = build_nss(nmacb, sms, segper);
             if (!nss) {
                 
-                fail("out of memory"); goto sdec_out;
+                fail("out of memory"); return -1;
             }
             uint8_t *sh = NULL; size_t shl = 0;
             int dvr = dec_ver(chk, kd.ks, shs_enc, shs_len, nss,
@@ -4541,9 +4930,27 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
             free(nss);
             memset(chk, 0, 80);
             if (shl != shs_len) {
-                free(sh); fail("internal error"); goto sdec_out;
+                free(sh); fail("internal error"); return -1;
             }
-            if (dvr) { free(sh); goto sdec_out; }
+            if (dvr) { free(sh); return -1; }
+    *sh_out = sh; *sms_out = sms; memcpy(nmacb_out, nmacb, 32);
+    memcpy(prkck_out, prkck, 32); *segpos_out = segpos;
+    return 0;
+}
+
+static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
+                             uint8_t *sh, size_t shsz, uint32_t segper,
+                             const uint8_t *sms, uint8_t *prkck, KD kd,
+                             char comp, int ckalg, uint32_t bs_dec,
+                             uint64_t blen, uint64_t orig, uint64_t segpos,
+                             uint64_t total_plain, uint64_t rstart,
+                             uint64_t rend, segwin *win, sdec_job *wjob,
+                             size_t nw_slots, uint8_t *cdata_buf_in,
+                             size_t cdata_cap_in, uint64_t *segpos_out,
+                             uint64_t *total_plain_out, int *done_out,
+                             uint8_t **cdata_buf_out, size_t *cdata_cap_out) {
+    uint8_t *cdata_buf = cdata_buf_in;
+    size_t cdata_cap = cdata_cap_in;
             int done = 0;
             /* P4 eligibility scan: segments actually needed (up to
              * the one reaching orig) must fit slot buffers and not
@@ -4621,7 +5028,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
                     free(sh);
                     if (winerr[0]) err_set_tls(winerr);
                     else fail("internal error");
-                    goto sdec_out;
+                    return -1;
                 }
                 segpos = segpos_w;
                 done = total_plain >= orig;
@@ -4632,20 +5039,22 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
                 uint64_t avail = segpos <= blen ? blen - segpos : 0;
                 if ((uint64_t)csz > avail) {
                     free(sh);
-                    fail("truncated segment"); goto sdec_out;
+                    fail("truncated segment"); return -1;
                 }
                 if ((size_t)csz > cdata_cap) {
                     uint8_t *nc = realloc(cdata_buf, csz ? csz : 1);
                     if (!nc) {
                         free(sh);
-                        fail("out of memory"); goto sdec_out;
+                        fail("out of memory"); return -1;
                     }
                     cdata_buf = nc; cdata_cap = csz ? csz : 1;
+        *cdata_buf_out = cdata_buf;
+        *cdata_cap_out = cdata_cap;
                 }
                 uint8_t *cdata = cdata_buf;
                 if (!fread_exact(blobf, cdata, csz)) {
                     free(sh);
-                    fail("truncated segment"); goto sdec_out;
+                    fail("truncated segment"); return -1;
                 }
                 uint8_t *plain = NULL; size_t plainl = 0;
                 int fcode = 0; char serr[256]; serr[0] = 0;
@@ -4657,7 +5066,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
                     if (fcode == SDEC_F_SIZE) fail("segment size wrong");
                     else if (fcode == SDEC_F_CKSUM) fail("checksum wrong");
                     else if (serr[0]) err_set_tls(serr);
-                    goto sdec_out;
+                    return -1;
                 }
                 uint64_t ss = total_plain, se = total_plain + plainl;
                 uint64_t lo = ss < rstart ? rstart : ss;
@@ -4665,7 +5074,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
                 if (hi > lo &&
                     !write_exact(outf, plain + (lo - ss), (size_t)(hi - lo))) {
                     free(plain); free(sh);
-                    fail("cannot write %s", outp); goto sdec_out;
+                    fail("cannot write %s", outp); return -1;
                 }
                 free(plain);
                 total_plain = se;
@@ -4673,6 +5082,47 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
                 if (total_plain >= orig) { done = 1; break; }
             }
             free(sh);
+    *segpos_out = segpos; *total_plain_out = total_plain;
+    *done_out = done; *cdata_buf_out = cdata_buf;
+    *cdata_cap_out = cdata_cap;
+    return 0;
+}
+
+static int sdec_clusters(FILE *blobf, const char *outp,
+                         uint64_t blen,
+                         uint32_t segper, uint32_t bs_dec, char comp,
+                         int ckalg, uint64_t orig, uint64_t arc,
+                         uint8_t *padkey, uint8_t *cmac_cur, KD kd,
+                         uint64_t rstart, uint64_t rend, FILE *outf,
+                         char *outpath_t, char *odir, uint8_t *auth,
+                         uint8_t *shs_enc_buf, uint8_t *sms_buf,
+                         uint8_t *cdata_buf, size_t cdata_cap, segwin *win,
+                         sdec_job *wjob, size_t nw_slots) {
+    int sdec_rc = -1;
+    {
+        size_t shsz = 8 + CSZ[ckalg];
+        size_t shs_len = shsz * (size_t)segper;
+        uint64_t total_plain = 0;
+        int ci = 0;
+        for (;;) {
+            uint8_t *sh;
+            const uint8_t *sms;
+            uint8_t nmacb[32];
+            uint8_t prkck[32];
+            uint64_t segpos;
+            int done;
+            int rc = sdec_cluster_header(blobf, blen, segper, shs_len,
+                                         kd, ci, cmac_cur, shs_enc_buf, sms_buf,
+                                         &sh, &sms, nmacb, prkck, &segpos,
+                                         &shs_enc_buf, &sms_buf);
+            if (rc) goto sdec_out;
+            rc = sdec_cluster_body(blobf, outf, outp, sh, shsz, segper, sms,
+                                   prkck, kd, comp, ckalg, bs_dec, blen, orig,
+                                   segpos, total_plain, rstart, rend, win,
+                                   wjob, nw_slots, cdata_buf, cdata_cap,
+                                   &segpos, &total_plain, &done, &cdata_buf,
+                                   &cdata_cap);
+            if (rc) goto sdec_out;
             if (done) {
                 if (arc > segpos) {
                     if (check_pad_auth(blobf, segpos, arc - segpos,
@@ -4697,6 +5147,75 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
             }
         }
     }
+sdec_out:
+    segwin_free(win);
+    if (wjob) {
+        if (wjob->slots) {
+            segwin_free_field(wjob->slots, nw_slots, sizeof(sdec_slot),
+                              offsetof(sdec_slot, cdata));
+            free(wjob->slots);
+        }
+        free(wjob);
+    }
+    if (outf) temp_close_unlink(outf, outpath_t);
+    else if (outpath_t) { unlink(outpath_t); free(outpath_t); }
+    free(auth); free(odir);
+    free(shs_enc_buf); free(sms_buf); free(cdata_buf);
+    return sdec_rc;
+}
+
+static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
+                     const aead_dec_opt *o) {
+    int sdec_rc = -1;
+    char *odir = NULL, *outpath_t = NULL;
+    FILE *outf = NULL;
+    uint8_t *auth = NULL;
+    uint8_t *shs_enc_buf = NULL, *sms_buf = NULL, *cdata_buf = NULL;
+    size_t cdata_cap = 0;
+    segwin *win = NULL;
+    sdec_job *wjob = NULL;
+    size_t nw_slots = 0;
+    uint32_t bs_dec = 0;
+    size_t prologue_end;
+    uint8_t cmac_cur[32];
+    KD kd;
+    uint64_t orig, arc, rstart, rend, blen;
+    uint32_t segper;
+    char comp;
+    int ckalg;
+    uint8_t padkey[32];
+    int rc = sdec_hdr_key(blobf, inname, o, &auth, &prologue_end, cmac_cur,
+                          &kd, &orig, &arc, &segper, &bs_dec, &comp, &ckalg,
+                          padkey, &blen);
+    if (rc) goto sdec_out;
+    odir = dir_of(outp);
+    if (!odir) { fail("out of memory"); goto sdec_out; }
+    if (orig == 0) {
+        if (arc > prologue_end) {
+            if (check_pad_auth(blobf, prologue_end,
+                               arc - prologue_end, padkey, cmac_cur)) {
+                fail("padding auth failed"); goto sdec_out;
+            }
+        }
+        outf = mk_temp(odir, ".aae-out-", &outpath_t, 1);
+        if (!outf) { fail("cannot open %s", outp); goto sdec_out; }
+        if (fflush(outf) || fclose(outf)) {
+            outf = NULL; fail("cannot write %s", outp); goto sdec_out;
+        }
+        outf = NULL;
+        if (rename(outpath_t, outp)) {
+            fail("cannot write %s", outp); goto sdec_out;
+        }
+        free(outpath_t); outpath_t = NULL;
+        sdec_rc = 0; goto sdec_out;
+    }
+    rc = sdec_window(o, comp, bs_dec, kd, ckalg, outp, odir, orig, &outf,
+                     &outpath_t, &rstart, &rend, &win, &wjob, &nw_slots);
+    if (rc) goto sdec_out;
+    return sdec_clusters(blobf, outp, blen, segper, bs_dec, comp,
+                         ckalg, orig, arc, padkey, cmac_cur, kd, rstart, rend,
+                         outf, outpath_t, odir, auth, shs_enc_buf, sms_buf,
+                         cdata_buf, cdata_cap, win, wjob, nw_slots);
 sdec_out:
     segwin_free(win);
     if (wjob) {
