@@ -22,6 +22,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include "aad_shared.h"
 
 static int fails = 0;
 #define FAIL(...) do { fprintf(stderr, "aad: " __VA_ARGS__); fails = 1; } while (0)
@@ -45,11 +46,7 @@ static uint64_t rd64le(const unsigned char *p) {
     for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
     return v;
 }
-static uint64_t rd64be(const unsigned char *p) {
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
-    return v;
-}
+/* rd64be: shared via aad_shared.h (identical in aad.c/cli.c). */
 /* R15: fixed-width LE load for w in {1,2,4,8} */
 static uint64_t rdle_w(const unsigned char *p, size_t w) {
     if (w == 1) return p[0];
@@ -244,50 +241,36 @@ static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
 
 /* ---- outer chain: length ladder + 12B prefix + [16B hdr + comp]* ---- */
 static void emit_stream_tail(void) {
-    fprintf(stderr, "Extraction failed\n"
-            "extract failedError 0xbd011800\n"
-            "No more data\nread error\ntruncated stream\n"
-            "archive stream read error (header)\nstream cancelled\n");
+    fprintf(stderr, "%s\n", AAD_STREAM_TAIL_BODY);
 }
 
 static void emit_nonsupp(void) {
-    fprintf(stderr, "Extraction failed\n"
-            "extract failedError 0xbd035000\n"
-            "Invalid/non-supported archive stream\n"
-            "archive stream read error (header)\nstream cancelled\n");
+    fprintf(stderr, "%s\n", AAD_NONSUPP_BODY);
 }
 
 /* -t-1-only block-layer error stanzas (PARENT-024 (a),
  * NOTE-60 mapping, NOTE-193 first-hand): SHORT, no
  * flushing/NOP tails, no counts, no value echo. */
 static void emit_t1(const char *code, const char *msg, int blob) {
-    fprintf(stderr, "Extraction failed\n"
-            "extract failedError %s\n"
-            "%s\n"
-            "istream read error\n",
-            code, msg);
-    if (blob)
-        fprintf(stderr, "Refill buffer failed\nread error\n"
-                "archive stream read error (blob)\n");
-    else
-        fprintf(stderr, "refill buffer\n"
-                "archive stream read error (header)\n");
-    fprintf(stderr, "stream cancelled\n");
+    /* Shared format fragments (aad_shared.h); this TU alone prints
+     * immediately (cli.c buffers via t1_msg, blob flavor included). */
+    fprintf(stderr, AAD_T1_HEAD, code, msg);
+    fprintf(stderr, "%s\n", blob ? AAD_T1_BLOB_TAIL : AAD_T1_HDR_TAIL);
 }
 
 static void emit_trunc(int is_hdr, int blob) {
     if (is_hdr)
-        emit_t1("0x94034400", "truncated stream header", blob);
+        emit_t1(AAD_EC_TRUNC_HDR, AAD_MSG_TRUNC_HDR, blob);
     else
-        emit_t1("0x94036c00", "truncated stream payload", blob);
+        emit_t1(AAD_EC_TRUNC_PAY, AAD_MSG_TRUNC_PAY, blob);
 }
 
 static void emit_badval(int blob) {
-    emit_t1("0x94036800", "corrupted stream header", blob);
+    emit_t1(AAD_EC_BADVAL, AAD_MSG_BADVAL, blob);
 }
 
 static void emit_decfail(int blob) {
-    emit_t1("0x94039800", "block decompression failed", blob);
+    emit_t1(AAD_EC_DECFAIL, AAD_MSG_DECFAIL, blob);
 }
 
 /* mid-chain soft failure: (blob) path extracts the decoded prefix. */
@@ -634,10 +617,7 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
     /* prefix = magic(4) + bsize u64be; no zero fields (DPROBE-08). */
     uint64_t bsize = rd64be(d + 4);
     if (bsize == 0 || bsize > BSIZE_MAX) {
-        fprintf(stderr, "Failed to create decompression stream\n"
-                "Error creating input stream\n"
-                "extract failedError 0x9404c000\n"
-                "invalid block size\n");
+        fprintf(stderr, "%s\n", AAD_BSIZE_ERR_BODY);
         fails = 1;
         return -1;
     }

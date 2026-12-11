@@ -33,6 +33,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
+#include "../aad_shared.h"
 
 /* In-process backend entries (linked into this binary). argv[0] is fixed
  * per entry so embedded prog-name bytes match the old exec paths. */
@@ -518,32 +519,16 @@ static int cmd_aar_decode(int argc, char **argv) {
  * before, preserving hard-failure discard semantics and stdout
  * bytes at every size. */
 
-static const char STREAM_TAIL[] =
-    "Extraction failed\nextract failedError 0xbd011800\nNo more data\n"
-    "read error\ntruncated stream\n"
-    "archive stream read error (header)\nstream cancelled";
-static const char NONSUPP[] =
-    "Extraction failed\nextract failedError 0xbd035000\n"
-    "Invalid/non-supported archive stream\n"
-    "archive stream read error (header)\nstream cancelled";
-static const char BSIZE_ERR[] =
-    "Failed to create decompression stream\nError creating input stream\n"
-    "extract failedError 0x9404c000\ninvalid block size";
+/* Stanza bodies + t1 fragments: shared via aad_shared.h (bodies
+ * have no trailing newline; the hard path below prints them
+ * prefixed with "aae-cli: aar-list: " and a trailing newline). */
 
 static void t1_msg(char *b, size_t n, const char *code, const char *msg,
                    int blob) {
-    if (blob)
-        snprintf(b, n,
-                 "Extraction failed\nextract failedError %s\n%s\n"
-                 "istream read error\nRefill buffer failed\nread error\n"
-                 "archive stream read error (blob)\nstream cancelled",
-                 code, msg);
-    else
-        snprintf(b, n,
-                 "Extraction failed\nextract failedError %s\n%s\n"
-                 "istream read error\nrefill buffer\n"
-                 "archive stream read error (header)\nstream cancelled",
-                 code, msg);
+    /* Shared format fragments (aad_shared.h); this TU only buffers
+     * into b (aad.c prints immediately via emit_t1). */
+    snprintf(b, n, AAD_T1_HEAD "%s", code, msg,
+             blob ? AAD_T1_BLOB_TAIL : AAD_T1_HDR_TAIL);
 }
 
 /* decode one block payload -> malloc'd bytes (NULL + *fail=1 on failure). */
@@ -708,13 +693,7 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
     return NULL;
 }
 
-static uint64_t rd64be(const uint8_t *p) {
-    uint64_t v = 0;
-    int i;
-    for (i = 0; i < 8; i++)
-        v = (v << 8) | p[i];
-    return v;
-}
+/* rd64be: shared via aad_shared.h (identical in aad.c/cli.c). */
 
 /* Width of one entry value by subtype char, mirroring src/aad.c
  * entry_val_len: '*'=0, uint 1/2/4/8, blob prefix 2/4/8 (*is_blob;
@@ -1332,7 +1311,7 @@ static int cmd_aar_list(int argc, char **argv) {
     if (size == 0) {
         /* empty: silent empty list, rc 0 (old parse_chain len==0) */
     } else if (size < 6) {
-        snprintf(err, sizeof err, "%s", STREAM_TAIL);
+        snprintf(err, sizeof err, "%s", AAD_STREAM_TAIL_BODY);
         hard = 1;
     } else {
         unsigned char pre[12];
@@ -1360,7 +1339,7 @@ static int cmd_aar_list(int argc, char **argv) {
                 goto out;
             }
         } else if (size < 12) {
-            snprintf(err, sizeof err, "%s", NONSUPP);
+            snprintf(err, sizeof err, "%s", AAD_NONSUPP_BODY);
             hard = 1;
         } else {
             static const char *known[] = {"pbze", "pbz4", "pbzm",
@@ -1375,7 +1354,7 @@ static int cmd_aar_list(int argc, char **argv) {
                 }
             }
             if (!ok) {
-                snprintf(err, sizeof err, "%s", NONSUPP);
+                snprintf(err, sizeof err, "%s", AAD_NONSUPP_BODY);
                 hard = 1;
             } else if (read_exact(f, pre + 6, 6) != 0) {
                 rc = die_msg("aar-list: cannot read input");
@@ -1383,7 +1362,7 @@ static int cmd_aar_list(int argc, char **argv) {
             } else {
                 bsize = rd64be(pre + 4);
                 if (bsize == 0 || bsize > (uint64_t)CLI_BLOCK_MAX) {
-                    snprintf(err, sizeof err, "%s", BSIZE_ERR);
+                    snprintf(err, sizeof err, "%s", AAD_BSIZE_ERR_BODY);
                     hard = 1;
                 } else {
                     /* No claimed-size pre-scan: the pbzx presize
@@ -1403,8 +1382,8 @@ static int cmd_aar_list(int argc, char **argv) {
                         if (off + 16 > size) {
                             if (!blob)
                                 hard = list_block_fail(
-                                    err, sizeof err, "0x94034400",
-                                    "truncated stream header");
+                                    err, sizeof err, AAD_EC_TRUNC_HDR,
+                                    AAD_MSG_TRUNC_HDR);
                             break;
                         }
                         if (read_exact(f, hb, 16) != 0) {
@@ -1416,16 +1395,16 @@ static int cmd_aar_list(int argc, char **argv) {
                         if (raw > bsize || pay > bsize) {
                             if (!blob)
                                 hard = list_block_fail(
-                                    err, sizeof err, "0x94036800",
-                                    "corrupted stream header");
+                                    err, sizeof err, AAD_EC_BADVAL,
+                                    AAD_MSG_BADVAL);
                             break;
                         }
                         comp = (size_t)pay;
                         if (off + 16 + comp > size) {
                             if (!blob)
                                 hard = list_block_fail(
-                                    err, sizeof err, "0x94036c00",
-                                    "truncated stream payload");
+                                    err, sizeof err, AAD_EC_TRUNC_PAY,
+                                    AAD_MSG_TRUNC_PAY);
                             break;
                         }
                         if (comp > paycap) {
@@ -1458,8 +1437,8 @@ static int cmd_aar_list(int argc, char **argv) {
                         if (!blk) {
                             if (!blob)
                                 hard = list_block_fail(
-                                    err, sizeof err, "0x94039800",
-                                    "block decompression failed");
+                                    err, sizeof err, AAD_EC_DECFAIL,
+                                    AAD_MSG_DECFAIL);
                             break;
                         }
                         if (have)
