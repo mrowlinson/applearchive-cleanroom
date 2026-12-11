@@ -51,6 +51,21 @@ typedef struct {
 lz4_chunk *lz4_encode_all(const uint8_t *inner, size_t ilen, size_t blocksize, size_t *nch);
 void lz4_free_chunks(lz4_chunk *chs, size_t nch);
 
+/* encode one aae block slice blk[0..blen) at global offset blk_off
+ * (absolute-gpos semantics preserved; table resets per block, chunk
+ * state carries within block only). Thread-safe: per-call tab/obuf.
+ * Chunk sizing truncates at the block end (oracle rule pinned by
+ * test_lz4 mix --block 100k cell); the legacy whole-stream
+ * lz4_encode_all sizes chunks vs global ilen and overruns blocks
+ * when blocksize % LZ4_CHUNK != 0 (pre-existing, kept for API
+ * parity; aae encode uses this per-block path for all blocksizes). */
+lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen, size_t blk_off, size_t *nch_out);
+
+/* framed-or-stored payload for one block from its chunks. */
+uint8_t *lz4_block_payload(const uint8_t *blk, size_t blen,
+                           const lz4_chunk *chs, size_t nch,
+                           size_t *payn_out);
+
 /* pbz4 outer wrap (mirrors wrap_pbz4). malloc'd, len in *olen. */
 uint8_t *lz4_wrap_pbz4(const uint8_t *inner, size_t ilen,
                        const lz4_chunk *chs, size_t nch, size_t blocksize,

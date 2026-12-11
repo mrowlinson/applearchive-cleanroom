@@ -112,12 +112,6 @@ static void bu64le(buf *b, uint64_t v) {
     b->n += 8;
 }
 
-static void bbe32(buf *b, uint32_t v) {
-    bneed(b, 4);
-    stbe32(b->p + b->n, v);
-    b->n += 4;
-}
-
 static void bputc(buf *b, uint8_t c) {
     bneed(b, 1);
     b->p[b->n++] = c;
@@ -343,7 +337,161 @@ typedef struct {
     buf xat;
 } escratch;
 
-static void encode_entry(buf *out, escratch *sc, const char *rel,
+/* alg decided once in ae_main (EN-28); per-block dispatch is enum only */
+typedef enum {
+    ALG_RAW,
+    ALG_LZFSE,
+    ALG_ZLIB,
+    ALG_LZMA,
+    ALG_LZ4,
+    ALG_LZRAVEN,
+    ALG_LZBITMAP
+} alg_kind;
+
+/* ---- streaming encode pipeline (IO-01) ----
+ * Producer (ae_main thread, walking the tree) fills block-size input
+ * slots in index order; worker threads encode blocks (index dispatch
+ * as wave3 pool); writer thread writes framed blocks in index order
+ * to a temp FILE in the output directory. ae_main renames temp ->
+ * dst only on full success; any failure unlinks temp (atexit armed
+ * for die() paths), final dst untouched/absent as base. Peak input
+ * retention = Q slots (Q = resolved threads), each input + payload
+ * <= blockcap, vs base whole-inner + whole-out staging.
+ * All algs pipeline per-block (lz4 Phase 2, lzraven/lzbitmap
+ * Phase 3): workers call the per-block codec entries, writer
+ * frames in index order; lowest-index failure wins. */
+enum { SL_EMPTY, SL_FILLING, SL_FILLED, SL_ENCODING, SL_DONE, SL_WRITING };
+typedef struct slot {
+    buf in; /* input block bytes (cap presized to blocksize) */
+    uint8_t *pay; /* payload: owned malloc, or alias of in.p */
+    size_t paylen, ul;
+    int own, fail, cancelled;
+    char err[256];
+    int state;
+} slot;
+
+typedef struct stream {
+    alg_kind ak;
+    const char *magic; /* NULL for raw */
+    size_t blocksize;
+    FILE *out;
+    slot *slots;
+    size_t q;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    size_t next_fill; /* next index producer acquires */
+    size_t fill_idx;
+    int fill_valid;
+    size_t pushed; /* count of FILLED pushes */
+    size_t ready_idx; /* next index workers take */
+    size_t write_idx; /* next index writer writes */
+    int eof;
+    size_t dispatched; /* total blocks, valid at eof */
+    size_t total_in;
+    int failed; /* first (lowest-index) block failure recorded */
+    size_t fail_min; /* lowest completed-failure index (skip horizon) */
+    int fail_min_set;
+    volatile int bitmap_cancel; /* set on first completed failure */
+    char fail_err[256];
+    int write_err; /* errno of first temp-write failure, 0 = none */
+    pthread_t *tids; /* workers, cap 64 */
+    size_t nworkers;
+    pthread_t writer_tid;
+    int writer_spawned;
+} stream;
+
+static slot *stream_acquire_fill(stream *st);
+static void stream_push_filled(stream *st);
+static void sink_put(stream *st, const void *p, size_t n);
+static void sink_put_file(stream *st, FILE *f, size_t len);
+
+/* temp output in dst directory: mkstemp sibling, rename on success,
+ * unlink on any failure. atexit covers die()/exit paths in walk and
+ * codecs; normal failure paths unlink + disarm explicitly. */
+static char *g_tmp_path;
+static int g_tmp_active;
+static int g_tmp_registered;
+static void tmp_on_exit(void) {
+    if (g_tmp_active && g_tmp_path) unlink(g_tmp_path);
+}
+static FILE *make_temp(const char *dst) {
+    size_t dl = strlen(dst);
+    char *tmpl = malloc(dl + 16);
+    if (!tmpl) die("malloc");
+    const char *slash = strrchr(dst, '/');
+    if (slash) {
+        size_t dp = (size_t)(slash - dst) + 1;
+        memcpy(tmpl, dst, dp);
+        memcpy(tmpl + dp, ".aaetmpXXXXXX", 14);
+    } else {
+        memcpy(tmpl, ".aaetmpXXXXXX", 14);
+    }
+    int fd = mkstemp(tmpl);
+    if (fd < 0) die(dst); /* same message base fopen(dst) would give */
+    g_tmp_path = tmpl;
+    g_tmp_active = 1;
+    if (!g_tmp_registered) {
+        atexit(tmp_on_exit);
+        g_tmp_registered = 1;
+    }
+    {
+        struct stat st;
+        mode_t m;
+        if (stat(dst, &st) == 0)
+            m = st.st_mode & 07777;
+        else {
+            mode_t cur = umask(0);
+            umask(cur);
+            m = 0666 & ~cur;
+        }
+        (void)fchmod(fd, m);
+    }
+    FILE *f = fdopen(fd, "wb");
+    if (!f) die(dst);
+    setvbuf(f, NULL, _IOFBF, 65536);
+    return f;
+}
+static void tmp_disarm(void) {
+    g_tmp_active = 0;
+    free(g_tmp_path);
+    g_tmp_path = NULL;
+}
+
+/* producer sink: append bytes to current block slot, pushing full
+ * blocks into the pool. Bytes/order identical to appending to the
+ * old whole-inner buf (block boundaries at blocksize offsets). */
+static void sink_put(stream *st, const void *p, size_t n) {
+    const uint8_t *s = p;
+    while (n) {
+        slot *sl = stream_acquire_fill(st);
+        size_t space = st->blocksize - sl->in.n;
+        size_t take = space < n ? space : n;
+        bneed(&sl->in, take);
+        memcpy(sl->in.p + sl->in.n, s, take);
+        sl->in.n += take;
+        st->total_in += take;
+        s += take;
+        n -= take;
+        if (sl->in.n == st->blocksize) stream_push_filled(st);
+    }
+}
+
+static void sink_put_file(stream *st, FILE *f, size_t len) {
+    size_t rem = len;
+    while (rem) {
+        slot *sl = stream_acquire_fill(st);
+        size_t space = st->blocksize - sl->in.n;
+        size_t want = space < rem ? space : rem;
+        bneed(&sl->in, want);
+        if (fread(sl->in.p + sl->in.n, 1, want, f) != want) die("fread");
+        sl->in.n += want;
+        st->total_in += want;
+        rem -= want;
+        if (sl->in.n == st->blocksize) stream_push_filled(st);
+    }
+}
+
+static void encode_entry(stream *out, escratch *sc, const char *rel,
                          size_t rel_len, struct stat *st, char typ) {
     buf *h = &sc->h;
     buf *xat = &sc->xat;
@@ -413,19 +561,24 @@ static void encode_entry(buf *out, escratch *sc, const char *rel,
     }
     if (typ == 'F' && st->st_nlink > 1) bput(h, "HLC1\x00", 5);
 
-    bput(out, "AA01", 4);
-    bu16ck(out, (unsigned long)(6 + h->n), "entry", full);
-    bput(out, h->p, h->n);
-    /* splice (EN-03): file bytes fread straight into out's reserved
-     * span — no per-file buffer, no extra memcpy */
+    {
+        uint8_t eh[6];
+        if (6 + h->n > 0xFFFF) {
+            fprintf(stderr, "entry too long: %s\n", full);
+            exit(1);
+        }
+        memcpy(eh, "AA01", 4);
+        st16le(eh + 4, (uint16_t)(6 + h->n));
+        sink_put(out, eh, 6);
+    }
+    sink_put(out, h->p, h->n);
+    /* file bytes fread in block-size segments straight into the
+     * current block slot span */
     if (datf) {
-        bneed(out, datlen);
-        if (datlen && fread(out->p + out->n, 1, datlen, datf) != datlen)
-            die("fread");
-        out->n += datlen;
+        sink_put_file(out, datf, datlen);
         fclose(datf);
     }
-    if (has_xat) bput(out, xat->p, xat->n);
+    if (has_xat) sink_put(out, xat->p, xat->n);
 }
 
 /* inner-size upper bound per entry (EN-03 presize): fixed record
@@ -496,7 +649,7 @@ static void size_walk(const char *dir, size_t dir_len, const char *rel,
     closedir(dp);
 }
 
-static void walk(buf *out, escratch *sc, const char *dir, size_t dir_len,
+static void walk(stream *out, escratch *sc, const char *dir, size_t dir_len,
                  const char *rel, size_t rel_len) {
     DIR *dp = opendir(dir);
     if (!dp) die(dir);
@@ -800,17 +953,6 @@ static uint8_t *xz_encode(const uint8_t *ch, size_t n, size_t *out_len) {
     return rw;
 }
 
-/* alg decided once in ae_main (EN-28); per-block dispatch is enum only */
-typedef enum {
-    ALG_RAW,
-    ALG_LZFSE,
-    ALG_ZLIB,
-    ALG_LZMA,
-    ALG_LZ4,
-    ALG_LZRAVEN,
-    ALG_LZBITMAP
-} alg_kind;
-
 /* worst-case compressed size per block, matching the old per-block
  * allocation sizes exactly (EN-04 presize) */
 static size_t block_cap(alg_kind ak, size_t n) {
@@ -828,13 +970,6 @@ static size_t block_cap(alg_kind ak, size_t n) {
     }
 }
 
-/* Single pass into a presized out (EN-04): stored blocks memcpy the
- * inner slice once (was inner->pay->out); lzfse/zlib encode straight
- * into their out span at the computed offset; lzma encodes to its
- * EN-18 single buffer then copies once (grow path if ever over cap).
- * Store rule unchanged: kept iff cn!=0 and cn*16 <= n*15 (zlib encode
- * failure stores). Header layout/order and block boundaries unchanged:
- * magic | (0,ul,0,cl,payload) per block. */
 /* ---- --threads sanitize/resolve ----
  * Today's ae_main parse accepts any --threads token silently and
  * encodes serially. Preserve acceptance: garbage/<=0 -> 1 (today's
@@ -858,266 +993,501 @@ static int thr_resolve(long given) {
     return (int)n;
 }
 
-/* Parallel pbze pool: blocks dispatched by index (atomic counter),
- * each encoded by a worker into its own malloc'd buffer (caps as the
- * serial path), joined in index order. lzfse_encode_buffer (NULL
- * scratch, per-call state), zlib compress2 (local z_stream) and
- * lzma_easy_buffer_encode (local lzma_stream) are per-call APIs.
- * On failure the lowest-index error wins, exact serial message,
- * nothing written to out (ae_main fopens dst only after wrap). */
-typedef struct {
-    const uint8_t *inner;
-    size_t ilen, blocksize, nch;
-    alg_kind ak;
-    uint8_t **pay;
-    size_t *cl;
-    int *fail;
-    char (*err)[160];
-    _Atomic size_t next;
-} pbze_job;
+static void slot_fail_malloc(slot *sl) {
+    sl->fail = 1;
+    snprintf(sl->err, sizeof sl->err, "malloc: %s", strerror(ENOMEM));
+}
 
-static void *pbze_worker(void *arg) {
-    pbze_job *j = arg;
-    for (;;) {
-        size_t i =
-            atomic_fetch_add_explicit(&j->next, 1, memory_order_relaxed);
-        if (i >= j->nch) break;
-        size_t off = i * j->blocksize;
-        size_t n = j->ilen - off > j->blocksize ? j->blocksize
-                                                 : j->ilen - off;
-        size_t cap = block_cap(j->ak, n);
-        const uint8_t *ch = j->inner + off;
+/* Encode one filled slot. Per-call codec state only (wave3 audit):
+ * lzfse_encode_buffer NULL scratch, zlib compress2 local stream,
+ * lzma_easy_buffer_encode local stream (xz err via TLS). Stored
+ * blocks alias the input buffer (writer holds slot until written);
+ * framed blocks own their payload. Store rule unchanged:
+ * kept iff cn!=0 and cn*16 <= n*15 (zlib failure stores). */
+static void encode_slot(stream *st, slot *sl, size_t idx, int use_cancel) {
+    size_t n = sl->in.n;
+    size_t cap = block_cap(st->ak, n);
+    const uint8_t *ch = sl->in.p ? sl->in.p : (const uint8_t *)"";
+    (void)idx;
+    sl->ul = n;
+    sl->cancelled = 0;
+    sl->pay = NULL;
+    sl->paylen = 0;
+    sl->own = 0;
+    sl->fail = 0;
+    sl->err[0] = 0;
+    switch (st->ak) {
+    case ALG_RAW:
+        sl->pay = sl->in.p;
+        sl->paylen = n;
+        break;
+    case ALG_LZFSE: {
         uint8_t *dst = malloc(cap ? cap : 1);
+        size_t cn;
+        int stored;
+        if (!dst) {
+            slot_fail_malloc(sl);
+            break;
+        }
+        cn = g_lzfse(dst, cap, ch, n, NULL);
+        stored = (!cn || (uint64_t)cn * 16 > (uint64_t)n * 15);
+        if (stored) {
+            free(dst);
+            sl->pay = sl->in.p;
+            sl->paylen = n;
+        } else {
+            sl->pay = dst;
+            sl->own = 1;
+            sl->paylen = cn;
+        }
+        break;
+    }
+    case ALG_ZLIB: {
+        uint8_t *dst = malloc(cap ? cap : 1);
+        uLongf zl;
         size_t cn = 0;
         int stored = 1;
         if (!dst) {
-            j->fail[i] = 1;
-            snprintf(j->err[i], sizeof j->err[i], "malloc: %s",
-                     strerror(ENOMEM));
-            continue;
-        }
-        switch (j->ak) {
-        case ALG_LZFSE:
-            cn = g_lzfse(dst, cap, ch, n, NULL);
-            stored = (!cn || (uint64_t)cn * 16 > (uint64_t)n * 15);
-            break;
-        case ALG_ZLIB: {
-            uLongf zl = (uLongf)cap;
-            if (compress2(dst, &zl, ch, (uLong)n, 5) == Z_OK) {
-                cn = (size_t)zl;
-                stored = ((uint64_t)cn * 16 > (uint64_t)n * 15);
-            }
+            slot_fail_malloc(sl);
             break;
         }
-        case ALG_LZMA: {
-            size_t xcn = 0;
-            uint8_t *tmp = xz_encode(ch, n, &xcn);
-            if (!tmp) {
-                j->fail[i] = 1;
-                snprintf(j->err[i], sizeof j->err[i], "%s", g_xz_err);
-                free(dst);
-                continue;
-            }
-            cn = xcn;
+        zl = (uLongf)cap;
+        if (compress2(dst, &zl, ch, (uLong)n, 5) == Z_OK) {
+            cn = (size_t)zl;
             stored = ((uint64_t)cn * 16 > (uint64_t)n * 15);
-            if (!stored) {
-                if (cn > cap) {
-                    uint8_t *bigger = realloc(dst, cn);
-                    if (!bigger) {
-                        j->fail[i] = 1;
-                        snprintf(j->err[i], sizeof j->err[i],
-                                 "realloc: %s", strerror(ENOMEM));
-                        free(tmp);
-                        free(dst);
-                        continue;
-                    }
-                    dst = bigger;
-                    cap = cn;
-                }
-                memcpy(dst, tmp, cn);
-            }
-            free(tmp);
-            break;
-        }
-        default:
-            break;
         }
         if (stored) {
-            /* caps for the pbze algs are all >= n, so the plain copy
-             * always fits dst (serial bneed guard kept for safety) */
-            if (n > cap) {
-                uint8_t *bigger = realloc(dst, n);
-                if (!bigger) {
-                    j->fail[i] = 1;
-                    snprintf(j->err[i], sizeof j->err[i], "realloc: %s",
-                             strerror(ENOMEM));
-                    free(dst);
-                    continue;
-                }
-                dst = bigger;
-            }
-            if (n) memcpy(dst, ch, n);
-            j->cl[i] = n;
+            free(dst);
+            sl->pay = sl->in.p;
+            sl->paylen = n;
         } else {
-            j->cl[i] = cn;
+            sl->pay = dst;
+            sl->own = 1;
+            sl->paylen = cn;
         }
-        j->pay[i] = dst;
+        break;
     }
+    case ALG_LZMA: {
+        size_t xcn = 0;
+        uint8_t *tmp = xz_encode(ch, n, &xcn);
+        if (!tmp) {
+            sl->fail = 1;
+            snprintf(sl->err, sizeof sl->err, "%s", g_xz_err);
+        } else if ((uint64_t)xcn * 16 > (uint64_t)n * 15) {
+            free(tmp);
+            sl->pay = sl->in.p;
+            sl->paylen = n;
+        } else {
+            sl->pay = tmp;
+            sl->own = 1;
+            sl->paylen = xcn;
+        }
+        break;
+    }
+    case ALG_LZ4: {
+        size_t nch = 0, paylen = 0;
+        lz4_chunk *chs =
+            lz4_encode_block(ch, n, idx * st->blocksize, &nch);
+        uint8_t *pay = lz4_block_payload(ch, n, chs, nch, &paylen);
+        lz4_free_chunks(chs, nch);
+        sl->pay = pay;
+        sl->own = 1;
+        sl->paylen = paylen;
+        break;
+    }
+    case ALG_LZRAVEN: {
+        /* thread-safe: templates/tables static const, per-call
+         * malloc'd template copies, local disposition (lzravenc.c).
+         * encode_stream == wrap's per-block stream; same 15/16 rule. */
+        char ebuf[256];
+        size_t olen = 0;
+        uint8_t *o = lzraven_encode_stream(ch, n, &olen, ebuf, sizeof ebuf);
+        if (!o) {
+            sl->fail = 1;
+            snprintf(sl->err, sizeof sl->err, "%s", ebuf);
+        } else if ((uint64_t)olen * 16 > (uint64_t)n * 15) {
+            free(o);
+            sl->pay = sl->in.p;
+            sl->paylen = n;
+        } else {
+            sl->pay = o;
+            sl->own = 1;
+            sl->paylen = olen;
+        }
+        break;
+    }
+    case ALG_LZBITMAP: {
+        /* thread-safe: refuse workspace is per-call heap (ws_init in
+         * lzbitmap_refuse), emit stateless, kTrailer const.
+         * zbm_encode_literal refuses internally like wrap pass 1;
+         * olen == literal size, same 15/16 rule as wrap. */
+        char ebuf[256];
+        size_t olen = 0;
+        uint8_t *o = use_cancel
+                         ? zbm_encode_literal_cancel(ch, n, &olen, ebuf,
+                                                     sizeof ebuf,
+                                                     &st->bitmap_cancel)
+                         : zbm_encode_literal(ch, n, &olen, ebuf,
+                                              sizeof ebuf);
+        if (!o && use_cancel && st->bitmap_cancel) {
+            /* speculative analysis aborted by a lower-index failure:
+             * discard (writer drops it after the failure block) */
+            sl->cancelled = 1;
+            sl->pay = NULL;
+            sl->paylen = 0;
+            break;
+        }
+        if (!o) {
+            sl->fail = 1;
+            snprintf(sl->err, sizeof sl->err, "%s", ebuf);
+        } else if ((uint64_t)olen * 16 > (uint64_t)n * 15) {
+            free(o);
+            sl->pay = sl->in.p;
+            sl->paylen = n;
+        } else {
+            sl->pay = o;
+            sl->own = 1;
+            sl->paylen = olen;
+        }
+        break;
+    }
+    default:
+        sl->pay = sl->in.p;
+        sl->paylen = n;
+        break;
+    }
+}
+
+/* Encode unless a lower-index failure already completed: blocks
+ * past fail_min cannot change the message (lowest-index wins) or
+ * output (failure path writes nothing), so skip their analysis --
+ * refusal cells short-circuit like base instead of analyzing the
+ * whole stream. Producer still walks everything (walk-error
+ * precedence preserved). Skipped slots are discarded by the writer
+ * after it records the fail_min block's failure in index order. */
+static void encode_or_skip(stream *st, slot *sl, size_t idx, int use_cancel) {
+    int skip;
+    pthread_mutex_lock(&st->mu);
+    skip = st->fail_min_set && idx > st->fail_min;
+    pthread_mutex_unlock(&st->mu);
+    if (skip) {
+        sl->ul = sl->in.n;
+        sl->pay = NULL;
+        sl->paylen = 0;
+        sl->own = 0;
+        sl->fail = 0;
+        sl->err[0] = 0;
+        return;
+    }
+    encode_slot(st, sl, idx, use_cancel);
+    if (sl->fail) {
+        pthread_mutex_lock(&st->mu);
+        if (!st->fail_min_set || idx < st->fail_min) {
+            st->fail_min = idx;
+            st->fail_min_set = 1;
+            st->bitmap_cancel = 1;
+        }
+        pthread_mutex_unlock(&st->mu);
+    }
+}
+
+/* fwrite wrapper recording first write errno (writer-side only) */
+static int w_all(stream *st, const void *p, size_t n) {
+    if (!n) return 1;
+    if (fwrite(p, 1, n, st->out) != n) {
+        int e = errno ? errno : EIO;
+        pthread_mutex_lock(&st->mu);
+        if (!st->write_err) st->write_err = e;
+        pthread_mutex_unlock(&st->mu);
+        return 0;
+    }
+    return 1;
+}
+
+/* Write/discard one WRITING slot (fields stable). First failure in
+ * write order = lowest index (wave3 semantics); after any failure
+ * or write error, remaining blocks are discarded but still drained
+ * so the producer walk error precedence (die during walk beats
+ * wrap refusal) is preserved exactly as base. */
+static void write_one_slot(stream *st, slot *sl) {
+    int stop;
+    if (sl->cancelled) return;
+    if (sl->fail) {
+        pthread_mutex_lock(&st->mu);
+        if (!st->failed) {
+            st->failed = 1;
+            snprintf(st->fail_err, sizeof st->fail_err, "%s", sl->err);
+        }
+        pthread_mutex_unlock(&st->mu);
+        return;
+    }
+    pthread_mutex_lock(&st->mu);
+    stop = st->failed || st->write_err;
+    pthread_mutex_unlock(&st->mu);
+    if (stop) return;
+    if (st->ak != ALG_RAW) {
+        uint8_t hdr[16];
+        stbe32(hdr, 0);
+        stbe32(hdr + 4, (uint32_t)sl->ul);
+        stbe32(hdr + 8, 0);
+        stbe32(hdr + 12, (uint32_t)sl->paylen);
+        if (!w_all(st, hdr, 16)) return;
+    }
+    if (sl->paylen) (void)w_all(st, sl->pay, sl->paylen);
+}
+
+/* reset a written slot; mu held by caller */
+static void finish_write_locked(stream *st, slot *sl, size_t idx) {
+    if (sl->own) free(sl->pay);
+    sl->pay = NULL;
+    sl->own = 0;
+    sl->paylen = 0;
+    sl->fail = 0;
+    sl->cancelled = 0;
+    sl->err[0] = 0;
+    sl->in.n = 0;
+    sl->state = SL_EMPTY;
+    st->write_idx = idx + 1;
+    pthread_cond_broadcast(&st->cv);
+}
+
+static void *stream_worker(void *arg) {
+    stream *st = arg;
+    pthread_mutex_lock(&st->mu);
+    for (;;) {
+        slot *sl;
+        size_t idx;
+        int use_cancel = 0;
+        if (st->eof && st->ready_idx >= st->dispatched) break;
+        /* Refusal algs: speculation window depth 1 past the write
+         * frontier. Analyzing far past the frontier wastes a full
+         * scan when an early block refuses (base short-circuits);
+         * pbze/lz4 never refuse, so they speculate freely. */
+        if ((st->ak == ALG_LZRAVEN || st->ak == ALG_LZBITMAP) &&
+            !st->fail_min_set && st->ready_idx > st->write_idx + 1) {
+            pthread_cond_wait(&st->cv, &st->mu);
+            continue;
+        }
+        sl = &st->slots[st->ready_idx % st->q];
+        if (sl->state != SL_FILLED) {
+            pthread_cond_wait(&st->cv, &st->mu);
+            continue;
+        }
+        sl->state = SL_ENCODING;
+        idx = st->ready_idx++;
+        use_cancel = (st->ak == ALG_LZBITMAP && idx > st->write_idx);
+        pthread_mutex_unlock(&st->mu);
+        encode_or_skip(st, sl, idx, use_cancel);
+        pthread_mutex_lock(&st->mu);
+        sl->state = SL_DONE;
+        pthread_cond_broadcast(&st->cv);
+    }
+    pthread_mutex_unlock(&st->mu);
     return NULL;
 }
 
-static void wrap_pbze_serial(buf *out, const uint8_t *inner, size_t ilen,
-                      const char *magic, size_t blocksize, alg_kind ak) {
-    size_t nch = (ilen + blocksize - 1) / blocksize;
-    size_t i, total;
-    if (nch == 0) nch = 1;
-    total = 4;
-    for (i = 0; i < nch; i++) {
-        size_t off = i * blocksize;
-        size_t n = ilen - off > blocksize ? blocksize : ilen - off;
-        sat_add(&total, 16 + block_cap(ak, n));
+static void *stream_writer(void *arg) {
+    stream *st = arg;
+    if (st->ak != ALG_RAW) {
+        uint8_t pre[12];
+        memcpy(pre, st->magic, 4);
+        stbe32(pre + 4, 0);
+        stbe32(pre + 8, (uint32_t)st->blocksize);
+        (void)w_all(st, pre, 12);
     }
-    if (total != SIZE_MAX) bgrow_to(out, total);
-    bput(out, magic, 4);
-    /* stream header pair: (0, blocksize); per-block headers follow */
-    bbe32(out, 0);
-    bbe32(out, (uint32_t)blocksize);
-    for (i = 0; i < nch; i++) {
-        size_t off = i * blocksize;
-        size_t n = ilen - off > blocksize ? blocksize : ilen - off;
-        size_t cap = block_cap(ak, n);
-        size_t hdr = out->n;
-        size_t pay_pos, cn = 0, cl;
-        int stored = 1;
-        const uint8_t *ch = inner + off;
-        bneed(out, 16 + cap);
-        /* header: 0 | ul | 0 | cl (cl backpatched after encode) */
-        stbe32(out->p + out->n, 0);
-        out->n += 4;
-        bbe32(out, (uint32_t)n);
-        bbe32(out, 0);
-        bbe32(out, 0);
-        pay_pos = out->n;
-        switch (ak) {
-        case ALG_LZFSE:
-            lzfse_init();
-            cn = g_lzfse(out->p + pay_pos, cap, ch, n, NULL);
-            stored = (!cn || (uint64_t)cn * 16 > (uint64_t)n * 15);
-            break;
-        case ALG_ZLIB: {
-            uLongf zl = (uLongf)cap;
-            if (compress2(out->p + pay_pos, &zl, ch, (uLong)n, 5) ==
-                Z_OK) {
-                cn = (size_t)zl;
-                stored = ((uint64_t)cn * 16 > (uint64_t)n * 15);
+    pthread_mutex_lock(&st->mu);
+    for (;;) {
+        slot *sl;
+        size_t idx;
+        if (st->eof && st->write_idx >= st->dispatched) break;
+        sl = &st->slots[st->write_idx % st->q];
+        if (sl->state != SL_DONE) {
+            pthread_cond_wait(&st->cv, &st->mu);
+            continue;
+        }
+        sl->state = SL_WRITING;
+        idx = st->write_idx;
+        pthread_mutex_unlock(&st->mu);
+        write_one_slot(st, sl);
+        pthread_mutex_lock(&st->mu);
+        finish_write_locked(st, sl, idx);
+    }
+    pthread_mutex_unlock(&st->mu);
+    return NULL;
+}
+
+/* producer acquires the next EMPTY slot as FILLING. If thread spawn
+ * failed partway, the producer helps encode (no workers) or writes
+ * (no writer) while blocked, guaranteeing progress. */
+static slot *stream_acquire_fill(stream *st) {
+    slot *sl;
+    if (st->fill_valid) return &st->slots[st->fill_idx % st->q];
+    pthread_mutex_lock(&st->mu);
+    for (;;) {
+        sl = &st->slots[st->next_fill % st->q];
+        if (sl->state == SL_EMPTY) {
+            sl->state = SL_FILLING;
+            sl->in.n = 0;
+            sl->pay = NULL;
+            sl->paylen = 0;
+            sl->own = 0;
+            sl->fail = 0;
+            sl->cancelled = 0;
+            sl->err[0] = 0;
+            bgrow_to(&sl->in, st->blocksize);
+            st->fill_idx = st->next_fill++;
+            st->fill_valid = 1;
+            pthread_mutex_unlock(&st->mu);
+            return sl;
+        }
+        if (st->nworkers == 0) {
+            slot *rs = &st->slots[st->ready_idx % st->q];
+            if (rs->state == SL_FILLED) {
+                size_t idx = st->ready_idx++;
+                rs->state = SL_ENCODING;
+                pthread_mutex_unlock(&st->mu);
+                encode_or_skip(st, rs, idx, 0);
+                pthread_mutex_lock(&st->mu);
+                rs->state = SL_DONE;
+                pthread_cond_broadcast(&st->cv);
+                continue;
             }
-            break;
         }
-        case ALG_LZMA: {
-            size_t xcn = 0;
-            uint8_t *tmp = xz_encode(ch, n, &xcn);
-            if (!tmp) {
-                fprintf(stderr, "%s\n", g_xz_err);
-                exit(1);
+        if (!st->writer_spawned) {
+            size_t wi = st->write_idx;
+            slot *ws = &st->slots[wi % st->q];
+            if (ws->state == SL_DONE) {
+                ws->state = SL_WRITING;
+                pthread_mutex_unlock(&st->mu);
+                write_one_slot(st, ws);
+                pthread_mutex_lock(&st->mu);
+                finish_write_locked(st, ws, wi);
+                continue;
             }
-            cn = xcn;
-            stored = ((uint64_t)cn * 16 > (uint64_t)n * 15);
-            if (!stored) {
-                if (cn > cap) bneed(out, cn);
-                memcpy(out->p + pay_pos, tmp, cn);
-            }
-            free(tmp);
-            break;
         }
-        default:
-            break;
-        }
-        if (stored) {
-            cl = n;
-            if (n > cap) bneed(out, n);
-            if (n) memcpy(out->p + pay_pos, ch, n);
-        } else {
-            cl = cn;
-        }
-        stbe32(out->p + hdr + 12, (uint32_t)cl);
-        out->n = pay_pos + cl;
+        pthread_cond_wait(&st->cv, &st->mu);
     }
 }
 
-/* pbze dispatcher: N=1 (or single block) keeps the serial path
- * byte-for-byte; N>1 runs the worker pool and assembles in index
- * order -- identical bytes, parallel encode. */
-static void wrap_pbze(buf *out, const uint8_t *inner, size_t ilen,
-                      const char *magic, size_t blocksize, alg_kind ak,
-                      int nthreads) {
-    size_t nch = (ilen + blocksize - 1) / blocksize;
-    if (nch == 0) nch = 1;
-    if (nthreads <= 1 || nch <= 1) {
-        wrap_pbze_serial(out, inner, ilen, magic, blocksize, ak);
-        return;
-    }
-    if (ak == ALG_LZFSE) lzfse_init(); /* serial pre-init (pthread_once) */
-    pbze_job j;
-    j.inner = inner;
-    j.ilen = ilen;
-    j.blocksize = blocksize;
-    j.nch = nch;
-    j.ak = ak;
-    j.pay = calloc(nch, sizeof *j.pay);
-    j.cl = calloc(nch, sizeof *j.cl);
-    j.fail = calloc(nch, sizeof *j.fail);
-    j.err = calloc(nch, sizeof *j.err);
-    if (!j.pay || !j.cl || !j.fail || !j.err) {
-        free(j.pay);
-        free(j.cl);
-        free(j.fail);
-        free(j.err);
-        die("calloc");
-    }
-    atomic_init(&j.next, 0);
-    size_t want = (size_t)nthreads < nch ? (size_t)nthreads : nch;
-    pthread_t tids[64];
-    size_t created = 0;
-    for (size_t t = 1; t < want; t++) {
-        if (pthread_create(&tids[created], NULL, pbze_worker, &j) != 0)
-            break;
-        created++;
-    }
-    pbze_worker(&j); /* main thread drains the queue too */
-    for (size_t t = 0; t < created; t++) pthread_join(tids[t], NULL);
-    for (size_t i = 0; i < nch; i++) {
-        if (j.fail[i]) {
-            char msg[160];
-            snprintf(msg, sizeof msg, "%s", j.err[i]);
-            for (size_t k = 0; k < nch; k++) free(j.pay[k]);
-            free(j.pay);
-            free(j.cl);
-            free(j.fail);
-            free(j.err);
-            fprintf(stderr, "%s\n", msg);
-            exit(1);
+static void stream_push_filled(stream *st) {
+    pthread_mutex_lock(&st->mu);
+    st->slots[st->fill_idx % st->q].state = SL_FILLED;
+    st->pushed = st->fill_idx + 1;
+    st->fill_valid = 0;
+    pthread_cond_broadcast(&st->cv);
+    pthread_mutex_unlock(&st->mu);
+}
+
+/* producer end-of-input: push partial block (or one empty block for
+ * an empty stream, matching base nch==1), publish dispatched total */
+static void stream_finish_input(stream *st) {
+    if (st->fill_valid) {
+        slot *sl = &st->slots[st->fill_idx % st->q];
+        if (sl->in.n > 0)
+            stream_push_filled(st);
+        else {
+            pthread_mutex_lock(&st->mu);
+            sl->state = SL_EMPTY;
+            st->fill_valid = 0;
+            pthread_cond_broadcast(&st->cv);
+            pthread_mutex_unlock(&st->mu);
         }
     }
-    size_t total = 4 + 8;
-    for (size_t i = 0; i < nch; i++) sat_add(&total, 16 + j.cl[i]);
-    if (total != SIZE_MAX) bgrow_to(out, total);
-    bput(out, magic, 4);
-    bbe32(out, 0);
-    bbe32(out, (uint32_t)blocksize);
-    for (size_t i = 0; i < nch; i++) {
-        size_t off = i * blocksize;
-        size_t n = ilen - off > blocksize ? blocksize : ilen - off;
-        bbe32(out, 0);
-        bbe32(out, (uint32_t)n);
-        bbe32(out, 0);
-        bbe32(out, (uint32_t)j.cl[i]);
-        if (j.cl[i]) bput(out, j.pay[i], j.cl[i]);
-        free(j.pay[i]);
+    if (st->total_in == 0) {
+        (void)stream_acquire_fill(st);
+        stream_push_filled(st);
     }
-    free(j.pay);
-    free(j.cl);
-    free(j.fail);
-    free(j.err);
+    pthread_mutex_lock(&st->mu);
+    st->eof = 1;
+    st->dispatched = st->pushed;
+    pthread_cond_broadcast(&st->cv);
+    pthread_mutex_unlock(&st->mu);
+}
+
+/* join workers/writer; producer assists any missing role to drain */
+static void stream_drain_and_join(stream *st) {
+    size_t i;
+    if (!(st->nworkers > 0 && st->writer_spawned)) {
+        pthread_mutex_lock(&st->mu);
+        for (;;) {
+            int progressed = 0;
+            if (st->write_idx >= st->dispatched) break;
+            if (st->nworkers == 0) {
+                slot *rs = &st->slots[st->ready_idx % st->q];
+                if (rs->state == SL_FILLED) {
+                    size_t idx = st->ready_idx++;
+                    rs->state = SL_ENCODING;
+                    pthread_mutex_unlock(&st->mu);
+                    encode_or_skip(st, rs, idx, 0);
+                    pthread_mutex_lock(&st->mu);
+                    rs->state = SL_DONE;
+                    pthread_cond_broadcast(&st->cv);
+                    progressed = 1;
+                }
+            }
+            if (!progressed && !st->writer_spawned) {
+                size_t wi = st->write_idx;
+                slot *ws = &st->slots[wi % st->q];
+                if (ws->state == SL_DONE) {
+                    ws->state = SL_WRITING;
+                    pthread_mutex_unlock(&st->mu);
+                    write_one_slot(st, ws);
+                    pthread_mutex_lock(&st->mu);
+                    finish_write_locked(st, ws, wi);
+                    progressed = 1;
+                }
+            }
+            if (!progressed) pthread_cond_wait(&st->cv, &st->mu);
+        }
+        pthread_mutex_unlock(&st->mu);
+    }
+    for (i = 0; i < st->nworkers; i++) pthread_join(st->tids[i], NULL);
+    if (st->writer_spawned) pthread_join(st->writer_tid, NULL);
+}
+
+static void stream_free(stream *st) {
+    size_t i;
+    if (!st) return;
+    for (i = 0; i < st->q; i++) free(st->slots[i].in.p);
+    free(st->slots);
+    free(st->tids);
+    pthread_mutex_destroy(&st->mu);
+    pthread_cond_destroy(&st->cv);
+    free(st);
+}
+
+static stream *stream_create(alg_kind ak, const char *magic,
+                             size_t blocksize, int nthreads, FILE *out) {
+    stream *st = calloc(1, sizeof *st);
+    int t;
+    if (!st) die("malloc");
+    st->ak = ak;
+    st->magic = magic;
+    st->blocksize = blocksize;
+    st->out = out;
+    st->q = nthreads < 1 ? 1 : (size_t)nthreads;
+    st->slots = calloc(st->q, sizeof *st->slots);
+    st->tids = calloc(64, sizeof *st->tids);
+    if (!st->slots || !st->tids) die("malloc");
+    pthread_mutex_init(&st->mu, NULL);
+    pthread_cond_init(&st->cv, NULL);
+    if (ak == ALG_LZFSE) lzfse_init();
+    for (t = 0; t < nthreads && t < 64; t++) {
+        if (pthread_create(&st->tids[st->nworkers], NULL, stream_worker,
+                           st) != 0)
+            break;
+        st->nworkers++;
+    }
+    if (pthread_create(&st->writer_tid, NULL, stream_writer, st) == 0)
+        st->writer_spawned = 1;
+    if (!st->writer_spawned && ak != ALG_RAW) {
+        uint8_t pre[12];
+        memcpy(pre, magic, 4);
+        stbe32(pre + 4, 0);
+        stbe32(pre + 8, (uint32_t)blocksize);
+        (void)w_all(st, pre, 12);
+    }
+    return st;
 }
 
 /* encode.py ^([0-9]+)([bkmg]?)$ lowercase-only; checked math (no ULL
@@ -1218,87 +1588,60 @@ int ae_main(int argc, char **argv) {
     }
     g_root = src;
     g_root_len = strlen(src);
-    buf inner = {0};
     escratch sc = {0};
     struct stat st0;
     if (lstat(src, &st0) != 0) die(src);
-    /* presize inner from stat totals (EN-03): kills doubling recopies */
-    {
-        size_t est = entry_overhead(0, &st0, 'D');
-        size_walk(src, g_root_len, "", 0, &est);
-        bgrow_to(&inner, est);
-    }
-    encode_entry(&inner, &sc, "", 0, &st0, 'D');
-    walk(&inner, &sc, src, g_root_len, "", 0);
+    /* stat-total walk preserved verbatim: its die/exit paths still
+     * precede the encode walk exactly as base (est total unused in
+     * streaming mode; the walk is the validation pass) */
+    size_t est = entry_overhead(0, &st0, 'D');
+    size_walk(src, g_root_len, "", 0, &est);
+    FILE *tf = make_temp(dst);
+    stream *st = stream_create(ak, magic, block, thr_resolve(thr_given), tf);
+    encode_entry(st, &sc, "", 0, &st0, 'D');
+    walk(st, &sc, src, g_root_len, "", 0);
     free(sc.h.p);
     free(sc.xat.p);
-    /* final bytes go to the single fwrite direct (EN-08): raw aliases
-     * inner, wrap results transfer ownership, pbze uses out */
-    buf out = {0};
-    const uint8_t *fp = NULL;
-    size_t fn = 0;
-    uint8_t *owned = NULL;
-    if (ak == ALG_RAW) {
-        fp = inner.p;
-        fn = inner.n;
-    } else if (ak == ALG_LZ4) {
-        /* lz4 stays serial (audit): lz4c.c's table is a per-call heap
-         * context (thread-safe), but it exposes no per-block API and
-         * its gpos-absolute semantics forbid slicing blocks in aae.c
-         * (outside territory). One whole-buffer call, as today. The
-         * whole-stream lzraven/lzbitmap wraps below likewise stay
-         * serial. Bytes are N-invariant trivially on these paths. */
-        size_t nch = 0;
-        lz4_chunk *chs = lz4_encode_all(inner.p, inner.n, block, &nch);
-        size_t olen = 0;
-        uint8_t *o = lz4_wrap_pbz4(inner.p, inner.n, chs, nch, block,
-                                   &olen);
-        lz4_free_chunks(chs, nch);
-        fp = o;
-        fn = olen;
-        owned = o;
-    } else if (ak == ALG_LZRAVEN) {
+    stream_finish_input(st);
+    stream_drain_and_join(st);
+    {
+        int failed = st->failed;
+        int werr = st->write_err;
         char err[256];
-        size_t olen = 0;
-        uint8_t *o =
-            lzraven_wrap_pbzm(inner.p, inner.n, block, &olen, err,
-                              sizeof err);
-        if (!o) {
-            fprintf(stderr, "lzraven unclosed input: %s\n", err);
-            free(inner.p);
-            return 1;
+        snprintf(err, sizeof err, "%s", st->fail_err);
+        stream_free(st);
+        if (!failed && !werr && fflush(tf) != 0) werr = errno ? errno : EIO;
+        if (fclose(tf) != 0 && !failed && !werr) werr = errno ? errno : EIO;
+        if (failed) {
+            unlink(g_tmp_path);
+            tmp_disarm();
+            if (ak == ALG_LZRAVEN) {
+                fprintf(stderr, "lzraven unclosed input: %s\n", err);
+                return 1;
+            }
+            if (ak == ALG_LZBITMAP) {
+                fprintf(stderr, "lzbitmap match-class input: %s\n", err);
+                return 1;
+            }
+            fprintf(stderr, "%s\n", err);
+            exit(1);
         }
-        fp = o;
-        fn = olen;
-        owned = o;
-    } else if (ak == ALG_LZBITMAP) {
-        char err[256];
-        size_t olen = 0;
-        uint8_t *o =
-            lzbitmap_wrap_pbzb(inner.p, inner.n, block, &olen, err,
-                               sizeof err);
-        if (!o) {
-            fprintf(stderr, "lzbitmap match-class input: %s\n", err);
-            free(inner.p);
-            return 1;
+        if (werr) {
+            unlink(g_tmp_path);
+            tmp_disarm();
+            errno = werr;
+            die("fwrite");
         }
-        fp = o;
-        fn = olen;
-        owned = o;
-    } else {
-        wrap_pbze(&out, inner.p, inner.n, magic, block, ak,
-                  thr_resolve(thr_given));
-        fp = out.p;
-        fn = out.n;
+        if (rename(g_tmp_path, dst) != 0) {
+            int e = errno;
+            unlink(g_tmp_path);
+            tmp_disarm();
+            errno = e;
+            die(dst);
+        }
+        tmp_disarm();
+        return 0;
     }
-    FILE *f = fopen(dst, "wb");
-    if (!f) die(dst);
-    if (fn > 0 && fwrite(fp, 1, fn, f) != fn) die("fwrite");
-    fclose(f);
-    free(owned);
-    free(out.p);
-    free(inner.p);
-    return 0;
 }
 
 /* Standalone entry (dropped from shipped build; kept for source parity).
