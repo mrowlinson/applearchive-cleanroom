@@ -5,8 +5,8 @@
 # (src/lzbitmap.py + src/encode.py) and C, and C verdict matches the
 # oracle-bedded pins in vectors/lzbitmap-PINS.csv (C-vs-oracle) with live
 # /usr/bin/aa + libcompression-probe byte-compare on top.
-# Covers: all 21 .bm .aar corpus cells (1 parity + 20 refusal, refusal
-# markers asserted py-vs-C), the 6 pinned stream cells, and
+# Covers: all 21 .bm .aar corpus cells (1 parity + 2 C stored-fallback
+# + 18 refusal, refusal markers asserted py-vs-C), the 6 pinned stream cells, and
 # 4 adversarial refusal stream cells.
 # Mapping to tests/test_lzbitmap.sh cells: every X.bm cell here replays the
 # identical corpus builder with C backend (in test_lzbitmap.sh the same
@@ -145,6 +145,14 @@ cell() { # $1=name $2=block
       echo "FAIL $_n C refusal without wrapped marker: [$(cat "$W/$_n.c.err")]"; fail=1; return
     fi
     chk "$_n.bm" refuse "refused" "$(sz "$W/$_n.expect.aar")"
+  elif [ "$prc" = 1 ] && [ "$crc" = 0 ]; then
+    # C stored-fallback for tiny lz-savings blocks (lzbitmapc.c): py
+    # still refuses (shared refuse pins unchanged for test_lzbitmap.sh);
+    # accept iff C bytes == oracle (beds-proven class: clean6 Q1).
+    cmp -s "$W/$_n.expect.aar" "$W/$_n.c.aar" || { echo "FAIL $_n C-fallback!=oracle"; fail=1; return; }
+    echo "PASS $_n.bm (C stored-fallback, py refuse superseded by beds)"
+    rm -rf "$W/rt/$_n"; mkdir -p "$W/rt/$_n"
+    "$ORACLE" extract -i "$W/$_n.c.aar" -d "$W/rt/$_n" 2>>"$W/$_n.ora.err" || { echo "FAIL $_n roundtrip-exit=$?"; fail=1; }
   else
     echo "FAIL $_n rc py=$prc C=$crc"; fail=1; return
   fi
