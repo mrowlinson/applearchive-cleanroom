@@ -30,7 +30,6 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
@@ -209,35 +208,38 @@ static long long parse_size_enc(const char *s) {
  * contract reserves 1 for operation failures and 2 for usage/harness-level
  * errors — the same wrap proto/encode.py callers get via SystemExit
  * (src/aae-cli:117-130). Success passes through (exit 0, stderr forwarded
- * verbatim). fork + in-process ae_main() in the child; no execv, no shims. */
-static int run_encode_capture(int argc, char **argv, const char *alg) {
-    int pf[2];
-    pid_t pid;
+ * verbatim). In-process: stderr redirected to an anonymous temp file for
+ * the call, capture read back after. ae_main also exits directly on some
+ * paths (die()/parse_size in aae.c, out of this file's territory), so an
+ * atexit-armed handler performs the same wrap + _exit(2) for those; the
+ * handler disarms on the normal return/success paths. */
+static FILE *g_encap_tmp;
+static int g_encap_saved = -1;
+static const char *g_encap_alg;
+static int g_encap_armed;
+static int g_encap_registered;
+
+static void encap_emit_wrap(const char *cap, size_t capn, const char *alg) {
+    /* wrapped refusal, byte-identical in form to the Python CLI */
+    char *nl = cap ? memchr(cap, '\n', capn) : NULL;
+    size_t ln = nl ? (size_t)(nl - cap) : capn;
+    fprintf(stderr, "aae-cli: aar-encode --alg %s: %.*s\n", alg, (int)ln,
+            cap ? cap : "");
+}
+
+/* Read the capture back with the old pipe-loop cap semantics verbatim:
+ * 4096-byte chunks, doubling buffer, stop (drop chunk + rest) when the
+ * needed capacity would exceed 1MiB. */
+static char *encap_read_back(FILE *tmp, size_t *capn_out) {
     char *cap = NULL;
     size_t capn = 0, capc = 0;
-    int st;
-    if (pipe(pf) != 0)
-        return ae_main(argc, argv); /* fallback: direct */
-    pid = fork();
-    if (pid < 0) {
-        close(pf[0]);
-        close(pf[1]);
-        return ae_main(argc, argv);
-    }
-    if (pid == 0) {
-        int rc;
-        dup2(pf[1], STDERR_FILENO);
-        close(pf[0]);
-        close(pf[1]);
-        rc = ae_main(argc, argv);
-        fflush(stdout);
-        fflush(stderr);
-        _exit(rc);
-    }
-    close(pf[1]);
+    int fd = fileno(tmp);
+    *capn_out = 0;
+    if (fd < 0 || lseek(fd, 0, SEEK_SET) < 0)
+        return NULL;
     for (;;) {
-        char tmp[4096];
-        ssize_t n = read(pf[0], tmp, sizeof tmp);
+        char t[4096];
+        ssize_t n = read(fd, t, sizeof t);
         if (n <= 0)
             break;
         if (capn + (size_t)n + 1 > capc) {
@@ -254,28 +256,81 @@ static int run_encode_capture(int argc, char **argv, const char *alg) {
             capc = nc;
         }
         if (capn + (size_t)n + 1 <= capc) {
-            memcpy(cap + capn, tmp, (size_t)n);
+            memcpy(cap + capn, t, (size_t)n);
             capn += (size_t)n;
         }
     }
-    close(pf[0]);
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
-        ;
-    if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+    *capn_out = capn;
+    return cap;
+}
+
+static void encap_on_exit(void) {
+    char *cap;
+    size_t capn;
+    if (!g_encap_armed || !g_encap_tmp)
+        return;
+    g_encap_armed = 0;
+    fflush(stdout);
+    fflush(stderr);
+    if (g_encap_saved >= 0) {
+        dup2(g_encap_saved, STDERR_FILENO);
+        close(g_encap_saved);
+        g_encap_saved = -1;
+    }
+    cap = encap_read_back(g_encap_tmp, &capn);
+    encap_emit_wrap(cap, capn, g_encap_alg);
+    free(cap);
+    _exit(2);
+}
+
+static int run_encode_capture(int argc, char **argv, const char *alg) {
+    FILE *tmp = tmpfile();
+    int saved, rc;
+    char *cap;
+    size_t capn;
+    if (!tmp)
+        return ae_main(argc, argv); /* fallback: direct */
+    saved = dup(STDERR_FILENO);
+    if (saved < 0) {
+        fclose(tmp);
+        return ae_main(argc, argv); /* fallback: direct */
+    }
+    if (!g_encap_registered) {
+        atexit(encap_on_exit);
+        g_encap_registered = 1;
+    }
+    g_encap_tmp = tmp;
+    g_encap_saved = saved;
+    g_encap_alg = alg;
+    g_encap_armed = 1;
+    fflush(stderr);
+    if (dup2(fileno(tmp), STDERR_FILENO) < 0) {
+        g_encap_armed = 0;
+        g_encap_tmp = NULL;
+        g_encap_saved = -1;
+        close(saved);
+        fclose(tmp);
+        return ae_main(argc, argv); /* fallback: direct */
+    }
+    rc = ae_main(argc, argv);
+    g_encap_armed = 0;
+    fflush(stdout);
+    fflush(stderr);
+    dup2(saved, STDERR_FILENO);
+    close(saved);
+    g_encap_saved = -1;
+    cap = encap_read_back(tmp, &capn);
+    fclose(tmp);
+    g_encap_tmp = NULL;
+    if (rc == 0) {
         if (capn)
             fwrite(cap, 1, capn, stderr);
         free(cap);
         return 0;
     }
-    {
-        /* wrapped refusal, byte-identical in form to the Python CLI */
-        char *nl = cap ? memchr(cap, '\n', capn) : NULL;
-        size_t ln = nl ? (size_t)(nl - cap) : capn;
-        fprintf(stderr, "aae-cli: aar-encode --alg %s: %.*s\n", alg, (int)ln,
-                cap ? cap : "");
-        free(cap);
-        return 2;
-    }
+    encap_emit_wrap(cap, capn, alg);
+    free(cap);
+    return 2;
 }
 
 static int cmd_aar_encode(int argc, char **argv) {
@@ -379,11 +434,17 @@ typedef struct {
     size_t n;
 } Blob;
 
+/* 0 ok; -1 cannot read; -2 missing-class (stat would fail). The stat
+ * runs only after fopen fails, so the success path pays no pre-stat
+ * while every missing/cannot-read split stays as the old pre-stat
+ * decided it (incl. EACCES file vs EACCES path-component). */
 static int read_all(const char *path, Blob *out) {
     FILE *f = fopen(path, "rb");
     long sz;
-    if (!f)
-        return -1;
+    if (!f) {
+        struct stat st;
+        return stat(path, &st) == 0 ? -1 : -2;
+    }
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
         return -1;
@@ -488,13 +549,14 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
     }
     if (!memcmp(magic, "pbzx", 4)) {
         lzma_stream zs = LZMA_STREAM_INIT;
-        size_t cap = unc ? (size_t)unc : 1, have = 0;
         /* hard cap like aad.c unc+1: a valid stream emits exactly unc
          * bytes, so reaching unc+1 without STREAM_END proves corrupt.
          * Bounds growth (no wrap, no OOM spiral) and detects
-         * over-decode. */
+         * over-decode. Presize to the cap: starting at unc forced an
+         * exact-fit realloc after the last valid byte. */
         size_t lim = (unc < (unsigned long long)(size_t)-1) ?
                      (size_t)unc + 1 : (size_t)-1;
+        size_t cap = lim, have = 0;
         if (lzma_stream_decoder(&zs, UINT64_MAX, 0) != LZMA_OK) {
             *fail = 1;
             return NULL;
@@ -592,7 +654,7 @@ static int parse_chain(const uint8_t *data, size_t len, Blob *inner,
     static const char *known[] = {"pbze", "pbz4", "pbzm",
                                   "pbzb", "pbzx", "pbzz"};
     uint64_t bsize, raw, pay;
-    size_t off, ki;
+    size_t off, ki, icap = 0;
     int ok;
     inner->p = NULL;
     inner->n = 0;
@@ -609,6 +671,7 @@ static int parse_chain(const uint8_t *data, size_t len, Blob *inner,
             return -1;
         memcpy(inner->p, data, len);
         inner->n = len;
+        icap = len;
         return 0;
     }
     if (len < 12) {
@@ -684,12 +747,20 @@ static int parse_chain(const uint8_t *data, size_t len, Blob *inner,
             return 0;
         }
         if (have) {
-            uint8_t *no = realloc(inner->p, inner->n + have);
-            if (!no) {
-                free(blk);
-                return -1;
+            /* doubling capacity (was exact-fit realloc per block) */
+            if (inner->n + have > icap) {
+                size_t nc = icap ? icap : 8192;
+                uint8_t *no;
+                while (nc < inner->n + have)
+                    nc *= 2;
+                no = realloc(inner->p, nc);
+                if (!no) {
+                    free(blk);
+                    return -1;
+                }
+                inner->p = no;
+                icap = nc;
             }
-            inner->p = no;
             memcpy(inner->p + inner->n, blk, have);
             inner->n += have;
         }
@@ -882,13 +953,20 @@ static int cmd_aar_list(int argc, char **argv) {
     int mid = 0, rc = 1;
     if (argc != 1 || argv[0][0] == '-')
         return die_msg("usage: aae-cli aar-list IN.aar");
-    if (!file_exists(argv[0])) {
-        char m2[8192];
-        snprintf(m2, sizeof m2, "missing: %s", argv[0]);
-        return die_msg(m2);
+    {
+        static char list_obuf[65536];
+        (void)setvbuf(stdout, list_obuf, _IOFBF, sizeof list_obuf);
     }
-    if (read_all(argv[0], &file) != 0)
-        return die_msg("aar-list: cannot read input");
+    {
+        int rr = read_all(argv[0], &file);
+        if (rr == -2) {
+            char m2[8192];
+            snprintf(m2, sizeof m2, "missing: %s", argv[0]);
+            return die_msg(m2);
+        }
+        if (rr != 0)
+            return die_msg("aar-list: cannot read input");
+    }
     if (parse_chain(file.p, file.n, &inner, err, sizeof err, &mid) != 0) {
         snprintf(m, sizeof m, "aar-list: %s", err);
         fprintf(stderr, "aae-cli: %s\n", m);
@@ -1151,13 +1229,12 @@ static int cmd_aea_id(int argc, char **argv) {
         return die_msg(m2);
     }
     if (!strcmp(src, "-")) {
-        /* stdin -> temp file, fork/exec/wait, unlink (no shims). */
+        /* stdin -> temp file, direct in-process call, unlink. */
         const char *td = getenv("TMPDIR");
         char path[8192];
         uint8_t buf[65536];
         ssize_t n;
-        int fd, st, outrc;
-        pid_t pid;
+        int fd, outrc;
         if (!td || !*td)
             td = "/tmp";
         if (mkdir_p(td) != 0)
@@ -1185,40 +1262,15 @@ static int cmd_aea_id(int argc, char **argv) {
             unlink(path);
             return die_msg("aea-id: stdin read failed");
         }
-        pid = fork();
-        if (pid < 0) {
-            /* deterministic fallback: fork failure must not change the
-             * outcome, so run the wrapped backend in-process and return
-             * its code (same contract as the forked path). */
-            int frc;
-            args[0] = "aeadc";
-            args[1] = "id";
-            args[2] = "-i";
-            args[3] = path;
-            args[4] = NULL;
-            frc = aead_main(4, args);
-            unlink(path);
-            return frc;
-        }
-        if (pid == 0) {
-            int crc;
-            args[0] = "aeadc";
-            args[1] = "id";
-            args[2] = "-i";
-            args[3] = path;
-            args[4] = NULL;
-            crc = aead_main(4, args);
-            fflush(stdout);
-            fflush(stderr);
-            _exit(crc);
-        }
-        while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
-            ;
+        /* Direct in-process call: the old fork-failure fallback ran
+         * exactly this and returned its code, proving equivalence. */
+        args[0] = "aeadc";
+        args[1] = "id";
+        args[2] = "-i";
+        args[3] = path;
+        args[4] = NULL;
+        outrc = aead_main(4, args);
         unlink(path);
-        if (WIFEXITED(st))
-            outrc = WEXITSTATUS(st);
-        else
-            outrc = 1;
         return outrc;
     }
     args[0] = "aeadc";
