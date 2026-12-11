@@ -21,7 +21,7 @@ LZMA_DYLIB ?= $(firstword $(wildcard /opt/homebrew/Cellar/xz/$(LZMA_VER)/lib/lib
 CLI_SRCS = src/c/cli.c src/aad.c src/c/aae.c src/c/lz4c.c src/c/lzravenc.c \
 	   src/c/lzbitmapc.c src/c/aeadc.c
 CLI_HDRS = src/c/lz4c.h src/c/lzravenc.h src/c/lzraventab.h \
-	   src/c/lzbitmapc.h src/c/aeadc.h src/c/pbzframe.h
+	   src/c/lzbitmapc.h src/c/aeadc.h src/c/pbzframe.h src/aad_shared.h
 
 all: $(OUTDIR)/aae-cli
 
@@ -45,7 +45,7 @@ $(OUTDIR)/rgramc:
 # $(LZMA_DYLIB) product link above) with its own default flags, so
 # the aae-cli CFLAGS default cannot leak in here.
 AAD_CFLAGS ?= -O2 -Wall
-$(OUTDIR)/aad: src/aad.c
+$(OUTDIR)/aad: src/aad.c src/aad_shared.h
 	mkdir -p $(OUTDIR)
 	$(CC) $(AAD_CFLAGS) -o $@ $< -lz -lcompression
 
