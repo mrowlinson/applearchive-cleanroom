@@ -127,7 +127,7 @@ static int read_file(const char *path, Buf *out) {
  * *got values are unchanged; the temp is the one-shot decoder's
  * destination (unc resp. unc+1 for over-decode detection), freed
  * on every path. Stored blocks reserve by comp==unc actual file
- * bytes already verified present, so they stay direct. */
+ * bytes already verified present, so they stay direct.
  * Tri-state: 0 ok (acc.len += unc); 1 size-mismatch (*got = actual,
  * acc unchanged); -1 undecodable (*got = 0 unless over-decode). */
 #define ACC_UPFRONT_CAP (8u * 1024u * 1024u)
