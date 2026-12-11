@@ -46,57 +46,115 @@ static void bput(buf *b, const void *s, size_t len) {
     b->n += len;
 }
 
+/* grow capacity to at least need (exact-fit presize; EN-03/EN-17) */
+static void bgrow_to(buf *b, size_t need) {
+    uint8_t *p;
+    if (need <= b->cap) return;
+    p = realloc(b->p, need);
+    if (!p) die("realloc");
+    b->p = p;
+    b->cap = need;
+}
+
+static void sat_add(size_t *t, size_t v) {
+    *t = (*t > SIZE_MAX - v) ? SIZE_MAX : *t + v;
+}
+
+/* direct field stores at p (caller ensured capacity; EN-17) */
+static void st16le(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void st32le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static void st64le(uint8_t *p, uint64_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+    p[4] = (uint8_t)(v >> 32);
+    p[5] = (uint8_t)(v >> 40);
+    p[6] = (uint8_t)(v >> 48);
+    p[7] = (uint8_t)(v >> 56);
+}
+
+static void stbe32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
 static void bu16le(buf *b, uint16_t v) {
-    uint8_t t[2] = {(uint8_t)v, (uint8_t)(v >> 8)};
-    bput(b, t, 2);
+    bneed(b, 2);
+    st16le(b->p + b->n, v);
+    b->n += 2;
 }
 
 static void bu32le(buf *b, uint32_t v) {
-    uint8_t t[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16),
-                    (uint8_t)(v >> 24)};
-    bput(b, t, 4);
+    bneed(b, 4);
+    st32le(b->p + b->n, v);
+    b->n += 4;
 }
 
 static void bu64le(buf *b, uint64_t v) {
-    uint8_t t[8];
-    for (int i = 0; i < 8; i++) t[i] = (uint8_t)(v >> (8 * i));
-    bput(b, t, 8);
+    bneed(b, 8);
+    st64le(b->p + b->n, v);
+    b->n += 8;
 }
 
 static void bbe32(buf *b, uint32_t v) {
-    uint8_t t[4] = {(uint8_t)(v >> 24), (uint8_t)(v >> 16),
-                    (uint8_t)(v >> 8), (uint8_t)v};
-    bput(b, t, 4);
+    bneed(b, 4);
+    stbe32(b->p + b->n, v);
+    b->n += 4;
 }
 
-static void bputc(buf *b, uint8_t c) { bput(b, &c, 1); }
+static void bputc(buf *b, uint8_t c) {
+    bneed(b, 1);
+    b->p[b->n++] = c;
+}
 
-/* minimal-width int field: key(3) + kind(1) + value */
+/* minimal-width int field: key(3) + kind(1) + value; one capacity
+ * check covers the widest form (EN-17) */
 static void put_int(buf *b, const char key[3], uint32_t v) {
-    bput(b, key, 3);
+    uint8_t *p;
+    bneed(b, 8);
+    p = b->p + b->n;
+    memcpy(p, key, 3);
     if (v <= 0xFF) {
-        bput(b, "1", 1);
-        uint8_t t = (uint8_t)v;
-        bput(b, &t, 1);
+        p[3] = '1';
+        p[4] = (uint8_t)v;
+        b->n += 5;
     } else if (v <= 0xFFFF) {
-        bput(b, "2", 1);
-        bu16le(b, (uint16_t)v);
+        p[3] = '2';
+        st16le(p + 4, (uint16_t)v);
+        b->n += 6;
     } else {
-        bput(b, "4", 1);
-        bu32le(b, v);
+        p[3] = '4';
+        st32le(p + 4, v);
+        b->n += 8;
     }
 }
 
 /* time field: S iff nsec==0 else T */
 static void put_time(buf *b, const char key[3], uint64_t sec, uint32_t nsec) {
-    bput(b, key, 3);
+    uint8_t *p;
+    bneed(b, 16);
+    p = b->p + b->n;
+    memcpy(p, key, 3);
+    p[3] = nsec == 0 ? 'S' : 'T';
+    st64le(p + 4, sec);
     if (nsec == 0) {
-        bput(b, "S", 1);
-        bu64le(b, sec);
+        b->n += 12;
     } else {
-        bput(b, "T", 1);
-        bu64le(b, sec);
-        bu32le(b, nsec);
+        st32le(p + 12, nsec);
+        b->n += 16;
     }
 }
 
@@ -135,11 +193,12 @@ static int cmpname(const void *a, const void *b) {
 /* XAT value: provenance record first, then fs xattrs sorted (links: prov only).
  * Fills vout; caller emits header now and payload after all headers. */
 static void xat_value(buf *vout, const char *full, int is_link) {
-    buf v = {0};
+    buf *v = vout;
     /* provenance record first; sizeof kProvName includes the NUL */
-    bu32le(&v, (uint32_t)(4 + sizeof kProvName + sizeof kProvVal));
-    bput(&v, kProvName, sizeof kProvName);
-    bput(&v, kProvVal, sizeof kProvVal);
+    bgrow_to(v, 4 + sizeof kProvName + sizeof kProvVal);
+    bu32le(v, (uint32_t)(4 + sizeof kProvName + sizeof kProvVal));
+    bput(v, kProvName, sizeof kProvName);
+    bput(v, kProvVal, sizeof kProvVal);
     if (!is_link) {
         /* single fetch into a stack buffer; ERANGE falls back to the
          * probe-then-fetch path (EN-15) */
@@ -210,31 +269,32 @@ static void xat_value(buf *vout, const char *full, int is_link) {
                     if (heap_val) free(val);
                     continue;
                 }
-                bu32le(&v, (uint32_t)(4 + arr[i].n + 1 + (size_t)got));
-                bput(&v, arr[i].p, arr[i].n + 1);
-                bput(&v, val, (size_t)got);
+                /* one capacity check per xattr record (EN-17) */
+                bneed(v, 4 + arr[i].n + 1 + (size_t)got);
+                bu32le(v, (uint32_t)(4 + arr[i].n + 1 + (size_t)got));
+                bput(v, arr[i].p, arr[i].n + 1);
+                bput(v, val, (size_t)got);
                 if (heap_val) free(val);
             }
             free(arr);
         }
         if (heap_names) free(names);
     }
-    *vout = v;
 }
 
-static uint8_t *read_all(const char *path, size_t *len_out) {
+/* open + size probe (same ftell sizing as the old read_all); the
+ * caller then reads straight into the output buffer's reserved span
+ * (EN-03 splice / EN-20: no per-file malloc, no extra memcpy) */
+static FILE *open_sized(const char *path, size_t *len_out) {
     FILE *f = fopen(path, "rb");
+    long n;
     if (!f) die(path);
     fseek(f, 0, SEEK_END);
-    long n = ftell(f);
+    n = ftell(f);
     fseek(f, 0, SEEK_SET);
     if (n < 0) die("ftell");
-    uint8_t *d = malloc((size_t)n + 1);
-    if (!d) die("malloc");
-    if (n > 0 && fread(d, 1, (size_t)n, f) != (size_t)n) die("fread");
-    fclose(f);
     *len_out = (size_t)n;
-    return d;
+    return f;
 }
 
 static const char *g_root;
@@ -273,21 +333,33 @@ static void bu16ck(buf *b, unsigned long v, const char *what,
     bu16le(b, (uint16_t)v);
 }
 
-static void encode_entry(buf *out, const char *rel, size_t rel_len,
-                         struct stat *st, char typ) {
-    buf h = {0};
-    uint8_t *dat = NULL;
+/* reusable per-entry scratch (EN-20): header + xattr buffers retained
+ * across entries, grown only */
+typedef struct {
+    buf h;
+    buf xat;
+} escratch;
+
+static void encode_entry(buf *out, escratch *sc, const char *rel,
+                         size_t rel_len, struct stat *st, char typ) {
+    buf *h = &sc->h;
+    buf *xat = &sc->xat;
+    FILE *datf = NULL;
     size_t datlen = 0;
-    buf xat = {0};
     int has_xat = 0;
     char full[4096];
+    h->n = 0;
+    xat->n = 0;
+    /* header worst case: fixed fields + rel + max link target (EN-17) */
+    bgrow_to(h, rel_len + 4200);
     fullpath(rel, rel_len, full, sizeof full);
+    if (typ == 'F') datf = open_sized(full, &datlen);
 
-    bput(&h, "TYP1", 4);
-    bput(&h, &typ, 1);
-    bput(&h, "PATP", 4);
-    bu16ck(&h, (unsigned long)rel_len, "path", full);
-    bput(&h, rel, rel_len);
+    bput(h, "TYP1", 4);
+    bput(h, &typ, 1);
+    bput(h, "PATP", 4);
+    bu16ck(h, (unsigned long)rel_len, "path", full);
+    bput(h, rel, rel_len);
     if (typ == 'L') {
         char tgt[4096];
         ssize_t n = readlink(full, tgt, sizeof tgt);
@@ -299,58 +371,130 @@ static void encode_entry(buf *out, const char *rel, size_t rel_len,
             fprintf(stderr, "link target too long: %s\n", full);
             exit(1);
         }
-        bput(&h, "LNKP", 4);
-        bu16le(&h, (uint16_t)n);
-        bput(&h, tgt, (size_t)n);
+        bput(h, "LNKP", 4);
+        bu16le(h, (uint16_t)n);
+        bput(h, tgt, (size_t)n);
     }
     if (typ == 'B' || typ == 'C')
-        put_int(&h, "DEV", (uint32_t)st->st_rdev);
-    put_int(&h, "UID", st->st_uid);
-    put_int(&h, "GID", st->st_gid);
-    put_int(&h, "MOD", (uint32_t)(st->st_mode & 0x0FFF));
-    put_int(&h, "FLG", st->st_flags);
+        put_int(h, "DEV", (uint32_t)st->st_rdev);
+    put_int(h, "UID", st->st_uid);
+    put_int(h, "GID", st->st_gid);
+    put_int(h, "MOD", (uint32_t)(st->st_mode & 0x0FFF));
+    put_int(h, "FLG", st->st_flags);
     uint64_t cs, ms = (uint64_t)st->st_mtimespec.tv_sec;
     uint32_t cn, mn = (uint32_t)st->st_mtimespec.tv_nsec;
     if (crtime_ns(full, typ == 'L', &cs, &cn) != 0) {
         cs = ms;
         cn = mn;
     }
-    put_time(&h, "CTM", cs, cn);
-    put_time(&h, "MTM", ms, mn);
+    put_time(h, "CTM", cs, cn);
+    put_time(h, "MTM", ms, mn);
     if (typ == 'F') {
-        dat = read_all(full, &datlen);
-        bput(&h, "DAT", 3);
+        bput(h, "DAT", 3);
         if (datlen <= 0xFFFF) {
-            bput(&h, "A", 1);
-            bu16le(&h, (uint16_t)datlen);
+            bput(h, "A", 1);
+            bu16le(h, (uint16_t)datlen);
         } else if (datlen <= 0xFFFFFFFFu) {
-            bput(&h, "B", 1);
-            bu32le(&h, (uint32_t)datlen);
+            bput(h, "B", 1);
+            bu32le(h, (uint32_t)datlen);
         } else {
-            bput(&h, "C", 1);
-            bu64le(&h, (uint64_t)datlen);
+            bput(h, "C", 1);
+            bu64le(h, (uint64_t)datlen);
         }
     }
     if (typ == 'D' || typ == 'F' || typ == 'L') {
-        xat_value(&xat, full, typ == 'L');
-        bput(&h, "XATA", 4);
-        bu16ck(&h, (unsigned long)xat.n, "xattr", full);
+        xat_value(xat, full, typ == 'L');
+        bput(h, "XATA", 4);
+        bu16ck(h, (unsigned long)xat->n, "xattr", full);
         has_xat = 1;
     }
-    if (typ == 'F' && st->st_nlink > 1) bput(&h, "HLC1\x00", 5);
+    if (typ == 'F' && st->st_nlink > 1) bput(h, "HLC1\x00", 5);
 
     bput(out, "AA01", 4);
-    bu16ck(out, (unsigned long)(6 + h.n), "entry", full);
-    bput(out, h.p, h.n);
-    if (dat) bput(out, dat, datlen);
-    if (has_xat) bput(out, xat.p, xat.n);
-    free(h.p);
-    free(dat);
-    free(xat.p);
+    bu16ck(out, (unsigned long)(6 + h->n), "entry", full);
+    bput(out, h->p, h->n);
+    /* splice (EN-03): file bytes fread straight into out's reserved
+     * span — no per-file buffer, no extra memcpy */
+    if (datf) {
+        bneed(out, datlen);
+        if (datlen && fread(out->p + out->n, 1, datlen, datf) != datlen)
+            die("fread");
+        out->n += datlen;
+        fclose(datf);
+    }
+    if (has_xat) bput(out, xat->p, xat->n);
 }
 
-static void walk(buf *out, const char *dir, size_t dir_len, const char *rel,
-                 size_t rel_len) {
+/* inner-size upper bound per entry (EN-03 presize): fixed record
+ * overhead + rel + file bytes (F) / link target (L) + xattr allowance.
+ * Overestimate is harmless (capacity only); bneed still guards. */
+static size_t entry_overhead(size_t rel_len, const struct stat *st,
+                             char typ) {
+    size_t o = 6 + 11 + rel_len + 40 + 32;
+    if (typ == 'F') {
+        o += 12 + 5;
+        sat_add(&o, st->st_size > 0 ? (size_t)st->st_size : 0);
+    }
+    if (typ == 'L')
+        o += 6 + (st->st_size > 0 && st->st_size < 4096
+                      ? (size_t)st->st_size
+                      : 4096);
+    if (typ == 'D' || typ == 'F' || typ == 'L') o += 6 + 512;
+    return o;
+}
+
+/* stat-total walk mirroring walk()'s tree/type decisions (fifo skipped
+ * there too); totals only, order irrelevant */
+static void size_walk(const char *dir, size_t dir_len, const char *rel,
+                      size_t rel_len, size_t *total) {
+    DIR *dp = opendir(dir);
+    struct dirent *de;
+    char child[4096], crel[4096];
+    if (!dp) die(dir);
+    while ((de = readdir(dp))) {
+        size_t nl, clen, crel_len;
+        struct stat st;
+        mode_t m;
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        nl = strlen(de->d_name);
+        clen = dir_len + 1 + nl;
+        crel_len = rel_len ? rel_len + 1 + nl : nl;
+        if (clen >= sizeof child || crel_len >= sizeof crel) {
+            fprintf(stderr, "path too long: %s/%s\n", dir, de->d_name);
+            exit(1);
+        }
+        memcpy(child, dir, dir_len);
+        child[dir_len] = '/';
+        memcpy(child + dir_len + 1, de->d_name, nl + 1);
+        if (rel_len) {
+            memcpy(crel, rel, rel_len);
+            crel[rel_len] = '/';
+            memcpy(crel + rel_len + 1, de->d_name, nl + 1);
+        } else {
+            memcpy(crel, de->d_name, nl + 1);
+        }
+        if (lstat(child, &st) != 0) die(child);
+        m = st.st_mode;
+        if (S_ISLNK(m))
+            sat_add(total, entry_overhead(crel_len, &st, 'L'));
+        else if (S_ISDIR(m)) {
+            sat_add(total, entry_overhead(crel_len, &st, 'D'));
+            size_walk(child, clen, crel, crel_len, total);
+        } else if (S_ISREG(m))
+            sat_add(total, entry_overhead(crel_len, &st, 'F'));
+        else if (S_ISBLK(m))
+            sat_add(total, entry_overhead(crel_len, &st, 'B'));
+        else if (S_ISCHR(m))
+            sat_add(total, entry_overhead(crel_len, &st, 'C'));
+        else if (S_ISSOCK(m))
+            sat_add(total, entry_overhead(crel_len, &st, 'S'));
+        /* fifo: skipped by walk too */
+    }
+    closedir(dp);
+}
+
+static void walk(buf *out, escratch *sc, const char *dir, size_t dir_len,
+                 const char *rel, size_t rel_len) {
     DIR *dp = opendir(dir);
     if (!dp) die(dir);
     nameent *names = NULL;
@@ -394,18 +538,18 @@ static void walk(buf *out, const char *dir, size_t dir_len, const char *rel,
         if (lstat(child, &st) != 0) die(child);
         mode_t m = st.st_mode;
         if (S_ISLNK(m))
-            encode_entry(out, crel, crel_len, &st, 'L');
+            encode_entry(out, sc, crel, crel_len, &st, 'L');
         else if (S_ISDIR(m)) {
-            encode_entry(out, crel, crel_len, &st, 'D');
-            walk(out, child, clen, crel, crel_len);
+            encode_entry(out, sc, crel, crel_len, &st, 'D');
+            walk(out, sc, child, clen, crel, crel_len);
         } else if (S_ISREG(m))
-            encode_entry(out, crel, crel_len, &st, 'F');
+            encode_entry(out, sc, crel, crel_len, &st, 'F');
         else if (S_ISBLK(m))
-            encode_entry(out, crel, crel_len, &st, 'B');
+            encode_entry(out, sc, crel, crel_len, &st, 'B');
         else if (S_ISCHR(m))
-            encode_entry(out, crel, crel_len, &st, 'C');
+            encode_entry(out, sc, crel, crel_len, &st, 'C');
         else if (S_ISSOCK(m))
-            encode_entry(out, crel, crel_len, &st, 'S');
+            encode_entry(out, sc, crel, crel_len, &st, 'S');
         /* fifo: oracle hangs; skipped */
         free(names[i].p);
     }
@@ -804,10 +948,19 @@ int ae_main(int argc, char **argv) {
     g_root = src;
     g_root_len = strlen(src);
     buf inner = {0};
+    escratch sc = {0};
     struct stat st0;
     if (lstat(src, &st0) != 0) die(src);
-    encode_entry(&inner, "", 0, &st0, 'D');
-    walk(&inner, src, g_root_len, "", 0);
+    /* presize inner from stat totals (EN-03): kills doubling recopies */
+    {
+        size_t est = entry_overhead(0, &st0, 'D');
+        size_walk(src, g_root_len, "", 0, &est);
+        bgrow_to(&inner, est);
+    }
+    encode_entry(&inner, &sc, "", 0, &st0, 'D');
+    walk(&inner, &sc, src, g_root_len, "", 0);
+    free(sc.h.p);
+    free(sc.xat.p);
     buf out = {0};
     if (ak == ALG_RAW) {
         bput(&out, inner.p, inner.n);
