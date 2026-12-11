@@ -1,6 +1,7 @@
 /* lzbitmapc.c -- literal-class ZBM encoder. C port of ../lzbitmap.py.
  * Derived black-box from /usr/bin/aa I/O only. */
 #include "lzbitmapc.h"
+#include "pbzframe.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,12 +17,18 @@
 #define SPAN_W 64
 #define MDIST 8
 #define HM1_T 28.0
+#define DP_INSTANT 34 /* single match l >= 34: instant-refuse (DP_SAV) */
+#define G4_SCALE 8.0 /* order-0 mass log2 scale */
+#define G4_BIAS 3.0 /* order-0 mass bias */
 
 /* ---- open-addressing gram map (counts + sliding 4-window + tight) ---- */
 
 typedef struct {
     uint32_t key;
     uint32_t count;
+    /* pos roles by map: m3/a2 (g13 pass) = last <=4 gram positions
+     * (span window); m4 after g13 (dp_savings) = pos[0] flat-array
+     * start, pos[1] fill count. Same fields, disjoint phases. */
     uint32_t pos[4];
     uint8_t npc;
     uint8_t tight;
@@ -143,12 +150,37 @@ static void ws_clear13(zbm_ws *ws) {
     ws->nused4 = ws->nused3 = ws->nused2 = 0;
 }
 
+/* shared 3gram/2gram step: count check, then span-window update.
+ * Returns 1 on refusal (reason set: count breach or mdist). */
+static int gram_step(ge *e, size_t i, uint32_t K, const char *nm,
+                     long s, int *ndist, char *reason, size_t rcap) {
+    uint32_t k = ++e->count;
+    if (k >= K) {
+        snprintf(reason, rcap, "%s-x%u window@%ld", nm, k, s);
+        return 1;
+    }
+    e->pos[e->npc++] = (uint32_t)i;
+    if (e->npc == SPAN_K) {
+        if (i - e->pos[0] <= SPAN_W && !e->tight) {
+            e->tight = 1;
+            if (++*ndist >= MDIST) {
+                snprintf(reason, rcap, "mdist window@%ld", s);
+                return 1;
+            }
+        }
+        e->pos[0] = e->pos[1];
+        e->pos[1] = e->pos[2];
+        e->pos[2] = e->pos[3];
+        e->npc = 3;
+    }
+    return 0;
+}
+
 /* G1+G3 single pass over window (early exit on first breach).
- * Check order per i mirrors the Python exactly: 4gram count,
- * 3gram count, 3gram span, 2gram count, 2gram span.
- * Tables live in ws (cleared by caller after dp_savings, or freed
- * on refusal). Gram u32 assembled once per position (EN-16);
- * 3gram/2gram derived by mask. */
+ * Check order per i: 4gram count, 3gram count, 3gram span,
+ * 2gram count, 2gram span. Tables live in ws (cleared by caller
+ * after dp_savings, or freed on refusal); gram u32 assembled once
+ * per position, 3gram/2gram derived by mask. */
 static int g13_pass_ws(const uint8_t *W, size_t m, long s, zbm_ws *ws,
                        char *reason, size_t rcap) {
     int ndist = 0;
@@ -181,52 +213,18 @@ static int g13_pass_ws(const uint8_t *W, size_t m, long s, zbm_ws *ws,
         if (have3) {
             ge *e = gget_u(&ws->m3, u & 0xFFFFFFu, ws->used3,
                            &ws->nused3, NULL);
-            uint32_t k = ++e->count;
-            if (k >= K3) {
-                snprintf(reason, rcap, "3gram-x%u window@%ld", k, s);
+            if (gram_step(e, i, K3, "3gram", s, &ndist, reason, rcap)) {
                 rc = 1;
                 break;
-            }
-            e->pos[e->npc++] = (uint32_t)i;
-            if (e->npc == SPAN_K) {
-                if (i - e->pos[0] <= SPAN_W && !e->tight) {
-                    e->tight = 1;
-                    if (++ndist >= MDIST) {
-                        snprintf(reason, rcap, "mdist window@%ld", s);
-                        rc = 1;
-                        break;
-                    }
-                }
-                e->pos[0] = e->pos[1];
-                e->pos[1] = e->pos[2];
-                e->pos[2] = e->pos[3];
-                e->npc = 3;
             }
         }
         if (have2) {
             uint32_t g = u & 0xFFFFu;
             ge *e = &ws->a2[g];
             if (e->count == 0) ws->used2[ws->nused2++] = g;
-            uint32_t k = ++e->count;
-            if (k >= K2) {
-                snprintf(reason, rcap, "2gram-x%u window@%ld", k, s);
+            if (gram_step(e, i, K2, "2gram", s, &ndist, reason, rcap)) {
                 rc = 1;
                 break;
-            }
-            e->pos[e->npc++] = (uint32_t)i;
-            if (e->npc == SPAN_K) {
-                if (i - e->pos[0] <= SPAN_W && !e->tight) {
-                    e->tight = 1;
-                    if (++ndist >= MDIST) {
-                        snprintf(reason, rcap, "mdist window@%ld", s);
-                        rc = 1;
-                        break;
-                    }
-                }
-                e->pos[0] = e->pos[1];
-                e->pos[1] = e->pos[2];
-                e->pos[2] = e->pos[3];
-                e->npc = 3;
             }
         }
     }
@@ -334,15 +332,16 @@ static long dp_savings_ws(const uint8_t *W, size_t m, zbm_ws *ws) {
         for (uint32_t k = 0; k < e->count; k++) {
             size_t o = flat[e->pos[0] + k];
             if (o == j) continue;
-            /* EN-13 bound-only screen: glcp length is capped at
+            /* bound-only screen: glcp length is capped at
              * m - max(j, o), so a candidate with m - max(j, o) <= lm
-             * cannot beat lm. lm < 34 here (any l >= 34 returns
-             * below), so it also cannot reach 34. Skipping its glcp
-             * leaves lm and the instant-refuse verdict unchanged. */
+             * cannot beat lm. lm < DP_INSTANT here (any l >=
+             * DP_INSTANT returns below), so it also cannot reach
+             * DP_INSTANT. Skipping its glcp leaves lm and the
+             * instant-refuse verdict unchanged. */
             size_t mx = o > j ? o : j;
             if (m - mx <= lm) continue;
             size_t l = glcp(W, m, j, o, m - j);
-            if (l >= 34) return DP_SAV;
+            if (l >= DP_INSTANT) return DP_SAV;
             if (l > lm) lm = l;
             if (lm >= m - j) break;
         }
@@ -384,7 +383,7 @@ static int refuse_impl(const uint8_t *d, size_t n, char *reason,
             for (int b = 0; b < 256; b++)
                 if (hist[b] > v) v = hist[b];
             double hm =
-                (double)v * (8.0 + log2((double)v / (double)clen)) / 8.0 - 3.0;
+                (double)v * (G4_SCALE + log2((double)v / (double)clen)) / G4_SCALE - G4_BIAS;
             if (hm >= HM1_T) {
                 snprintf(reason, rcap, "order0-hot1 chunk@%ld mass=%.1f",
                          (long)s, hm);
@@ -422,24 +421,22 @@ static void u16le(uint8_t *p, unsigned v) {
     p[1] = (uint8_t)(v >> 8);
 }
 
-static void be32(uint8_t **pp, uint32_t v) {
-    uint8_t *p = *pp;
-    p[0] = (uint8_t)(v >> 24);
-    p[1] = (uint8_t)(v >> 16);
-    p[2] = (uint8_t)(v >> 8);
-    p[3] = (uint8_t)v;
-    *pp = p + 4;
-}
-
 static const uint8_t kTrailer[6] = {0x06, 0x00, 0x00, 0x00, 0x00, 0x00};
 
-/* literal-stream size for n (EN-07): matches the emit layout. */
+/* chunk length at offset off in an n-byte literal stream. */
+static size_t zbm_chunk_len(size_t n, size_t off) {
+    size_t r = n - off;
+    return r > ZBM_CHUNK ? ZBM_CHUNK : r;
+}
+
+/* literal-stream size for n: same chunk walk as zbm_emit_literal
+ * (4B magic + per-chunk 6B header + data + 6B trailer; the empty
+ * stream is magic + one 6B header with r=0 and no trailer). */
 static size_t zbm_literal_size(size_t n) {
     if (n == 0) return 10;
-    if (n <= ZBM_CHUNK) return 16 + n;
-    size_t total = 10 + n;
-    for (size_t i = ZBM_CHUNK; i < n; i += ZBM_CHUNK) total += 6;
-    total += 6;
+    size_t total = 4 + 6; /* magic + trailer */
+    for (size_t off = 0; off < n; off += ZBM_CHUNK)
+        total += 6 + zbm_chunk_len(n, off);
     return total;
 }
 
@@ -458,57 +455,20 @@ static size_t zbm_emit_literal(const uint8_t *d, size_t n, uint8_t *out) {
         *p++ = 0x00;
         return (size_t)(p - out);
     }
-    if (n <= ZBM_CHUNK) {
-        u16le(p, (unsigned)(n + 6));
-        p += 2;
-        *p++ = 0x00;
-        u16le(p, (unsigned)n);
-        p += 2;
-        *p++ = 0x00;
-        memcpy(p, d, n);
-        p += n;
-        memcpy(p, kTrailer, 6);
-        p += 6;
-        return (size_t)(p - out);
-    }
-    u16le(p, ZBM_CHUNK + 6);
-    p += 2;
-    *p++ = 0x00;
-    u16le(p, ZBM_CHUNK);
-    p += 2;
-    *p++ = 0x00;
-    memcpy(p, d, ZBM_CHUNK);
-    p += ZBM_CHUNK;
-    for (size_t i = ZBM_CHUNK; i < n; i += ZBM_CHUNK) {
-        size_t r = n - i > ZBM_CHUNK ? ZBM_CHUNK : n - i;
+    for (size_t off = 0; off < n; off += ZBM_CHUNK) {
+        size_t r = zbm_chunk_len(n, off);
         u16le(p, (unsigned)(6 + r));
         p += 2;
         *p++ = 0x00;
         u16le(p, (unsigned)r);
         p += 2;
         *p++ = 0x00;
-        memcpy(p, d + i, r);
+        memcpy(p, d + off, r);
         p += r;
     }
     memcpy(p, kTrailer, 6);
     p += 6;
     return (size_t)(p - out);
-}
-
-uint8_t *zbm_encode_literal(const uint8_t *d, size_t n, size_t *on,
-                            char *err, size_t errcap) {
-    char rsn[256];
-    if (lzbitmap_refuse(d, n, rsn, sizeof rsn)) {
-        snprintf(err, errcap, "%s", rsn);
-        return NULL;
-    }
-    uint8_t *o = malloc(zbm_literal_size(n));
-    if (!o) {
-        fprintf(stderr, "lzbitmap: out of memory\n");
-        exit(1);
-    }
-    *on = zbm_emit_literal(d, n, o);
-    return o;
 }
 
 /* zbm_encode_literal with cooperative cancel for speculative
@@ -535,6 +495,13 @@ uint8_t *zbm_encode_literal_cancel(const uint8_t *d, size_t n, size_t *on,
     return o;
 }
 
+/* serial literal encode = cancel impl with NULL (rc 2 unreachable:
+ * refuse_impl never returns 2 without a cancel pointer). */
+uint8_t *zbm_encode_literal(const uint8_t *d, size_t n, size_t *on,
+                            char *err, size_t errcap) {
+    return zbm_encode_literal_cancel(d, n, on, err, errcap, NULL);
+}
+
 uint8_t *lzbitmap_wrap_pbzb(const uint8_t *inner, size_t ilen,
                             size_t blocksize, size_t *on,
                             char *err, size_t errcap) {
@@ -542,7 +509,8 @@ uint8_t *lzbitmap_wrap_pbzb(const uint8_t *inner, size_t ilen,
     if (nb == 0) nb = 1;
     size_t *ul = malloc(nb * sizeof *ul);
     size_t *cl = malloc(nb * sizeof *cl);
-    if (!ul || !cl) {
+    uint8_t *framed = malloc(nb * sizeof *framed);
+    if (!ul || !cl || !framed) {
         fprintf(stderr, "lzbitmap: out of memory\n");
         exit(1);
     }
@@ -558,10 +526,12 @@ uint8_t *lzbitmap_wrap_pbzb(const uint8_t *inner, size_t ilen,
         if (lzbitmap_refuse(inner + off, m, err, errcap)) {
             free(ul);
             free(cl);
+            free(framed);
             return NULL;
         }
         size_t cn = zbm_literal_size(m);
-        cl[i] = ((uint64_t)cn * 16 > (uint64_t)m * 15) ? m : cn;
+        framed[i] = !pbz_is_stored(cn, m);
+        cl[i] = framed[i] ? cn : m;
         total += cl[i];
     }
     uint8_t *o = malloc(total ? total : 1);
@@ -573,33 +543,24 @@ uint8_t *lzbitmap_wrap_pbzb(const uint8_t *inner, size_t ilen,
      * blocks copy the inner slice once; literal blocks emit their
      * stream in place. No per-block payload buffers. */
     uint8_t *p = o;
-    memcpy(p, "pbzb", 4);
-    p += 4;
-    be32(&p, 0);
-    be32(&p, (uint32_t)blocksize);
-    be32(&p, 0);
-    be32(&p, (uint32_t)ul[0]);
-    be32(&p, 0);
-    be32(&p, (uint32_t)cl[0]);
+    pbz_write_prefix(&p, "pbzb", (uint32_t)blocksize,
+                     (uint32_t)ul[0], (uint32_t)cl[0]);
     for (size_t i = 0; i < nb; i++) {
         size_t off = i * blocksize;
         size_t m = ul[i];
-        size_t cn = zbm_literal_size(m);
-        if ((uint64_t)cn * 16 > (uint64_t)m * 15) {
+        if (!framed[i]) {
             if (m) memcpy(p, inner + off, m);
         } else {
             zbm_emit_literal(inner + off, m, p);
         }
         p += cl[i];
         if (i + 1 < nb) {
-            be32(&p, 0);
-            be32(&p, (uint32_t)ul[i + 1]);
-            be32(&p, 0);
-            be32(&p, (uint32_t)cl[i + 1]);
+            pbz_write_sep(&p, (uint32_t)ul[i + 1], (uint32_t)cl[i + 1]);
         }
     }
     free(ul);
     free(cl);
+    free(framed);
     *on = total;
     return o;
 }
