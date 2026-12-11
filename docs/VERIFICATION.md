@@ -206,3 +206,74 @@ cli-C 118/118, smoke GREEN.
   reverted); presize clamp BLOCKED-P3 moot (stat estimate has no
   allocation in streaming code; growth is capacity-only); reorder
   backlog bound holds at ~1.0x model (no tightening needed).
+
+## Code-cleanliness pass addendum (2026-12-11, wave5)
+
+Line-by-line audit of every hand-written file (8 read-only lanes,
+per-file coverage lines in lane findings): 380 findings
+(cli 32, aad 54, aae 34, aeadc 112 over two halves, codecs/
+generators/Makefiles 54, python refs + port 37, tests/harness/docs
+57). Fixes landed in 7 disjoint-territory lanes (cli 28 done /
+2 cross-TU deferred; aad 49; aae 32; aeadc 100; codecs incl.
+~300-line dead lz4_encode_all/lz4_wrap_pbz4 deletion after
+zero-caller grep, new shared pbzframe.h; pyrefs 34; tests 57
+incl. shared lib-pins/lib-cell/sig.py extraction) + 1 fix lane
+(sig.py fifo semantics, below). Every lane gated by its territory
+batteries; parent re-verified per merge and ran the final union
+gate first-hand on merged master: c-battery 1073/1073,
+aea-battery 187/187, test_aead_c 106/106, cli-C 118/118,
+cli-py 96/96, smoke 6/6, port 32/32 (+asan 32/32), verify-tables
+green, codec battery subset all green (lz4 census OK=60 BAD=0).
+Zero gated byte diffs: fixes preserve outputs/messages/rc except
+items the synthesis deferred (below).
+
+Notable latent-bug fixes inside the cleanup: signed-overflow UB
+in aeadc unb64 accumulator (unmasked int acc); saturating-add
+wrap in cli list skip (corrupt 2^64 blob length skipped wrongly);
+parse_kv OOM path read uninitialized stack error buffer;
+unchecked growth/doubling overflows in aae/aeadc/aad buffer
+helpers; erange heap path in aae xat_value used probe length
+instead of actual listxattr return; dead PAT-in-TYP branch in
+cli list parser; discarded size-estimate walk in aae encode.
+
+Rgram sweep verification (test_rgram.sh calls the C decoder via
+RGRAM_BIN in the documented fast path; the python-per-cell path
+costs ~2.4s/token in interpreter startup over the 266k-line
+rgram.py): tests tree 110544/110544 cells GREEN (4-way sharded
+parent harness, same cells); codecs tree 110542 sharded + the
+single max-length cell (390836) rerun standalone PASS (shard
+miss was a transient head input-gen failure under 8-way parallel
+file creation, before any decoder code ran). C-vs-python identity
+(committed script spawns python per cell, ~45h serial): parent
+single-process harness importing rgram.py once, master rgramc vs
+python rc+stdout+stderr identical on 55272/55272 covered lengths,
+0 uncovered.
+
+ff-tree cell: base inline fifo comparator was VACUOUS
+(assert/sys.exit indented inside def sig(), never called at
+module level → always PASS). The sig.py extraction made it live
+and exposed that the oracle hangs on fifo-mixed.aar (documented
+cell behavior), leaving a partial oracle tree. sig.py fifo mode
+now uses subset semantics (every oracle entry must match impl;
+fifo required on both sides), documented in-tree; cell compares
+for real again. c-battery 1073/1073 after fix.
+
+Settled as pre-existing during the pass (parent first-hand on
+untouched base): c-vs-proto proto-109 failure (149/150,
+0 divergence, base-identical); lane-sandbox battery artifacts
+(AF_UNIX bind EPERM cells) cleared unsandboxed; sweep-decode
+oracle extract hang on fifo-mixed.aar (invocation byte-identical
+to base; pins tier 18/18 PASS); gate-tip FAIL legs (CONTAM/
+LIBCOMPRESSION/RAWENC-C/pins-rawenc) proven base-identical with
+controls by the tests lane.
+
+Deferred with reasons (synthesis perf1/clean-synthesis.md):
+byte-risk-high behavior changes needing oracle beds (cli
+dec_block unification + pbz4/pbzm/pbzb list support, cli argv
+parser unification, aae --alg missing-value + id widening, aeadc
+parse-overflow rejects / utf8 strictness / argv0 error prefix /
+selftest argv, pyrefs empty-input convention) and giant-split
+refactors (aad extract + par/serial twins, aeadc decrypt/encrypt/
+streaming splits, Montgomery dual-kernel unification proof lane,
+proto giant splits); cross-TU cli<->aad stanza/rd64be dedup
+needs a shared header lane.
