@@ -1,5 +1,6 @@
 /* aae.c — cleanroom AAR encoder (C port of prototype rawenc/pbze/lzmaenc).
- * Derived black-box from /usr/bin/aa I/O only. raw/lzfse/zlib/lzma paths.
+ * Derived black-box from /usr/bin/aa I/O only.
+ * Alg paths: raw/lzfse/zlib/lzma/lz4/lzraven/lzbitmap (kAlgDescs).
  * lzma packets: liblzma preset-6 pinned per quiz A-20 (5.8.4 artifact, see
  * Makefile LZMA_DYLIB + sha256); XZ framing rewritten below (own code).
  * Build: make BUILDDIR=<nvme-ws>/build/aae (never in repo)
@@ -27,6 +28,14 @@
 #include "lzravenc.h"
 #include "lzbitmapc.h"
 
+enum { PATH_CAP = 4096 };
+enum { MAX_THREADS = 64 };
+enum { MAX_BLOCK = 128 * 1024 * 1024 };
+enum { XAT_STACK = 1024 };
+enum { VAL_STACK = 512 };
+enum { IO_BUFSZ = 65536 };
+#define MEMBUDGET_ENV_MAX_MB 0xFFFFFFFFFFFFULL
+
 static const uint8_t kProvVal[] = {0x01, 0x02, 0x00, 0x66, 0x97, 0xd0,
                                    0x7a, 0xbb, 0x10, 0x2c, 0x73};
 static const char kProvName[] = "com.apple.provenance";
@@ -35,10 +44,25 @@ typedef struct { uint8_t *p; size_t n, cap; } buf;
 
 static void die(const char *msg) { perror(msg); exit(1); }
 
+/* named-error exit: formatted stderr message + exit 1 */
+static void die_msg(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    exit(1);
+}
+
 static void bneed(buf *b, size_t extra) {
-    if (b->n + extra <= b->cap) return;
-    size_t nc = b->cap ? b->cap : 256;
-    while (nc < b->n + extra) nc *= 2;
+    size_t need, nc;
+    if (extra > SIZE_MAX - b->n) die("realloc");
+    need = b->n + extra;
+    if (need <= b->cap) return;
+    nc = b->cap ? b->cap : 256;
+    while (nc < need) {
+        if (nc > SIZE_MAX / 2) die("realloc");
+        nc *= 2;
+    }
     b->p = realloc(b->p, nc);
     if (!b->p) die("realloc");
     b->cap = nc;
@@ -60,39 +84,21 @@ static void bgrow_to(buf *b, size_t need) {
     b->cap = need;
 }
 
-static void sat_add(size_t *t, size_t v) {
-    *t = (*t > SIZE_MAX - v) ? SIZE_MAX : *t + v;
-}
-
 /* direct field stores at p (caller ensured capacity; EN-17) */
 static void st16le(uint8_t *p, uint16_t v) {
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
+    for (int i = 0; i < 2; i++) p[i] = (uint8_t)(v >> (8 * i));
 }
 
 static void st32le(uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
+    for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
 }
 
 static void st64le(uint8_t *p, uint64_t v) {
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
-    p[4] = (uint8_t)(v >> 32);
-    p[5] = (uint8_t)(v >> 40);
-    p[6] = (uint8_t)(v >> 48);
-    p[7] = (uint8_t)(v >> 56);
+    for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i));
 }
 
 static void stbe32(uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)(v >> 24);
-    p[1] = (uint8_t)(v >> 16);
-    p[2] = (uint8_t)(v >> 8);
-    p[3] = (uint8_t)v;
+    for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * (3 - i)));
 }
 
 static void bu16le(buf *b, uint16_t v) {
@@ -165,7 +171,11 @@ static int crtime_ns(const char *path, int nofollow, uint64_t *out_sec,
     al.commonattr = ATTR_CMN_CRTIME;
     uint8_t ab[4 + sizeof(struct timespec)];
     unsigned long opts = nofollow ? FSOPT_NOFOLLOW : 0;
+    uint32_t gotlen;
     if (getattrlist(path, &al, ab, sizeof ab, opts) != 0) return -1;
+    /* in-band length prefix: short return must not feed garbage times */
+    memcpy(&gotlen, ab, 4);
+    if (gotlen < 4 + sizeof(struct timespec)) return -1;
     struct timespec ts;
     memcpy(&ts, ab + 4, sizeof ts);
     *out_sec = (uint64_t)ts.tv_sec;
@@ -183,48 +193,55 @@ typedef struct {
 static int cmpname(const void *a, const void *b) {
     const nameent *x = a, *y = b;
     size_t n = x->n < y->n ? x->n : y->n;
-    int r = n ? memcmp(x->p, y->p, n) : 0;
+    int r = memcmp(x->p, y->p, n);
     if (r) return r;
     return (x->n > y->n) - (x->n < y->n);
 }
 
-/* XAT value: provenance record first, then fs xattrs sorted (links: prov only).
- * Fills vout; caller emits header now and payload after all headers. */
-static void xat_value(buf *vout, const char *full, int is_link) {
-    buf *v = vout;
-    /* provenance record first; sizeof kProvName includes the NUL */
-    bgrow_to(v, 4 + sizeof kProvName + sizeof kProvVal);
-    bu32le(v, (uint32_t)(4 + sizeof kProvName + sizeof kProvVal));
-    bput(v, kProvName, sizeof kProvName);
-    bput(v, kProvVal, sizeof kProvVal);
-    if (!is_link) {
-        /* single fetch into a stack buffer; ERANGE falls back to the
-         * probe-then-fetch path (EN-15) */
-        char stack_names[1024];
-        char *names = NULL;
-        size_t scan = 0;
-        int heap_names = 0;
-        ssize_t ln = listxattr(full, stack_names, sizeof stack_names,
-                               XATTR_NOFOLLOW);
-        if (ln >= 0) {
-            names = stack_names;
-            scan = (size_t)ln;
-        } else if (errno == ERANGE) {
-            ssize_t pln = listxattr(full, NULL, 0, XATTR_NOFOLLOW);
-            if (pln > 0) {
-                names = malloc((size_t)pln);
-                if (names &&
-                    listxattr(full, names, (size_t)pln, XATTR_NOFOLLOW) >
-                        0) {
-                    scan = (size_t)pln;
-                    heap_names = 1;
-                } else {
-                    free(names);
-                    names = NULL;
-                }
+/* fetched xattr-name list: p aliases caller's stack buffer when
+ * heap=0, malloc'd when heap=1 (caller frees iff heap) */
+typedef struct {
+    char *p;
+    int heap;
+    size_t n;
+} xatnames;
+
+/* single fetch into caller stack buffer; ERANGE falls back to
+ * probe-then-fetch (EN-15). Heap path uses the second call's actual
+ * returned length, never the probe length. */
+static void xat_list_names(const char *full, char *stackbuf, size_t stackcap,
+                           xatnames *out) {
+    ssize_t ln = listxattr(full, stackbuf, stackcap, XATTR_NOFOLLOW);
+    out->p = NULL;
+    out->heap = 0;
+    out->n = 0;
+    if (ln >= 0) {
+        out->p = stackbuf;
+        out->n = (size_t)ln;
+    } else if (errno == ERANGE) {
+        ssize_t pln = listxattr(full, NULL, 0, XATTR_NOFOLLOW);
+        if (pln > 0) {
+            char *names = malloc((size_t)pln);
+            ssize_t got2 =
+                names ? listxattr(full, names, (size_t)pln, XATTR_NOFOLLOW)
+                      : -1;
+            if (got2 > 0) {
+                out->p = names;
+                out->heap = 1;
+                out->n = (size_t)got2;
+            } else {
+                free(names);
             }
         }
-        if (names && scan > 0) {
+    }
+}
+
+/* split NUL-separated name list, sort bytewise, emit each xattr
+ * record (skipping the provenance name, already emitted first) */
+static void xat_emit_sorted(buf *vout, const char *full, char *names,
+                            size_t scan) {
+    buf *v = vout;
+    {
             /* split NUL-separated list (count during split), sort */
             nameent *arr = NULL;
             size_t k = 0, acap = 0;
@@ -253,11 +270,11 @@ static void xat_value(buf *vout, const char *full, int is_link) {
                 ssize_t vsz =
                     getxattr(full, arr[i].p, NULL, 0, 0, XATTR_NOFOLLOW);
                 if (vsz < 0) continue;
-                uint8_t sval[512];
+                uint8_t sval[VAL_STACK];
                 uint8_t *val = sval;
                 int heap_val = 0;
                 if (vsz > (ssize_t)sizeof sval) {
-                    val = malloc((size_t)vsz + 1);
+                    val = malloc(vsz ? (size_t)vsz : 1);
                     if (!val) die("malloc");
                     heap_val = 1;
                 }
@@ -275,23 +292,36 @@ static void xat_value(buf *vout, const char *full, int is_link) {
                 if (heap_val) free(val);
             }
             free(arr);
-        }
-        if (heap_names) free(names);
     }
 }
 
-/* open + size probe (same ftell sizing as the old read_all); the
+/* XAT value: provenance record first, then fs xattrs sorted (links: prov only).
+ * Fills vout; caller emits header now and payload after all headers. */
+static void xat_value(buf *vout, const char *full, int is_link) {
+    /* provenance record first; sizeof kProvName includes the NUL */
+    bgrow_to(vout, 4 + sizeof kProvName + sizeof kProvVal);
+    bu32le(vout, (uint32_t)(4 + sizeof kProvName + sizeof kProvVal));
+    bput(vout, kProvName, sizeof kProvName);
+    bput(vout, kProvVal, sizeof kProvVal);
+    if (!is_link) {
+        char stack_names[XAT_STACK];
+        xatnames names;
+        xat_list_names(full, stack_names, sizeof stack_names, &names);
+        if (names.p && names.n > 0)
+            xat_emit_sorted(vout, full, names.p, names.n);
+        if (names.heap) free(names.p);
+    }
+}
+
+/* open + size via fstat on the just-opened regular file; the
  * caller then reads straight into the output buffer's reserved span
  * (EN-03 splice / EN-20: no per-file malloc, no extra memcpy) */
 static FILE *open_sized(const char *path, size_t *len_out) {
     FILE *f = fopen(path, "rb");
-    long n;
+    struct stat sb;
     if (!f) die(path);
-    fseek(f, 0, SEEK_END);
-    n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n < 0) die("ftell");
-    *len_out = (size_t)n;
+    if (fstat(fileno(f), &sb) != 0) die("fstat");
+    *len_out = sb.st_size > 0 ? (size_t)sb.st_size : 0;
     return f;
 }
 
@@ -305,11 +335,8 @@ static void fullpath(const char *rel, size_t rel_len, char *out,
                      size_t cap) {
     size_t need = g_root_len + (rel_len ? 1 + rel_len : 0);
     size_t o;
-    if (need >= cap) {
-        fprintf(stderr, "path too long: %s%s%s\n", g_root,
-                rel[0] ? "/" : "", rel);
-        exit(1);
-    }
+    if (need >= cap)
+        die_msg("path too long: %s%s%s\n", g_root, rel_len ? "/" : "", rel);
     memcpy(out, g_root, g_root_len);
     o = g_root_len;
     if (rel_len) {
@@ -324,10 +351,7 @@ static void fullpath(const char *rel, size_t rel_len, char *out,
  * (exit 1) instead of wrapping into a corrupt entry. */
 static void bu16ck(buf *b, unsigned long v, const char *what,
                    const char *path) {
-    if (v > 0xFFFF) {
-        fprintf(stderr, "%s too long: %s\n", what, path);
-        exit(1);
-    }
+    if (v > 0xFFFF) die_msg("%s too long: %s\n", what, path);
     bu16le(b, (uint16_t)v);
 }
 
@@ -349,6 +373,30 @@ typedef enum {
     ALG_LZBITMAP
 } alg_kind;
 
+/* per-block compressed-size presize kind (CL-25: only LZFSE/ZLIB
+ * presize here; LZMA sizes internally in xz_encode, others pass
+ * through or self-size) */
+typedef enum { CAP_PASSTHRU, CAP_PLUS4096, CAP_ZLIBBOUND } cap_kind;
+
+/* single per-alg descriptor table, indexed by alg_kind: name,
+ * framing magic (NULL for raw), RAM-budget coefficients, cap kind */
+typedef struct {
+    const char *name;
+    const char *magic;
+    uint64_t a_mib;
+    uint64_t b_tenths;
+    cap_kind cap;
+} alg_desc;
+static const alg_desc kAlgDescs[] = {
+    {"raw", NULL, 1, 10, CAP_PASSTHRU},
+    {"lzfse", "pbze", 2, 10, CAP_PLUS4096},
+    {"zlib", "pbzz", 1, 10, CAP_ZLIBBOUND},
+    {"lzma", "pbzx", 44, 32, CAP_PASSTHRU},
+    {"lz4", "pbz4", 1, 10, CAP_PASSTHRU},
+    {"lzraven", "pbzm", 4, 20, CAP_PASSTHRU},
+    {"lzbitmap", "pbzb", 4, 20, CAP_PASSTHRU},
+};
+
 /* ---- streaming encode pipeline (IO-01) ----
  * Producer (ae_main thread, walking the tree) fills block-size input
  * slots in index order; worker threads encode blocks (index dispatch
@@ -358,9 +406,8 @@ typedef enum {
  * for die() paths), final dst untouched/absent as base. Peak input
  * retention = Q slots (Q = resolved threads), each input + payload
  * <= blockcap, vs base whole-inner + whole-out staging.
- * All algs pipeline per-block (lz4 Phase 2, lzraven/lzbitmap
- * Phase 3): workers call the per-block codec entries, writer
- * frames in index order; lowest-index failure wins. */
+ * All algs pipeline per-block: workers call the per-block codec
+ * entries, writer frames in index order; lowest-index failure wins. */
 enum { SL_EMPTY, SL_FILLING, SL_FILLED, SL_ENCODING, SL_DONE, SL_WRITING };
 typedef struct slot {
     buf in; /* input block bytes (cap presized to blocksize) */
@@ -383,7 +430,6 @@ typedef struct stream {
     size_t next_fill; /* next index producer acquires */
     size_t fill_idx;
     int fill_valid;
-    size_t pushed; /* count of FILLED pushes */
     size_t ready_idx; /* next index workers take */
     size_t write_idx; /* next index writer writes */
     int eof;
@@ -392,14 +438,32 @@ typedef struct stream {
     int failed; /* first (lowest-index) block failure recorded */
     size_t fail_min; /* lowest completed-failure index (skip horizon) */
     int fail_min_set;
-    volatile int bitmap_cancel; /* set on first completed failure */
+    /* set on first completed failure; written under mu, read
+     * unsynchronized as volatile (the lzbitmap cancel API takes
+     * const volatile int *) */
+    volatile int bitmap_cancel;
     char fail_err[256];
     int write_err; /* errno of first temp-write failure, 0 = none */
-    pthread_t *tids; /* workers, cap 64 */
+    pthread_t *tids; /* workers, cap MAX_THREADS */
     size_t nworkers;
     pthread_t writer_tid;
     int writer_spawned;
 } stream;
+
+/* circular slot for a global block index */
+static slot *slot_at(stream *st, size_t idx) {
+    return &st->slots[idx % st->q];
+}
+
+/* common payload-field reset; callers set extras (ul, cancelled,
+ * in.n, state) */
+static void slot_clear(slot *sl) {
+    sl->pay = NULL;
+    sl->paylen = 0;
+    sl->own = 0;
+    sl->fail = 0;
+    sl->err[0] = 0;
+}
 
 static slot *stream_acquire_fill(stream *st);
 static void stream_push_filled(stream *st);
@@ -435,7 +499,7 @@ static char *resolve_dst_symlink(const char *dst) {
     cur = strdup(dst);
     if (!cur) return NULL;
     for (hop = 0; hop < 40; hop++) {
-        char tgt[4096];
+        char tgt[PATH_CAP];
         char *next;
         ssize_t n;
         const char *slash;
@@ -475,7 +539,7 @@ static char *resolve_dst_symlink(const char *dst) {
     }
     {
         const char *slash = strrchr(cur, '/');
-        char dirbuf[4096];
+        char dirbuf[PATH_CAP];
         size_t dn;
         if (!slash) {
             memcpy(dirbuf, ".", 2);
@@ -538,7 +602,7 @@ static FILE *make_temp(const char *dst) {
     }
     FILE *f = fdopen(fd, "wb");
     if (!f) die(dst);
-    setvbuf(f, NULL, _IOFBF, 65536);
+    setvbuf(f, NULL, _IOFBF, IO_BUFSZ);
     return f;
 }
 static void tmp_disarm(void) {
@@ -568,18 +632,15 @@ static void sink_put(stream *st, const void *p, size_t n) {
     }
 }
 
+/* file bytes via sink_put in fixed chunks; die("fread") preserved */
 static void sink_put_file(stream *st, FILE *f, size_t len) {
+    uint8_t chunk[IO_BUFSZ];
     size_t rem = len;
     while (rem) {
-        slot *sl = stream_acquire_fill(st);
-        size_t space = st->blocksize - sl->in.n;
-        size_t want = space < rem ? space : rem;
-        bneed(&sl->in, want);
-        if (fread(sl->in.p + sl->in.n, 1, want, f) != want) die("fread");
-        sl->in.n += want;
-        st->total_in += want;
+        size_t want = rem < sizeof chunk ? rem : sizeof chunk;
+        if (fread(chunk, 1, want, f) != want) die("fread");
+        sink_put(st, chunk, want);
         rem -= want;
-        if (sl->in.n == st->blocksize) stream_push_filled(st);
     }
 }
 
@@ -589,12 +650,11 @@ static void encode_entry(stream *out, escratch *sc, const char *rel,
     buf *xat = &sc->xat;
     FILE *datf = NULL;
     size_t datlen = 0;
-    int has_xat = 0;
-    char full[4096];
+    char full[PATH_CAP];
     h->n = 0;
     xat->n = 0;
     /* header worst case: fixed fields + rel + max link target (EN-17) */
-    bgrow_to(h, rel_len + 4200);
+    bgrow_to(h, rel_len + PATH_CAP + 104);
     fullpath(rel, rel_len, full, sizeof full);
     if (typ == 'F') datf = open_sized(full, &datlen);
 
@@ -604,16 +664,14 @@ static void encode_entry(stream *out, escratch *sc, const char *rel,
     bu16ck(h, (unsigned long)rel_len, "path", full);
     bput(h, rel, rel_len);
     if (typ == 'L') {
-        char tgt[4096];
+        char tgt[PATH_CAP];
         ssize_t n = readlink(full, tgt, sizeof tgt);
         if (n < 0) die("readlink");
         /* readlink never NUL-terminates: n == sizeof means the target
          * was cut off. Error naming the link instead of storing a
          * truncated target. */
-        if ((size_t)n >= sizeof tgt) {
-            fprintf(stderr, "link target too long: %s\n", full);
-            exit(1);
-        }
+        if ((size_t)n >= sizeof tgt)
+            die_msg("link target too long: %s\n", full);
         bput(h, "LNKP", 4);
         bu16le(h, (uint16_t)n);
         bput(h, tgt, (size_t)n);
@@ -649,93 +707,81 @@ static void encode_entry(stream *out, escratch *sc, const char *rel,
         xat_value(xat, full, typ == 'L');
         bput(h, "XATA", 4);
         bu16ck(h, (unsigned long)xat->n, "xattr", full);
-        has_xat = 1;
     }
     if (typ == 'F' && st->st_nlink > 1) bput(h, "HLC1\x00", 5);
 
     {
         uint8_t eh[6];
-        if (6 + h->n > 0xFFFF) {
-            fprintf(stderr, "entry too long: %s\n", full);
-            exit(1);
-        }
+        if (6 + h->n > 0xFFFF) die_msg("entry too long: %s\n", full);
         memcpy(eh, "AA01", 4);
         st16le(eh + 4, (uint16_t)(6 + h->n));
         sink_put(out, eh, 6);
     }
     sink_put(out, h->p, h->n);
-    /* file bytes fread in block-size segments straight into the
-     * current block slot span */
+    /* file bytes streamed through sink_put_file */
     if (datf) {
         sink_put_file(out, datf, datlen);
         fclose(datf);
     }
-    if (has_xat) sink_put(out, xat->p, xat->n);
+    if (typ == 'D' || typ == 'F' || typ == 'L')
+        sink_put(out, xat->p, xat->n);
 }
 
-/* inner-size upper bound per entry (EN-03 presize): fixed record
- * overhead + rel + file bytes (F) / link target (L) + xattr allowance.
- * Overestimate is harmless (capacity only); bneed still guards. */
-static size_t entry_overhead(size_t rel_len, const struct stat *st,
-                             char typ) {
-    size_t o = 6 + 11 + rel_len + 40 + 32;
-    if (typ == 'F') {
-        o += 12 + 5;
-        sat_add(&o, st->st_size > 0 ? (size_t)st->st_size : 0);
+/* join dir/name and rel/name into caller PATH_CAP buffers with
+ * tracked lengths (EN-19); never truncates: overlong paths error
+ * out naming the path (exit 1) instead of corrupting it */
+static void join_child(const char *dir, size_t dir_len, const char *rel,
+                       size_t rel_len, const char *name, size_t nl,
+                       char *child, size_t *clen_out, char *crel,
+                       size_t *crel_len_out) {
+    size_t clen = dir_len + 1 + nl;
+    size_t crel_len = rel_len ? rel_len + 1 + nl : nl;
+    if (clen >= PATH_CAP || crel_len >= PATH_CAP)
+        die_msg("path too long: %s/%s\n", dir, name);
+    memcpy(child, dir, dir_len);
+    child[dir_len] = '/';
+    memcpy(child + dir_len + 1, name, nl + 1);
+    if (rel_len) {
+        memcpy(crel, rel, rel_len);
+        crel[rel_len] = '/';
+        memcpy(crel + rel_len + 1, name, nl + 1);
+    } else {
+        memcpy(crel, name, nl + 1);
     }
-    if (typ == 'L')
-        o += 6 + (st->st_size > 0 && st->st_size < 4096
-                      ? (size_t)st->st_size
-                      : 4096);
-    if (typ == 'D' || typ == 'F' || typ == 'L') o += 6 + 512;
-    return o;
+    *clen_out = clen;
+    *crel_len_out = crel_len;
 }
 
-/* stat-total walk mirroring walk()'s tree/type decisions (fifo skipped
- * there too); totals only, order irrelevant */
-static void size_walk(const char *dir, size_t dir_len, const char *rel,
-                      size_t rel_len, size_t *total) {
+/* entry type char for a stat mode, 0 = skip (fifo) */
+static char typ_of(mode_t m) {
+    if (S_ISLNK(m)) return 'L';
+    if (S_ISDIR(m)) return 'D';
+    if (S_ISREG(m)) return 'F';
+    if (S_ISBLK(m)) return 'B';
+    if (S_ISCHR(m)) return 'C';
+    if (S_ISSOCK(m)) return 'S';
+    return 0;
+}
+
+/* validation walk mirroring walk()'s tree/type decisions (fifo
+ * skipped there too); validation only (opendir/lstat/path-length
+ * die paths, same order as walk's own checks), no totals */
+static void validate_walk(const char *dir, size_t dir_len, const char *rel,
+                          size_t rel_len) {
     DIR *dp = opendir(dir);
     struct dirent *de;
-    char child[4096], crel[4096];
+    char child[PATH_CAP], crel[PATH_CAP];
     if (!dp) die(dir);
     while ((de = readdir(dp))) {
         size_t nl, clen, crel_len;
         struct stat st;
-        mode_t m;
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
         nl = strlen(de->d_name);
-        clen = dir_len + 1 + nl;
-        crel_len = rel_len ? rel_len + 1 + nl : nl;
-        if (clen >= sizeof child || crel_len >= sizeof crel) {
-            fprintf(stderr, "path too long: %s/%s\n", dir, de->d_name);
-            exit(1);
-        }
-        memcpy(child, dir, dir_len);
-        child[dir_len] = '/';
-        memcpy(child + dir_len + 1, de->d_name, nl + 1);
-        if (rel_len) {
-            memcpy(crel, rel, rel_len);
-            crel[rel_len] = '/';
-            memcpy(crel + rel_len + 1, de->d_name, nl + 1);
-        } else {
-            memcpy(crel, de->d_name, nl + 1);
-        }
+        join_child(dir, dir_len, rel, rel_len, de->d_name, nl, child, &clen,
+                   crel, &crel_len);
         if (lstat(child, &st) != 0) die(child);
-        m = st.st_mode;
-        if (S_ISLNK(m))
-            sat_add(total, entry_overhead(crel_len, &st, 'L'));
-        else if (S_ISDIR(m)) {
-            sat_add(total, entry_overhead(crel_len, &st, 'D'));
-            size_walk(child, clen, crel, crel_len, total);
-        } else if (S_ISREG(m))
-            sat_add(total, entry_overhead(crel_len, &st, 'F'));
-        else if (S_ISBLK(m))
-            sat_add(total, entry_overhead(crel_len, &st, 'B'));
-        else if (S_ISCHR(m))
-            sat_add(total, entry_overhead(crel_len, &st, 'C'));
-        else if (S_ISSOCK(m))
-            sat_add(total, entry_overhead(crel_len, &st, 'S'));
+        if (typ_of(st.st_mode) == 'D')
+            validate_walk(child, clen, crel, crel_len);
         /* fifo: skipped by walk too */
     }
     closedir(dp);
@@ -755,49 +801,26 @@ static void walk(stream *out, escratch *sc, const char *dir, size_t dir_len,
             names = realloc(names, cap * sizeof *names);
             if (!names) die("realloc");
         }
+        names[nn].n = strlen(de->d_name);
         names[nn].p = strdup(de->d_name);
         if (!names[nn].p) die("strdup");
-        names[nn].n = strlen(names[nn].p);
         nn++;
     }
     closedir(dp);
     qsort(names, nn, sizeof *names, cmpname);
     for (size_t i = 0; i < nn; i++) {
-        char child[4096], crel[4096];
-        /* never truncate: deep trees error out naming the path.
-         * joins via memcpy with tracked lengths (EN-19) */
-        size_t clen = dir_len + 1 + names[i].n;
-        size_t crel_len = rel_len ? rel_len + 1 + names[i].n : names[i].n;
-        if (clen >= sizeof child || crel_len >= sizeof crel) {
-            fprintf(stderr, "path too long: %s/%s\n", dir, names[i].p);
-            exit(1);
-        }
-        memcpy(child, dir, dir_len);
-        child[dir_len] = '/';
-        memcpy(child + dir_len + 1, names[i].p, names[i].n + 1);
-        if (rel_len) {
-            memcpy(crel, rel, rel_len);
-            crel[rel_len] = '/';
-            memcpy(crel + rel_len + 1, names[i].p, names[i].n + 1);
-        } else {
-            memcpy(crel, names[i].p, names[i].n + 1);
-        }
+        char child[PATH_CAP], crel[PATH_CAP];
+        size_t clen, crel_len;
         struct stat st;
+        char typ;
+        join_child(dir, dir_len, rel, rel_len, names[i].p, names[i].n,
+                   child, &clen, crel, &crel_len);
         if (lstat(child, &st) != 0) die(child);
-        mode_t m = st.st_mode;
-        if (S_ISLNK(m))
-            encode_entry(out, sc, crel, crel_len, &st, 'L');
-        else if (S_ISDIR(m)) {
-            encode_entry(out, sc, crel, crel_len, &st, 'D');
-            walk(out, sc, child, clen, crel, crel_len);
-        } else if (S_ISREG(m))
-            encode_entry(out, sc, crel, crel_len, &st, 'F');
-        else if (S_ISBLK(m))
-            encode_entry(out, sc, crel, crel_len, &st, 'B');
-        else if (S_ISCHR(m))
-            encode_entry(out, sc, crel, crel_len, &st, 'C');
-        else if (S_ISSOCK(m))
-            encode_entry(out, sc, crel, crel_len, &st, 'S');
+        typ = typ_of(st.st_mode);
+        if (typ) {
+            encode_entry(out, sc, crel, crel_len, &st, typ);
+            if (typ == 'D') walk(out, sc, child, clen, crel, crel_len);
+        }
         /* fifo: oracle hangs; skipped */
         free(names[i].p);
     }
@@ -813,10 +836,10 @@ static void lzfse_init_body(void) {
     /* Portable resolve: $LZFSE_DYLIB wins; else exe-relative and
      * CWD-relative defaults (no absolute workspace paths). */
     const char *env = getenv("LZFSE_DYLIB");
-    char exerel[4352];
+    char exerel[PATH_CAP + 256];
     exerel[0] = 0;
     {
-        char exe[4096];
+        char exe[PATH_CAP];
         uint32_t n = sizeof exe;
         if (_NSGetExecutablePath(exe, &n) == 0) {
             char *sl = strrchr(exe, '/');
@@ -874,16 +897,22 @@ static size_t xz_vint(uint8_t *o, uint64_t v) {
     }
 }
 
-static uint64_t xz_read_vint(const uint8_t *d, size_t *pp) {
+/* 0 ok (*out set, *pp advanced), -1 truncated/oversize: reads are
+ * bounded by end, at most 10 bytes, shift always < 64 */
+static int xz_read_vint(const uint8_t *d, const uint8_t *end, size_t *pp,
+                        uint64_t *out) {
     uint64_t n = 0;
     int sh = 0;
     size_t p = *pp;
-    for (;;) {
-        uint8_t b = d[p++];
+    for (int count = 0;; count++) {
+        uint8_t b;
+        if (d + p >= end || count >= 10 || sh >= 64) return -1;
+        b = d[p++];
         n |= (uint64_t)(b & 0x7F) << sh;
         if (!(b & 0x80)) {
             *pp = p;
-            return n;
+            *out = n;
+            return 0;
         }
         sh += 7;
     }
@@ -900,15 +929,27 @@ static void xz_set_err(const char *fmt, ...) {
     va_end(ap);
 }
 
+static void xz_fail(const char *m) { xz_set_err("oracle_xz: %s", m); }
+
 /* end offsets of the lzma2 data run: *eos = EOS byte end, return = pad end;
- * (size_t)-1 on error (g_xz_err set) */
-static size_t xz_lzma2_end(const uint8_t *xz, size_t start, size_t *eos) {
+ * (size_t)-1 on error (g_xz_err set). Every read bounded by xzn. */
+static size_t xz_lzma2_end(const uint8_t *xz, size_t xzn, size_t start,
+                           size_t *eos) {
     size_t q = start;
     for (;;) {
-        uint8_t ctrl = xz[q++];
+        uint8_t ctrl;
+        if (q >= xzn) {
+            xz_fail("truncated");
+            return (size_t)-1;
+        }
+        ctrl = xz[q++];
         if (ctrl == 0) {
             *eos = q;
             while ((q - start) % 4) {
+                if (q >= xzn) {
+                    xz_fail("truncated");
+                    return (size_t)-1;
+                }
                 if (xz[q] != 0) {
                     xz_set_err("bad lzma2 pad");
                     return (size_t)-1;
@@ -917,24 +958,40 @@ static size_t xz_lzma2_end(const uint8_t *xz, size_t start, size_t *eos) {
             }
             return q;
         } else if (ctrl == 1 || ctrl == 2) {
-            size_t us = ((size_t)xz[q] << 8 | xz[q + 1]) + 1;
+            size_t us;
+            if (q + 2 > xzn) {
+                xz_fail("truncated");
+                return (size_t)-1;
+            }
+            us = ((size_t)xz[q] << 8 | xz[q + 1]) + 1;
             q += 2 + us;
+            if (q > xzn) {
+                xz_fail("truncated");
+                return (size_t)-1;
+            }
         } else if (ctrl >= 0x80) {
             int rs = (ctrl >> 5) & 3;
             /* uncompressed size parsed but never consumed (skip needs
              * only the compressed size); removed rather than kept. */
-            size_t cs = ((size_t)xz[q + 2] << 8 | xz[q + 3]) + 1;
+            size_t cs;
+            if (q + 4 > xzn) {
+                xz_fail("truncated");
+                return (size_t)-1;
+            }
+            cs = ((size_t)xz[q + 2] << 8 | xz[q + 3]) + 1;
             q += 4;
             if (rs >= 2) q += 1;
             q += cs;
+            if (q > xzn) {
+                xz_fail("truncated");
+                return (size_t)-1;
+            }
         } else {
             xz_set_err("bad lzma2 ctrl %u", ctrl);
             return (size_t)-1;
         }
     }
 }
-
-static void xz_fail(const char *m) { xz_set_err("oracle_xz: %s", m); }
 
 /* rewrite one single-block stock preset-6 check-none XZ to oracle form */
 static uint8_t *oracle_xz(const uint8_t *xz, size_t xzn, size_t unc,
@@ -945,24 +1002,57 @@ static uint8_t *oracle_xz(const uint8_t *xz, size_t xzn, size_t unc,
         return NULL;
     }
     size_t pos = 12;
-    size_t hlen = ((size_t)xz[pos] + 1) * 4;
-    uint8_t flags = xz[pos + 1];
+    uint64_t vint_dummy;
+    size_t hlen;
+    uint8_t flags;
+    size_t p, fsize;
+    const uint8_t *dc;
+    size_t data_start, eos_end, data_end;
+    if (xzn < pos + 2) {
+        xz_fail("truncated");
+        return NULL;
+    }
+    hlen = ((size_t)xz[pos] + 1) * 4;
+    flags = xz[pos + 1];
     if ((flags & 0x3C) || (flags & 3)) {
         xz_fail("multi-filter block");
         return NULL;
     }
-    size_t p = pos + 2;
-    if (flags & 0x40) xz_read_vint(xz, &p);
-    if (flags & 0x80) xz_read_vint(xz, &p);
+    p = pos + 2;
+    if ((flags & 0x40) &&
+        xz_read_vint(xz, xz + xzn, &p, &vint_dummy) != 0) {
+        xz_fail("truncated");
+        return NULL;
+    }
+    if ((flags & 0x80) &&
+        xz_read_vint(xz, xz + xzn, &p, &vint_dummy) != 0) {
+        xz_fail("truncated");
+        return NULL;
+    }
+    if (p >= xzn) {
+        xz_fail("truncated");
+        return NULL;
+    }
     if (xz[p] != 0x21) {
         xz_fail("not LZMA2");
         return NULL;
     }
-    size_t fsize = xz[p + 1];
-    const uint8_t *dc = xz + p + 2;
-    size_t data_start = pos + hlen;
-    size_t eos_end, data_end;
-    data_end = xz_lzma2_end(xz, data_start, &eos_end);
+    if (p + 1 >= xzn) {
+        xz_fail("truncated");
+        return NULL;
+    }
+    fsize = xz[p + 1];
+    if (p + 2 > xzn || fsize > xzn - (p + 2)) {
+        xz_fail("truncated");
+        return NULL;
+    }
+    dc = xz + p + 2;
+    data_start = pos + hlen;
+    if (data_start > xzn) {
+        xz_fail("truncated");
+        return NULL;
+    }
+    data_end = xz_lzma2_end(xz, xzn, data_start, &eos_end);
     if (data_end == (size_t)-1) return NULL; /* g_xz_err already set */
     if (data_end % 4) {
         xz_fail("misaligned lzma2");
@@ -1045,35 +1135,34 @@ static uint8_t *xz_encode(const uint8_t *ch, size_t n, size_t *out_len) {
     return rw;
 }
 
-/* worst-case compressed size per block, matching the old per-block
- * allocation sizes exactly (EN-04 presize) */
-static size_t block_cap(alg_kind ak, size_t n) {
-    switch (ak) {
-    case ALG_LZFSE:
+/* worst-case compressed size per block for algs that presize here
+ * (EN-04 presize, cap kind from kAlgDescs); other algs size
+ * internally or pass through */
+static size_t alg_block_cap(alg_kind ak, size_t n) {
+    switch (kAlgDescs[ak].cap) {
+    case CAP_PLUS4096:
         return n > SIZE_MAX - 4096 ? SIZE_MAX : n + 4096;
-    case ALG_ZLIB:
+    case CAP_ZLIBBOUND:
         return (size_t)compressBound((uLong)n);
-    case ALG_LZMA: {
-        size_t b = lzma_stream_buffer_bound(n);
-        return b > SIZE_MAX - 4096 ? SIZE_MAX : b + 4096;
-    }
     default:
         return n;
     }
 }
 
 /* ---- --threads sanitize/resolve ----
- * Today's ae_main parse accepts any --threads token silently and
- * encodes serially. Preserve acceptance: garbage/<=0 -> 1 (today's
- * effective serial behavior), >64 -> 64. Absent -> online cores
- * capped at 8 (oracle-default aa -t behavior). Bytes never depend
- * on N: per-block results are concatenated in index order. */
+ * Token acceptance preserved for oracle parity; threading itself
+ * is via thr_resolve + RAM budget + worker pool. Contract:
+ * thr_sanitize (strtol): no digits or trailing junk -> 1, <=0 -> 1,
+ * >MAX_THREADS -> MAX_THREADS (strtol overflow saturates to
+ * LONG_MAX -> cap, LONG_MIN -> 1). Absent -> thr_resolve: online
+ * cores capped at 8. Bytes never depend on N: per-block results
+ * are concatenated in index order. */
 static int thr_sanitize(const char *s) {
     char *e = NULL;
     long v = strtol(s, &e, 10);
-    if (e == s || !e || *e) return 1;
+    if (e == s || *e) return 1;
     if (v <= 0) return 1;
-    if (v > 64) v = 64;
+    if (v > MAX_THREADS) v = MAX_THREADS;
     return (int)v;
 }
 
@@ -1085,32 +1174,27 @@ static int thr_resolve(long given) {
     return (int)n;
 }
 
-/* ---- thread RAM budget (ram-advice #3/#7/(c); P0 /usr/bin/time -l
- * peak-footprint deltas, per_job=(FP(T)-FP(1))/(Tact-1), Tact =
- * workers with a block; mixed64 T=8 used as max, text10m lzma 4m
- * counted 44.9MiB over 3 blocks vs mixed64 56.7MiB over 8).
- * per_job bytes = A + B*blocksize:
- *   lzma   A=44MiB B=3.2 (meas mixed 1m 27.2 / 4m 56.7 / 16m 94.7
- *          at Tact 8/8/4-large+tail; pred 47.2/56.8/95.2)
- *   lzfse  A=2MiB  B=1.0 (meas 2.73/5.02/16.93; pred 3/6/18)
- *   zlib   A=1MiB  B=1.0 (meas 1.72/4.51/16.44; pred 2/5/17)
- *   lz4    A=1MiB  B=1.0 (meas 1.80/4.56/16.16; pred 2/5/17)
- *   raw    A=1MiB  B=1.0 (payload aliases the input slot)
- *   lzraven/lzbitmap A=4MiB B=2.0 (not in P0; rarely binds)
- * fixed_est=32MiB (measured FP(1)-per_job(4m) is 1.1..4.7MiB;
- * cushion covers producer/writer/runtime variance).
+/* ---- thread RAM budget ----
+ * per_job bytes = A + B*blocksize per alg, coefficients in
+ * kAlgDescs (A/B measured; see git history for the measurement
+ * diary). fixed_est=32MiB cushion covers producer/writer/runtime
+ * variance.
  * budget: env AAE_MEMBUDGET_MB (MiB, test override) wins; else
  * min(512MiB, hw.memsize/4) via sysctlbyname. Effective threads
  * = min(requested, max(1,(budget-fixed_est)/per_job)); the slot
  * queue q follows effective threads in stream_create, so in-flight
  * blocks are bounded by the same cap. Output bytes never depend
- * on the effective count (index-ordered blocks). */
+ * on the effective count (index-ordered blocks).
+ * mem_budget_bytes env contract (strtoull): accepted iff all
+ * digits, no trailing junk, 0 < v <= MEMBUDGET_ENV_MAX_MB; any
+ * other token (empty, junk, 0, overflow, negative-wraps-huge)
+ * falls back to the hw.memsize budget above. */
 static uint64_t mem_budget_bytes(void) {
     const char *env = getenv("AAE_MEMBUDGET_MB");
     if (env && *env) {
         char *e = NULL;
         unsigned long long v = strtoull(env, &e, 10);
-        if (e != env && e && !*e && v > 0 && v <= (0xFFFFFFFFFFFFULL))
+        if (e != env && !*e && v > 0 && v <= (MEMBUDGET_ENV_MAX_MB))
             return (uint64_t)v << 20;
     }
     uint64_t mem = 0;
@@ -1123,17 +1207,8 @@ static uint64_t mem_budget_bytes(void) {
 }
 
 static uint64_t per_job_bytes(alg_kind ak, size_t blocksize) {
-    uint64_t a_mib, b_tenths;
-    switch (ak) {
-    case ALG_LZMA: a_mib = 44; b_tenths = 32; break;
-    case ALG_LZFSE: a_mib = 2; b_tenths = 10; break;
-    case ALG_ZLIB: a_mib = 1; b_tenths = 10; break;
-    case ALG_LZ4: a_mib = 1; b_tenths = 10; break;
-    case ALG_LZRAVEN: a_mib = 4; b_tenths = 20; break;
-    case ALG_LZBITMAP: a_mib = 4; b_tenths = 20; break;
-    default: a_mib = 1; b_tenths = 10; break; /* raw */
-    }
-    return (a_mib << 20) + (b_tenths * (uint64_t)blocksize) / 10;
+    return (kAlgDescs[ak].a_mib << 20) +
+           (kAlgDescs[ak].b_tenths * (uint64_t)blocksize) / 10;
 }
 
 static int thr_budget_cap(int treq, alg_kind ak, size_t blocksize) {
@@ -1153,72 +1228,74 @@ static void slot_fail_malloc(slot *sl) {
     snprintf(sl->err, sizeof sl->err, "malloc: %s", strerror(ENOMEM));
 }
 
+/* stored block: alias the input buffer (writer holds slot) */
+static void slot_store_raw(slot *sl) {
+    sl->pay = sl->in.p;
+    sl->paylen = sl->in.n;
+}
+
+/* shared 15/16 store rule: oversized encoded payload frees dst and
+ * stores raw, otherwise the slot owns dst */
+static void slot_store_encoded(slot *sl, uint8_t *dst, size_t cn) {
+    if ((uint64_t)cn * 16 > (uint64_t)sl->in.n * 15) {
+        free(dst);
+        slot_store_raw(sl);
+    } else {
+        sl->pay = dst;
+        sl->own = 1;
+        sl->paylen = cn;
+    }
+}
+
 /* Encode one filled slot. Per-call codec state only (wave3 audit):
  * lzfse_encode_buffer NULL scratch, zlib compress2 local stream,
  * lzma_easy_buffer_encode local stream (xz err via TLS). Stored
  * blocks alias the input buffer (writer holds slot until written);
- * framed blocks own their payload. Store rule unchanged:
- * kept iff cn!=0 and cn*16 <= n*15 (zlib failure stores). */
+ * framed blocks own their payload. Store rule via
+ * slot_store_encoded, with per-alg exceptions kept explicit:
+ * LZFSE cn==0 stores raw, ZLIB failure stores raw, LZ4 always owns
+ * its payload (lz4_block_payload copies the stored case itself). */
 static void encode_slot(stream *st, slot *sl, size_t idx, int use_cancel) {
     size_t n = sl->in.n;
-    size_t cap = block_cap(st->ak, n);
     const uint8_t *ch = sl->in.p ? sl->in.p : (const uint8_t *)"";
-    (void)idx;
+    slot_clear(sl);
     sl->ul = n;
     sl->cancelled = 0;
-    sl->pay = NULL;
-    sl->paylen = 0;
-    sl->own = 0;
-    sl->fail = 0;
-    sl->err[0] = 0;
     switch (st->ak) {
     case ALG_RAW:
-        sl->pay = sl->in.p;
-        sl->paylen = n;
+        slot_store_raw(sl);
         break;
     case ALG_LZFSE: {
+        size_t cap = alg_block_cap(st->ak, n);
         uint8_t *dst = malloc(cap ? cap : 1);
         size_t cn;
-        int stored;
         if (!dst) {
             slot_fail_malloc(sl);
             break;
         }
         cn = g_lzfse(dst, cap, ch, n, NULL);
-        stored = (!cn || (uint64_t)cn * 16 > (uint64_t)n * 15);
-        if (stored) {
+        if (!cn) { /* LZFSE-only exception: cn==0 stores raw */
             free(dst);
-            sl->pay = sl->in.p;
-            sl->paylen = n;
+            slot_store_raw(sl);
         } else {
-            sl->pay = dst;
-            sl->own = 1;
-            sl->paylen = cn;
+            slot_store_encoded(sl, dst, cn);
         }
         break;
     }
     case ALG_ZLIB: {
+        size_t cap = alg_block_cap(st->ak, n);
         uint8_t *dst = malloc(cap ? cap : 1);
         uLongf zl;
-        size_t cn = 0;
-        int stored = 1;
         if (!dst) {
             slot_fail_malloc(sl);
             break;
         }
         zl = (uLongf)cap;
-        if (compress2(dst, &zl, ch, (uLong)n, 5) == Z_OK) {
-            cn = (size_t)zl;
-            stored = ((uint64_t)cn * 16 > (uint64_t)n * 15);
-        }
-        if (stored) {
-            free(dst);
-            sl->pay = sl->in.p;
-            sl->paylen = n;
+        if (compress2(dst, &zl, ch, (uLong)n, 5) != Z_OK) {
+            free(dst); /* zlib failure stores raw */
+            slot_store_raw(sl);
         } else {
-            sl->pay = dst;
-            sl->own = 1;
-            sl->paylen = cn;
+            slot_store_encoded(sl, dst, (size_t)zl);
         }
         break;
     }
@@ -1228,14 +1305,8 @@ static void encode_slot(stream *st, slot *sl, size_t idx, int use_cancel) {
         if (!tmp) {
             sl->fail = 1;
             snprintf(sl->err, sizeof sl->err, "%s", g_xz_err);
-        } else if ((uint64_t)xcn * 16 > (uint64_t)n * 15) {
-            free(tmp);
-            sl->pay = sl->in.p;
-            sl->paylen = n;
         } else {
-            sl->pay = tmp;
-            sl->own = 1;
-            sl->paylen = xcn;
+            slot_store_encoded(sl, tmp, xcn);
         }
         break;
     }
@@ -1260,14 +1331,8 @@ static void encode_slot(stream *st, slot *sl, size_t idx, int use_cancel) {
         if (!o) {
             sl->fail = 1;
             snprintf(sl->err, sizeof sl->err, "%s", ebuf);
-        } else if ((uint64_t)olen * 16 > (uint64_t)n * 15) {
-            free(o);
-            sl->pay = sl->in.p;
-            sl->paylen = n;
         } else {
-            sl->pay = o;
-            sl->own = 1;
-            sl->paylen = olen;
+            slot_store_encoded(sl, o, olen);
         }
         break;
     }
@@ -1288,28 +1353,18 @@ static void encode_slot(stream *st, slot *sl, size_t idx, int use_cancel) {
             /* speculative analysis aborted by a lower-index failure:
              * discard (writer drops it after the failure block) */
             sl->cancelled = 1;
-            sl->pay = NULL;
-            sl->paylen = 0;
             break;
         }
         if (!o) {
             sl->fail = 1;
             snprintf(sl->err, sizeof sl->err, "%s", ebuf);
-        } else if ((uint64_t)olen * 16 > (uint64_t)n * 15) {
-            free(o);
-            sl->pay = sl->in.p;
-            sl->paylen = n;
         } else {
-            sl->pay = o;
-            sl->own = 1;
-            sl->paylen = olen;
+            slot_store_encoded(sl, o, olen);
         }
         break;
     }
     default:
-        sl->pay = sl->in.p;
-        sl->paylen = n;
-        break;
+        abort(); /* exhaustive over alg_kind; a new value must fail loudly */
     }
 }
 
@@ -1326,12 +1381,8 @@ static void encode_or_skip(stream *st, slot *sl, size_t idx, int use_cancel) {
     skip = st->fail_min_set && idx > st->fail_min;
     pthread_mutex_unlock(&st->mu);
     if (skip) {
+        slot_clear(sl);
         sl->ul = sl->in.n;
-        sl->pay = NULL;
-        sl->paylen = 0;
-        sl->own = 0;
-        sl->fail = 0;
-        sl->err[0] = 0;
         return;
     }
     encode_slot(st, sl, idx, use_cancel);
@@ -1367,8 +1418,10 @@ static int w_all(stream *st, const void *p, size_t n) {
 static void write_one_slot(stream *st, slot *sl) {
     int stop;
     if (sl->cancelled) return;
+    /* single lock section: record own failure here, else read the
+     * stop state (failed/write_err set by earlier blocks) */
+    pthread_mutex_lock(&st->mu);
     if (sl->fail) {
-        pthread_mutex_lock(&st->mu);
         if (!st->failed) {
             st->failed = 1;
             snprintf(st->fail_err, sizeof st->fail_err, "%s", sl->err);
@@ -1376,7 +1429,6 @@ static void write_one_slot(stream *st, slot *sl) {
         pthread_mutex_unlock(&st->mu);
         return;
     }
-    pthread_mutex_lock(&st->mu);
     stop = st->failed || st->write_err;
     pthread_mutex_unlock(&st->mu);
     if (stop) return;
@@ -1391,28 +1443,67 @@ static void write_one_slot(stream *st, slot *sl) {
     if (sl->paylen) (void)w_all(st, sl->pay, sl->paylen);
 }
 
+/* 12-byte pbz preamble (magic | 0 | blocksize); raw has none */
+static void write_preamble(stream *st) {
+    uint8_t pre[12];
+    if (st->ak == ALG_RAW) return;
+    memcpy(pre, st->magic, 4);
+    stbe32(pre + 4, 0);
+    stbe32(pre + 8, (uint32_t)st->blocksize);
+    (void)w_all(st, pre, 12);
+}
+
 /* reset a written slot; mu held by caller */
 static void finish_write_locked(stream *st, slot *sl, size_t idx) {
     if (sl->own) free(sl->pay);
-    sl->pay = NULL;
-    sl->own = 0;
-    sl->paylen = 0;
-    sl->fail = 0;
+    slot_clear(sl);
     sl->cancelled = 0;
-    sl->err[0] = 0;
     sl->in.n = 0;
     sl->state = SL_EMPTY;
     st->write_idx = idx + 1;
     pthread_cond_broadcast(&st->cv);
 }
 
+/* claim + encode one FILLED slot (mu held on entry and exit;
+ * unlocked only during encode_or_skip). allow_cancel=1 (worker
+ * path) enables the lzbitmap speculative-cancel flag for blocks
+ * past the write frontier; producer assists pass 0. Returns 1 iff
+ * a slot was claimed and encoded. */
+static int help_encode_one(stream *st, int allow_cancel) {
+    slot *sl = slot_at(st, st->ready_idx);
+    size_t idx;
+    int use_cancel;
+    if (sl->state != SL_FILLED) return 0;
+    sl->state = SL_ENCODING;
+    idx = st->ready_idx++;
+    use_cancel =
+        allow_cancel && (st->ak == ALG_LZBITMAP && idx > st->write_idx);
+    pthread_mutex_unlock(&st->mu);
+    encode_or_skip(st, sl, idx, use_cancel);
+    pthread_mutex_lock(&st->mu);
+    sl->state = SL_DONE;
+    pthread_cond_broadcast(&st->cv);
+    return 1;
+}
+
+/* claim + write one DONE slot (mu held on entry and exit; unlocked
+ * only during write_one_slot). Returns 1 iff a slot was written. */
+static int help_write_one(stream *st) {
+    size_t wi = st->write_idx;
+    slot *ws = slot_at(st, wi);
+    if (ws->state != SL_DONE) return 0;
+    ws->state = SL_WRITING;
+    pthread_mutex_unlock(&st->mu);
+    write_one_slot(st, ws);
+    pthread_mutex_lock(&st->mu);
+    finish_write_locked(st, ws, wi);
+    return 1;
+}
+
 static void *stream_worker(void *arg) {
     stream *st = arg;
     pthread_mutex_lock(&st->mu);
     for (;;) {
-        slot *sl;
-        size_t idx;
-        int use_cancel = 0;
         if (st->eof && st->ready_idx >= st->dispatched) break;
         /* Refusal algs: speculation window depth 1 past the write
          * frontier. Analyzing far past the frontier wastes a full
@@ -1423,19 +1514,10 @@ static void *stream_worker(void *arg) {
             pthread_cond_wait(&st->cv, &st->mu);
             continue;
         }
-        sl = &st->slots[st->ready_idx % st->q];
-        if (sl->state != SL_FILLED) {
+        if (!help_encode_one(st, 1)) {
             pthread_cond_wait(&st->cv, &st->mu);
             continue;
         }
-        sl->state = SL_ENCODING;
-        idx = st->ready_idx++;
-        use_cancel = (st->ak == ALG_LZBITMAP && idx > st->write_idx);
-        pthread_mutex_unlock(&st->mu);
-        encode_or_skip(st, sl, idx, use_cancel);
-        pthread_mutex_lock(&st->mu);
-        sl->state = SL_DONE;
-        pthread_cond_broadcast(&st->cv);
     }
     pthread_mutex_unlock(&st->mu);
     return NULL;
@@ -1443,29 +1525,14 @@ static void *stream_worker(void *arg) {
 
 static void *stream_writer(void *arg) {
     stream *st = arg;
-    if (st->ak != ALG_RAW) {
-        uint8_t pre[12];
-        memcpy(pre, st->magic, 4);
-        stbe32(pre + 4, 0);
-        stbe32(pre + 8, (uint32_t)st->blocksize);
-        (void)w_all(st, pre, 12);
-    }
+    write_preamble(st);
     pthread_mutex_lock(&st->mu);
     for (;;) {
-        slot *sl;
-        size_t idx;
         if (st->eof && st->write_idx >= st->dispatched) break;
-        sl = &st->slots[st->write_idx % st->q];
-        if (sl->state != SL_DONE) {
+        if (!help_write_one(st)) {
             pthread_cond_wait(&st->cv, &st->mu);
             continue;
         }
-        sl->state = SL_WRITING;
-        idx = st->write_idx;
-        pthread_mutex_unlock(&st->mu);
-        write_one_slot(st, sl);
-        pthread_mutex_lock(&st->mu);
-        finish_write_locked(st, sl, idx);
     }
     pthread_mutex_unlock(&st->mu);
     return NULL;
@@ -1476,58 +1543,30 @@ static void *stream_writer(void *arg) {
  * (no writer) while blocked, guaranteeing progress. */
 static slot *stream_acquire_fill(stream *st) {
     slot *sl;
-    if (st->fill_valid) return &st->slots[st->fill_idx % st->q];
+    if (st->fill_valid) return slot_at(st, st->fill_idx);
     pthread_mutex_lock(&st->mu);
     for (;;) {
-        sl = &st->slots[st->next_fill % st->q];
+        sl = slot_at(st, st->next_fill);
         if (sl->state == SL_EMPTY) {
             sl->state = SL_FILLING;
+            slot_clear(sl);
             sl->in.n = 0;
-            sl->pay = NULL;
-            sl->paylen = 0;
-            sl->own = 0;
-            sl->fail = 0;
             sl->cancelled = 0;
-            sl->err[0] = 0;
             bgrow_to(&sl->in, st->blocksize);
             st->fill_idx = st->next_fill++;
             st->fill_valid = 1;
             pthread_mutex_unlock(&st->mu);
             return sl;
         }
-        if (st->nworkers == 0) {
-            slot *rs = &st->slots[st->ready_idx % st->q];
-            if (rs->state == SL_FILLED) {
-                size_t idx = st->ready_idx++;
-                rs->state = SL_ENCODING;
-                pthread_mutex_unlock(&st->mu);
-                encode_or_skip(st, rs, idx, 0);
-                pthread_mutex_lock(&st->mu);
-                rs->state = SL_DONE;
-                pthread_cond_broadcast(&st->cv);
-                continue;
-            }
-        }
-        if (!st->writer_spawned) {
-            size_t wi = st->write_idx;
-            slot *ws = &st->slots[wi % st->q];
-            if (ws->state == SL_DONE) {
-                ws->state = SL_WRITING;
-                pthread_mutex_unlock(&st->mu);
-                write_one_slot(st, ws);
-                pthread_mutex_lock(&st->mu);
-                finish_write_locked(st, ws, wi);
-                continue;
-            }
-        }
+        if (st->nworkers == 0 && help_encode_one(st, 0)) continue;
+        if (!st->writer_spawned && help_write_one(st)) continue;
         pthread_cond_wait(&st->cv, &st->mu);
     }
 }
 
 static void stream_push_filled(stream *st) {
     pthread_mutex_lock(&st->mu);
-    st->slots[st->fill_idx % st->q].state = SL_FILLED;
-    st->pushed = st->fill_idx + 1;
+    slot_at(st, st->fill_idx)->state = SL_FILLED;
     st->fill_valid = 0;
     pthread_cond_broadcast(&st->cv);
     pthread_mutex_unlock(&st->mu);
@@ -1536,25 +1575,29 @@ static void stream_push_filled(stream *st) {
 /* producer end-of-input: push partial block (or one empty block for
  * an empty stream, matching base nch==1), publish dispatched total */
 static void stream_finish_input(stream *st) {
+    size_t dispatched = st->next_fill;
     if (st->fill_valid) {
-        slot *sl = &st->slots[st->fill_idx % st->q];
-        if (sl->in.n > 0)
+        slot *sl = slot_at(st, st->fill_idx);
+        if (sl->in.n > 0) {
             stream_push_filled(st);
-        else {
+            dispatched = st->fill_idx + 1;
+        } else {
             pthread_mutex_lock(&st->mu);
             sl->state = SL_EMPTY;
             st->fill_valid = 0;
             pthread_cond_broadcast(&st->cv);
             pthread_mutex_unlock(&st->mu);
+            dispatched = st->fill_idx;
         }
     }
     if (st->total_in == 0) {
         (void)stream_acquire_fill(st);
         stream_push_filled(st);
+        dispatched = st->fill_idx + 1;
     }
     pthread_mutex_lock(&st->mu);
     st->eof = 1;
-    st->dispatched = st->pushed;
+    st->dispatched = dispatched;
     pthread_cond_broadcast(&st->cv);
     pthread_mutex_unlock(&st->mu);
 }
@@ -1567,31 +1610,9 @@ static void stream_drain_and_join(stream *st) {
         for (;;) {
             int progressed = 0;
             if (st->write_idx >= st->dispatched) break;
-            if (st->nworkers == 0) {
-                slot *rs = &st->slots[st->ready_idx % st->q];
-                if (rs->state == SL_FILLED) {
-                    size_t idx = st->ready_idx++;
-                    rs->state = SL_ENCODING;
-                    pthread_mutex_unlock(&st->mu);
-                    encode_or_skip(st, rs, idx, 0);
-                    pthread_mutex_lock(&st->mu);
-                    rs->state = SL_DONE;
-                    pthread_cond_broadcast(&st->cv);
-                    progressed = 1;
-                }
-            }
-            if (!progressed && !st->writer_spawned) {
-                size_t wi = st->write_idx;
-                slot *ws = &st->slots[wi % st->q];
-                if (ws->state == SL_DONE) {
-                    ws->state = SL_WRITING;
-                    pthread_mutex_unlock(&st->mu);
-                    write_one_slot(st, ws);
-                    pthread_mutex_lock(&st->mu);
-                    finish_write_locked(st, ws, wi);
-                    progressed = 1;
-                }
-            }
+            if (st->nworkers == 0) progressed = help_encode_one(st, 0);
+            if (!progressed && !st->writer_spawned)
+                progressed = help_write_one(st);
             if (!progressed) pthread_cond_wait(&st->cv, &st->mu);
         }
         pthread_mutex_unlock(&st->mu);
@@ -1622,12 +1643,12 @@ static stream *stream_create(alg_kind ak, const char *magic,
     st->out = out;
     st->q = nthreads < 1 ? 1 : (size_t)nthreads;
     st->slots = calloc(st->q, sizeof *st->slots);
-    st->tids = calloc(64, sizeof *st->tids);
+    st->tids = calloc(MAX_THREADS, sizeof *st->tids);
     if (!st->slots || !st->tids) die("malloc");
     pthread_mutex_init(&st->mu, NULL);
     pthread_cond_init(&st->cv, NULL);
     if (ak == ALG_LZFSE) lzfse_init();
-    for (t = 0; t < nthreads && t < 64; t++) {
+    for (t = 0; t < nthreads && t < MAX_THREADS; t++) {
         if (pthread_create(&st->tids[st->nworkers], NULL, stream_worker,
                            st) != 0)
             break;
@@ -1635,18 +1656,15 @@ static stream *stream_create(alg_kind ak, const char *magic,
     }
     if (pthread_create(&st->writer_tid, NULL, stream_writer, st) == 0)
         st->writer_spawned = 1;
-    if (!st->writer_spawned && ak != ALG_RAW) {
-        uint8_t pre[12];
-        memcpy(pre, magic, 4);
-        stbe32(pre + 4, 0);
-        stbe32(pre + 8, (uint32_t)blocksize);
-        (void)w_all(st, pre, 12);
-    }
+    if (!st->writer_spawned) write_preamble(st);
     return st;
 }
 
 /* encode.py ^([0-9]+)([bkmg]?)$ lowercase-only; checked math (no ULL
- * wrap); exit 2 with the canonical message on anything else. */
+ * wrap); exit 2 with the canonical message on anything else.
+ * Contract: digits + optional single lowercase b/k/m/g suffix;
+ * empty, no digits, junk, or overflow -> exit 2 (unlike the silent
+ * thr_sanitize/mem_budget_bytes policies above). */
 static size_t parse_size(const char *s) {
     unsigned long long v = 0;
     const char *p = s;
@@ -1671,7 +1689,7 @@ static size_t parse_size(const char *s) {
             }
             p++;
         }
-        if (m != 1 && v > 0xFFFFFFFFFFFFFFFFULL / m) goto bad;
+        if (v > 0xFFFFFFFFFFFFFFFFULL / m) goto bad;
         v *= m;
     }
     return (size_t)v;
@@ -1690,9 +1708,9 @@ int ae_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--block") && i + 1 < argc)
             block = parse_size(argv[++i]);
         else if (!strcmp(argv[i], "--threads")) {
-            /* any value accepted silently (today's parse); bytes
-             * never depend on N. Missing value: today's silent i++
-             * accept, mapped to serial 1. */
+            /* any value accepted silently (oracle parity, see
+             * thr_sanitize); bytes never depend on N. Missing
+             * value: silent accept, mapped to serial 1. */
             if (i + 1 < argc)
                 thr_given = thr_sanitize(argv[++i]);
             else
@@ -1712,32 +1730,26 @@ int ae_main(int argc, char **argv) {
                         "[--block SIZE] [--threads N]\n");
         return 1;
     }
-    /* alg enum + magic decided once here (EN-28); raw keeps magic NULL */
+    /* alg enum + magic decided once here (EN-28) via kAlgDescs;
+     * raw keeps magic NULL */
     alg_kind ak = ALG_RAW;
     const char *magic = NULL;
-    if (!strcmp(alg, "lzfse")) {
-        ak = ALG_LZFSE;
-        magic = "pbze";
-    } else if (!strcmp(alg, "zlib")) {
-        ak = ALG_ZLIB;
-        magic = "pbzz";
-    } else if (!strcmp(alg, "lzma")) {
-        ak = ALG_LZMA;
-        magic = "pbzx";
-    } else if (!strcmp(alg, "lz4")) {
-        ak = ALG_LZ4;
-        magic = "pbz4";
-    } else if (!strcmp(alg, "lzraven")) {
-        ak = ALG_LZRAVEN;
-        magic = "pbzm";
-    } else if (!strcmp(alg, "lzbitmap")) {
-        ak = ALG_LZBITMAP;
-        magic = "pbzb";
-    } else if (strcmp(alg, "raw")) {
-        fprintf(stderr, "unsupported alg %s\n", alg);
-        return 1;
+    {
+        int found = 0;
+        for (size_t i = 0; i < sizeof kAlgDescs / sizeof kAlgDescs[0]; i++) {
+            if (!strcmp(alg, kAlgDescs[i].name)) {
+                ak = (alg_kind)i;
+                magic = kAlgDescs[i].magic;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            fprintf(stderr, "unsupported alg %s\n", alg);
+            return 1;
+        }
     }
-    if (block < 1 || block > 134217728) {
+    if (block < 1 || block > MAX_BLOCK) {
         fprintf(stderr, "invalid block size %zu\n", block);
         return 1;
     }
@@ -1746,11 +1758,9 @@ int ae_main(int argc, char **argv) {
     escratch sc = {0};
     struct stat st0;
     if (lstat(src, &st0) != 0) die(src);
-    /* stat-total walk preserved verbatim: its die/exit paths still
-     * precede the encode walk exactly as base (est total unused in
-     * streaming mode; the walk is the validation pass) */
-    size_t est = entry_overhead(0, &st0, 'D');
-    size_walk(src, g_root_len, "", 0, &est);
+    /* validation walk: its die/exit paths precede the encode walk
+     * exactly as base (validation pass only, no totals) */
+    validate_walk(src, g_root_len, "", 0);
     FILE *tf = make_temp(dst);
     stream *st = stream_create(ak, magic, block,
                                thr_budget_cap(thr_resolve(thr_given), ak,
@@ -1782,7 +1792,7 @@ int ae_main(int argc, char **argv) {
                 return 1;
             }
             fprintf(stderr, "%s\n", err);
-            exit(1);
+            return 1;
         }
         if (werr) {
             unlink(g_tmp_path);
