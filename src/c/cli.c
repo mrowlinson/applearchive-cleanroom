@@ -434,11 +434,17 @@ typedef struct {
     size_t n;
 } Blob;
 
+/* 0 ok; -1 cannot read; -2 missing-class (stat would fail). The stat
+ * runs only after fopen fails, so the success path pays no pre-stat
+ * while every missing/cannot-read split stays as the old pre-stat
+ * decided it (incl. EACCES file vs EACCES path-component). */
 static int read_all(const char *path, Blob *out) {
     FILE *f = fopen(path, "rb");
     long sz;
-    if (!f)
-        return -1;
+    if (!f) {
+        struct stat st;
+        return stat(path, &st) == 0 ? -1 : -2;
+    }
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
         return -1;
@@ -951,13 +957,16 @@ static int cmd_aar_list(int argc, char **argv) {
         static char list_obuf[65536];
         (void)setvbuf(stdout, list_obuf, _IOFBF, sizeof list_obuf);
     }
-    if (!file_exists(argv[0])) {
-        char m2[8192];
-        snprintf(m2, sizeof m2, "missing: %s", argv[0]);
-        return die_msg(m2);
+    {
+        int rr = read_all(argv[0], &file);
+        if (rr == -2) {
+            char m2[8192];
+            snprintf(m2, sizeof m2, "missing: %s", argv[0]);
+            return die_msg(m2);
+        }
+        if (rr != 0)
+            return die_msg("aar-list: cannot read input");
     }
-    if (read_all(argv[0], &file) != 0)
-        return die_msg("aar-list: cannot read input");
     if (parse_chain(file.p, file.n, &inner, err, sizeof err, &mid) != 0) {
         snprintf(m, sizeof m, "aar-list: %s", err);
         fprintf(stderr, "aae-cli: %s\n", m);
