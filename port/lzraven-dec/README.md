@@ -6,9 +6,20 @@ This one is for every other reader: Android (NDK, through JNI), the web
 (WebAssembly), and Apple systems older than 27.
 
 - C11, one `.c` and one `.h`, about 450 lines. The only libc calls are
-  `malloc`, `free`, `memcpy` and `memset`. Scalar code with no SIMD and no
-  globals, so it is thread-safe. It compiles warning-free for arm64, x86_64,
-  32-bit and wasm32 (`-Wconversion` included).
+  `malloc`, `free`, `memcpy` and `memset`. No globals, so it is
+  thread-safe. It compiles warning-free for arm64, x86_64, 32-bit and
+  wasm32 (`-Wconversion` included).
+- One guarded NEON path: when the compiler defines `__ARM_NEON` or
+  `__ARM_NEON__`, the x86 branch-filter scan in `unfilter_x86` searches
+  16 bytes at a time with NEON and then applies the identical patch and
+  skip steps as the scalar loop, in order. Every other build — wasm,
+  x86, AArch32 without NEON, any non-ARM target — compiles only the
+  scalar loop. The ARM64 filter loop (`unfilter_arm64`) is scalar on
+  every target. There is no runtime dispatch: NEON is mandatory on
+  AArch64 (the macro is the exact capability test there), and on
+  AArch32 the macro is defined only when NEON is enabled by compiler
+  flags, so the scalar fallback covers the rest. Both paths are
+  `-Wconversion -Wpedantic -Wextra` clean and produce identical bytes.
 - Decode only. Takes a buffer and returns a buffer; there is no streaming
   interface.
 - License: 0BSD (see `LICENSE`). No attribution is needed.

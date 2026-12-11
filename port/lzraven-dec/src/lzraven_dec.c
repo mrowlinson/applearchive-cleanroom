@@ -22,6 +22,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
+
 #define RAV_MAGIC 0xECCA002Bu
 #define RAV_BLOCK 0x80000u          /* 512 KiB */
 #define RAV_MAX_OUT 0xFFFFFFFFu     /* 32-bit output positions */
@@ -345,9 +349,92 @@ static int decode_block(rav_model *m, uint8_t *dst, size_t cap, size_t out,
     return LZRAVEN_OK;
 }
 
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+/* Pack per-byte 0/1 lanes into a 16-bit candidate mask: gather the low
+ * bit of each byte into the top byte of each 64-bit half by multiply.
+ * Exact for all 65536 lane patterns (lane i -> bit i). */
+static unsigned neon_mask16(uint8x16_t bits01) {
+    uint64x2_t halves = vreinterpretq_u64_u8(bits01);
+    uint64_t lo = vgetq_lane_u64(halves, 0);
+    uint64_t hi = vgetq_lane_u64(halves, 1);
+    unsigned mlo = (unsigned)(((lo & 0x0101010101010101ULL) * 0x0102040810204080ULL) >> 56) & 0xFFu;
+    unsigned mhi = (unsigned)(((hi & 0x0101010101010101ULL) * 0x0102040810204080ULL) >> 56) & 0xFFu;
+    return mlo | (mhi << 8);
+}
+#endif
+
 /* x86 CALL/JMP rel32 filter, inverse. Absolute output offsets. */
 static void unfilter_x86(uint8_t *buf, size_t base, size_t end) {
     size_t p = base;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    /* NEON scan (ARM_NEON builds only): 16-byte candidate search, then
+     * the identical patch/skip steps as the scalar loop below, in
+     * order. Blocks with more than 4 candidates delegate to the
+     * scalar step loop so dense-candidate input keeps scalar speed.
+     * A block is loaded only when 20+ bytes remain, so every patch
+     * read (candidate+4 at most) stays inside [base, end). The tail
+     * (<20 bytes) runs the scalar loop. Non-NEON builds compile only
+     * the scalar loop, unchanged. */
+    {
+        const uint8x16_t fe_mask = vdupq_n_u8((uint8_t)0xFEu);
+        const uint8x16_t e8_val = vdupq_n_u8((uint8_t)0xE8u);
+        while (end - p >= 20) {
+            size_t block = p;
+            uint8x16_t v = vld1q_u8(buf + p);
+            uint8x16_t eq = vceqq_u8(vandq_u8(v, fe_mask), e8_val);
+            uint8x16_t bits01 = vshrq_n_u8(eq, 7);
+            unsigned cnt = vaddlvq_u8(bits01);
+            unsigned m;
+            if (cnt == 0) {
+                p = block + 16;
+                continue;
+            }
+            if (cnt > 4) {
+                while (p < block + 16 && p + 5 <= end) {
+                    size_t q;
+                    uint32_t a, rel;
+                    if ((buf[p] & 0xFEu) != 0xE8u) {
+                        p++;
+                        continue;
+                    }
+                    q = p + 1;
+                    if (buf[q + 3] != 0x00 && buf[q + 3] != 0xFF) {
+                        p += 4;
+                        continue;
+                    }
+                    a = ((uint32_t)buf[q] << 16) | ((uint32_t)buf[q + 1] << 8) | buf[q + 2] |
+                        ((uint32_t)(buf[q + 3] & 1u) << 24);
+                    rel = (a - (uint32_t)q) & 0x1FFFFFFu;
+                    if (rel & 0x1000000u) rel |= 0xFE000000u;
+                    wr_le32(buf + q, rel);
+                    p += 5;
+                }
+                continue;
+            }
+            m = neon_mask16(bits01);
+            while (m) {
+                unsigned bit = (unsigned)__builtin_ctz(m);
+                size_t cand = block + bit;
+                size_t q;
+                uint32_t a, rel;
+                m &= m - 1;
+                if (cand < p) continue;
+                q = cand + 1;
+                if (buf[q + 3] != 0x00 && buf[q + 3] != 0xFF) {
+                    p = cand + 4;
+                    continue;
+                }
+                a = ((uint32_t)buf[q] << 16) | ((uint32_t)buf[q + 1] << 8) | buf[q + 2] |
+                    ((uint32_t)(buf[q + 3] & 1u) << 24);
+                rel = (a - (uint32_t)q) & 0x1FFFFFFu;
+                if (rel & 0x1000000u) rel |= 0xFE000000u;
+                wr_le32(buf + q, rel);
+                p = cand + 5;
+            }
+            if (p < block + 16) p = block + 16;
+        }
+    }
+#endif
     while (p + 5 <= end) {
         size_t q;
         uint32_t a, rel;
