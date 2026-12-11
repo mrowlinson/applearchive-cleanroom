@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -59,6 +60,41 @@ static int thr_resolve(int given) {
     if (n < 1) n = 1;
     if (n > 8) n = 8;
     return (int)n;
+}
+/* RAM-minimization (P5): per-job thread budget. Effective threads
+ * T = min(resolve(given), floor((budget-fixed)/per_job)) with
+ * budget = min(512MiB, hw.memsize/4), fixed = 64MiB (runtime,
+ * tables, scrypt V allowance). per_job = codec working set +
+ * 2*seg buffers. LZMA preset-6 touched set measured on the lane
+ * host (64MiB text, 1MiB segs: streaming FP t1 29.30MiB vs t8
+ * 55.91MiB over 2 windowed workers, ~13MiB/worker) and scaled
+ * with segment size toward the ~48MiB/job at 4MiB segments;
+ * zlib/lz4/none jobs are a few MiB. Bytes are invariant for any
+ * T (index-ordered pools), so capping only trades wall for RAM. */
+static size_t ram_budget_bytes(void) {
+    uint64_t phys = 0; size_t len = sizeof phys;
+    if (sysctlbyname("hw.memsize", &phys, &len, NULL, 0) != 0 || phys == 0)
+        phys = 2ull << 30; /* fallback: budget hits the 512MiB cap */
+    size_t b = (size_t)(phys / 4);
+    const size_t cap = 512u << 20;
+    return b > cap ? cap : b;
+}
+static size_t seg_per_job_bytes(char comp, size_t bs) {
+    switch (comp) {
+    case 'x': return (8u << 20) + 10 * bs;  /* lzma preset 6 */
+    case 'e': return (4u << 20) + 2 * bs;   /* lzfse */
+    default:  return (1u << 20) + 2 * bs;   /* zlib/lz4/none/other */
+    }
+}
+static int thr_budget_resolve(int given, char comp, size_t bs) {
+    int want = thr_resolve(given);
+    if (want <= 1) return 1;
+    const size_t fixed = 64u << 20;
+    size_t budget = ram_budget_bytes();
+    size_t pj = seg_per_job_bytes(comp, bs);
+    size_t afford = budget > fixed ? (budget - fixed) / pj : 1;
+    if (afford < 1) afford = 1;
+    return (size_t)want < afford ? want : (int)afford;
 }
 
 /* Index-dispatched segment pool: tasks write only their own index
@@ -1572,7 +1608,6 @@ static void dec_seg_task(void *ctx, size_t idx) {
 int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                  uint8_t **out, size_t *out_len) {
     p256_init();
-    int nnt = thr_resolve(o->threads);
     cur c = {blob, blen, 0};
     const uint8_t *hdr, *auth, *sig, *pub, *salt, *rmac, *rdata, *cmac;
     if (cread(&c, 12, &hdr) || memcmp(hdr, "AEA1", 4))
@@ -1788,7 +1823,8 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
             job.plainls = plainls;
             job.fcodes = fcodes;
             job.errs = errs;
-            seg_run(dec_seg_task, &job, need, nnt);
+            seg_run(dec_seg_task, &job, need,
+                    thr_budget_resolve(o->threads, comp, segbs)); /* P5 */
             for (size_t i = 0; i < need; i++) {
                 if (!fcodes[i]) continue;
                 if (fcodes[i] == 1)
@@ -1955,7 +1991,6 @@ static void enc_seg_task(void *ctx, size_t idx) {
 int aead_encrypt(const uint8_t *data, size_t data_len,
                  const aead_enc_opt *o, uint8_t **out, size_t *out_len) {
     p256_init();
-    int nnt = thr_resolve(o->threads);
     int profile = o->profile;
     if (profile < 0 || profile > 5) return fail("bad profile");
     /* P3: block sizes are u32 in the format; >u32 cannot be
@@ -2097,7 +2132,8 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
             pj.storedl = storedl;
             pj.fcodes = pfcodes;
             pj.errs = perrs;
-            seg_run(prec_task, &pj, nseg, nnt);
+            seg_run(prec_task, &pj, nseg,
+                    thr_budget_resolve(o->threads, comp, bs)); /* P5 */
             size_t pfail = nseg;
             for (size_t gi = 0; gi < nseg; gi++) {
                 if (pfcodes[gi]) { pfail = gi; break; }
@@ -2204,7 +2240,8 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
             ej.segn = segn;
             ej.fcodes = fcodes;
             ej.errs = errs;
-            seg_run(enc_seg_task, &ej, nblobs, nnt);
+            seg_run(enc_seg_task, &ej, nblobs,
+                    thr_budget_resolve(o->threads, comp, bs)); /* P5 */
         }
         for (size_t i = 0; i < nblobs; i++) {
             if (fcodes[i]) {
@@ -3624,7 +3661,7 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
     uint64_t outseg_off = prologue_end0;
     /* P4: windowed segment pool for the forward pass when threads>1;
      * threads==1 (and pool-alloc failure) keeps the serial loop. */
-    int nnt = thr_resolve(o->threads);
+    int nnt = thr_budget_resolve(o->threads, comp, bs); /* P5 */
     segwin *win = NULL;
     senc_job *wjob = NULL;
     size_t nw_slots = 0;
@@ -4242,7 +4279,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
      * Slot cdata buffers are bs_dec-sized; clusters whose needed
      * segments exceed that (or truncate) fall back to serial. */
     {
-        int nnt = thr_resolve(o->threads);
+        int nnt = thr_budget_resolve(o->threads, comp, bs_dec); /* P5 */
         size_t slotbytes = 0;
         size_t w = bs_dec ? segwin_slots_for(bs_dec, nnt, &slotbytes) : 0;
         if (w) {
