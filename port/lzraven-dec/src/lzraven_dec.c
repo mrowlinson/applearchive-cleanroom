@@ -189,7 +189,8 @@ static void model_init(rav_model *m) {
     uint16_t lit_cdf[16], mat_cdf[16];
     unsigned i, k, acc_l = 0, acc_m = 0;
     uint16_t *base, *stop;
-    memset(m, 0, sizeof(*m));
+    /* No full memset: every field below is set before its first read.
+     * flags[] is written per block in walk() before any read there. */
     for (i = 0; i < 14; i++)
         for (k = 0; k < 4; k++) m->is_match[i][k] = 8192;
     for (k = 0; k < 16; k++) {
@@ -412,7 +413,11 @@ static int walk(rav_model *m, const uint8_t *src, size_t n, uint8_t *dst, size_t
     size_t out = 0, hdr = 8;
     int rc = check_header(src, n);
     if (rc) return rc;
-    model_init(m);
+    if (dst) {
+        model_init(m);
+    } else {
+        m->prev_size = 0;  /* size pass: prologue reads only prev_size */
+    }
     for (;;) {
         uint32_t h = rd_le32(src + hdr), flags;
         size_t csize, pay, got = 0;
