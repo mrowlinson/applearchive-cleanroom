@@ -29,25 +29,42 @@ static const uint8_t T3d[] = {0x38,0x00,0x00,0x06,0xb7,0x01,0x00,0x00,0x0b,0x00,
 static const uint8_t T3e[] = {0x3c,0x00,0x00,0x06,0xd7,0x01,0x00,0x00,0x0b,0x00,0x00,0x00,0x0e,0x00,0x00,0x00,0x80,0x00,0x42,0x08,0x25,0x00,0xf0,0x00,0x06,0x00,0xe0,0x01,0x04,0x80,0x60,0x84,0x00,0x00,0x00,0x00,0x01,0x00,0x0f,0x00,0x06,0x50,0xb8,0xfd};
 static const uint8_t T3f[] = {0x3c,0x00,0x00,0x60,0xeb,0x01,0x00,0x00,0x0b,0x00,0x00,0x00,0x0e,0x00,0x00,0x00,0xd0,0x46,0xbe,0xff,0x05,0x00,0xf0,0x00,0x0a,0x00,0x00,0x1e,0x04,0x80,0x60,0x84,0x00,0x00,0x00,0x00,0x01,0x00,0x0f,0x00,0x06,0x50,0xb8,0xfd};
 
-/* clear then set listed bit positions (LSB-first) to value */
-static void bits_set(uint8_t *p, const int *pos, int npos, unsigned v) {
-    for (int j = 0; j < npos; j++) {
-        if ((v >> j) & 1)
-            p[pos[j] >> 3] |= (uint8_t)(1u << (pos[j] & 7));
-        else
-            p[pos[j] >> 3] &= (uint8_t)~(1u << (pos[j] & 7));
-    }
+/* EN-24: per-field byte masks replacing the per-bit RMW loop. Each
+ * helper clears exactly the field mask bits, then ORs the value bits
+ * at the same positions the old position lists used (LSB-first).
+ * P234 byte29 bits2-5; P275 byte34 bits3-6; P307 byte38 bits3-6
+ * (P307B bits3-4); P270 byte33 bits6-7 + byte34 bits0-1; P5154 byte6
+ * bits3-6; P249 byte31 bits1-5; PW332 byte41 bits4,6 <- v0,v1,
+ * byte42 <- v2..v9, byte43 bits0,2-6 <- v10..v15. */
+static void pw234(uint8_t *p, unsigned v) {
+    p[29] = (uint8_t)((p[29] & 0xC3) | ((v & 15) << 2));
 }
-
-static const int P234[] = {234, 235, 236, 237};
-static const int P275[] = {275, 276, 277, 278};
-static const int P307B[] = {307, 308};
-static const int P307[] = {307, 308, 309, 310};
-static const int P270[] = {270, 271, 272, 273};
-static const int P5154[] = {51, 52, 53, 54};
-static const int P249[] = {249, 250, 251, 252, 253};
-static const int PW332[] = {332, 334, 336, 337, 338, 339, 340, 341, 342, 343,
-                             344, 346, 347, 348, 349, 350};
+static void pw275(uint8_t *p, unsigned v) {
+    p[34] = (uint8_t)((p[34] & 0x87) | ((v & 15) << 3));
+}
+static void pw307b(uint8_t *p, unsigned v) {
+    p[38] = (uint8_t)((p[38] & 0xE7) | ((v & 3) << 3));
+}
+static void pw307(uint8_t *p, unsigned v) {
+    p[38] = (uint8_t)((p[38] & 0x87) | ((v & 15) << 3));
+}
+static void pw270(uint8_t *p, unsigned v) {
+    p[33] = (uint8_t)((p[33] & 0x3F) | ((v & 3) << 6));
+    p[34] = (uint8_t)((p[34] & 0xFC) | ((v >> 2) & 3));
+}
+static void pw5154(uint8_t *p, unsigned v) {
+    p[6] = (uint8_t)((p[6] & 0x87) | ((v & 15) << 3));
+}
+static void pw249(uint8_t *p, unsigned v) {
+    p[31] = (uint8_t)((p[31] & 0xC1) | ((v & 31) << 1));
+}
+static void pw332(uint8_t *p, unsigned v) {
+    p[41] = (uint8_t)((p[41] & 0xAF) | ((v & 1) << 4) |
+                      (((v >> 1) & 1) << 6));
+    p[42] = (uint8_t)((v >> 2) & 0xFF);
+    p[43] = (uint8_t)((p[43] & 0x82) | ((v >> 10) & 1) |
+                      (((v >> 11) & 31) << 2));
+}
 
 static uint8_t *dup44(const uint8_t *t) {
     uint8_t *p = malloc(44);
@@ -64,16 +81,16 @@ static uint8_t *t0(long off) {
         uint8_t *p = dup44(T0a);
         long op3 = off + 3;
         p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
-        bits_set(p, P234, 4, (unsigned)(((op3 >> 4) & 1) |
+        pw234(p, (unsigned)(((op3 >> 4) & 1) |
                                        ((1 - ((op3 >> 5) & 1)) << 1) |
                                        (((op3 >> 5) & 1) << 2) | (1 << 3)));
-        bits_set(p, P275, 4, (unsigned)(op3 & 15));
+        pw275(p, (unsigned)(op3 & 15));
         return p;
     }
     uint8_t *p = dup44(T0b);
     long n = off + 64;
     p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
-    bits_set(p, P307B, 2, (unsigned)(n - 125));
+    pw307b(p, (unsigned)(n - 125));
     return p;
 }
 
@@ -81,8 +98,8 @@ static uint8_t *t1(long off) {
     uint8_t *p = dup44(T1);
     long op3 = off + 3;
     p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
-    bits_set(p, P307, 4, (unsigned)(op3 & 15));
-    bits_set(p, P270, 4, (unsigned)((op3 >> 4) & 15));
+    pw307(p, (unsigned)(op3 & 15));
+    pw270(p, (unsigned)((op3 >> 4) & 15));
     return p;
 }
 
@@ -104,7 +121,7 @@ static void t2_set_window(uint8_t *p, long off) {
         e1 = LZRAV_T2W240[kw][1];
     }
     p[30] = e0;
-    bits_set(p, P249, 5, e1);
+    pw249(p, e1);
 }
 
 static uint8_t *t2(long off) {
@@ -112,8 +129,8 @@ static uint8_t *t2(long off) {
         uint8_t *p = dup44(T2a);
         long op3 = off + 3;
         p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
-        bits_set(p, P307, 4, (unsigned)(op3 & 15));
-        bits_set(p, P270, 4, (unsigned)(((op3 >> 4) | 8) & 15));
+        pw307(p, (unsigned)(op3 & 15));
+        pw270(p, (unsigned)(((op3 >> 4) | 8) & 15));
         return p;
     }
     if (off == 125) return dup44(T2b);
@@ -125,7 +142,7 @@ static uint8_t *t2(long off) {
             p[5] |= 0x01;
         else
             p[5] &= 0xFE;
-        bits_set(p, PW332, 16, (unsigned)((((off - 127) & 15) << 11) | 2));
+        pw332(p, (unsigned)((((off - 127) & 15) << 11) | 2));
         return p;
     }
     if (off == 143) return dup44(T2e);
@@ -134,7 +151,7 @@ static uint8_t *t2(long off) {
         p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
         p[5] |= 0x01;
         t2_set_window(p, off);
-        bits_set(p, PW332, 16, LZRAV_T2SCRAM[off - 144]);
+        pw332(p, LZRAV_T2SCRAM[off - 144]);
         return p;
     }
     if (off <= 216) {
@@ -143,9 +160,9 @@ static uint8_t *t2(long off) {
         if (kw > 4) kw = 4;
         p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
         p[5] |= 0x01;
-        bits_set(p, P5154, 4, (unsigned)((off - 153) & 15));
+        pw5154(p, (unsigned)((off - 153) & 15));
         t2_set_window(p, off);
-        bits_set(p, PW332, 16, LZRAV_T2W32[kw]);
+        pw332(p, LZRAV_T2W32[kw]);
         return p;
     }
     if (off == 217) {
@@ -156,9 +173,9 @@ static uint8_t *t2(long off) {
         p[4] = (uint8_t)(((off << 1) | 1) & 0xFF);
         p[5] |= 0x01;
         p[12] = 0x0c;
-        bits_set(p, P5154, 4, 0);
+        pw5154(p, 0);
         t2_set_window(p, off);
-        bits_set(p, PW332, 16, LZRAV_T2W32[(off - 153) >> 4 > 4 ? 4 : (off - 153) >> 4]);
+        pw332(p, LZRAV_T2W32[(off - 153) >> 4 > 4 ? 4 : (off - 153) >> 4]);
         return p;
     }
     uint8_t *p = dup44(T2h);
@@ -169,7 +186,7 @@ static uint8_t *t2(long off) {
     {
         long kw = (off - 153) >> 4;
         if (kw > 4) kw = 4;
-        bits_set(p, PW332, 16, LZRAV_T2W32[kw]);
+        pw332(p, LZRAV_T2W32[kw]);
     }
     return p;
 }
