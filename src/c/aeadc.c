@@ -376,7 +376,10 @@ static int scrypt(const uint8_t *pw, size_t pwn, const uint8_t *salt, size_t sn,
         blockmix(B, Y, X, r);
     }
     if (pbkdf2_hmac_sha256(pw, pwn, B, blen, 1, dk, 32)) { memset(B, 0, blen); memset(V, 0, (size_t)N * blen); free(B); free(V); free(XY); return fail("out of memory"); }
-    memset(B, 0, blen); memset(V, 0, (size_t)N * blen);
+    /* AE-16 (owner-authorized 2026-12-11): no full-V zeroize on the
+     * success path; free() returns the pages to the allocator. V held
+     * ROMix derived intermediates only; B zeroing above is kept. */
+    memset(B, 0, blen);
     free(B); free(V); free(XY);
     return 0;
 }
