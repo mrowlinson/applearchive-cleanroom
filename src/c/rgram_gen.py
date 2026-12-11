@@ -1,26 +1,34 @@
+#!/usr/bin/env python3
 # rgram_gen.py -- vendored verbatim from scratch tool.
 # Source: /Volumes/NVME/applearchive-cleanroom-ws/tmp/encode-cport/rgram_gen.py
 # Vendored: 2026-11-12 (byte-identical below this header).
-#!/usr/bin/env python3
 """rgram_gen.py -- AST transpiler: OUR src/rgram.py -> src/c/rgramc.c.
 
 Clean-room own-code port (no oracle internals; source of truth is our
 rgram.py + pins). Aborts loudly (line-numbered) on any unhandled
-construct. Usage: rgram_gen.py RGRAM.PY OUT.C [--upto N] [--header OUT.H]
---upto N: emit only tiers with top-level `if n <= K`, K <= N (oldest-first
-incremental commits); tables auto-pruned to referenced-only (0 warnings).
+construct. Usage: rgram_gen.py RGRAM.PY OUT.C [--shard-lines N]
 """
 import ast
+import os
+import re
 import sys
+from collections import Counter
 
-fail_count = [0]
+# Emit.stmt top-level segment markers (see Emit.stmt).
+STMT_ARGV = "argv"
+STMT_RAW = "raw"
+STMT_NINIT = "ninit"
+
+# Fallback temp/string buffer size when no proven bound exists.
+TEMP_FALLBACK = 512
+# Default shard banding threshold (lines per shard file).
+SHARD_LINES = 12000
 
 
 def abort(node, msg):
     ln = getattr(node, "lineno", "?")
     print("TRANSPILER-ABORT line %s: %s" % (ln, msg), file=sys.stderr)
     print(ast.dump(node)[:400], file=sys.stderr)
-    fail_count[0] += 1
     raise SystemExit(1)
 
 
@@ -88,33 +96,6 @@ def collect_tables(mod):
             nm = nd.targets[0].id
             tabs[nm] = classify(nm, nd.value, nd)
     return tabs
-
-
-# ---------------- range filter (--upto) ----------------
-def top_n_le(stmt):
-    """Top-level `if n <= K` -> K, else None."""
-    if not isinstance(stmt, ast.If):
-        return None
-    t = stmt.test
-    if isinstance(t, ast.Compare) and len(t.ops) == 1 and \
-            isinstance(t.ops[0], ast.LtE) and \
-            isinstance(t.left, ast.Name) and t.left.id == "n" and \
-            len(t.comparators) == 1 and \
-            isinstance(t.comparators[0], ast.Constant):
-        return t.comparators[0].value
-    return None
-
-
-def filter_range(body, upto):
-    if upto is None:
-        return body
-    out = []
-    for st in body:
-        k = top_n_le(st)
-        if k is not None and k > upto:
-            break
-        out.append(st)
-    return out
 
 
 # ---------------- type inference ----------------
@@ -367,10 +348,6 @@ class Versioner:
             self.cur[nm] = [tag, extra, old[2] + 1]
             self.inf.vt[nm] = (tag, extra)
 
-    def typeof(self, node, e):
-        # resolve Name values through current version tags
-        return self.inf.typeof(node, e)
-
     def scan(self, body):
         for st in body:
             self.inf.stmt(st)
@@ -447,6 +424,16 @@ class Versioner:
 
 
 # ---------------- emitter ----------------
+def prov_merge(pre, post):
+    """Provenance merge snapshot: keep entries pre and post agree on
+    (pre value non-None and equal in post)."""
+    out = {}
+    for _k, _v in pre.items():
+        if _v is not None and post.get(_k) == _v:
+            out[_k] = _v
+    return out
+
+
 class Emit:
     def __init__(self, tabs, vt, srclines):
         self.tabs = tabs
@@ -530,8 +517,6 @@ class Emit:
             return None
         if isinstance(e, ast.Subscript):
             if isinstance(e.slice, ast.Slice):
-                if isinstance(e.value, ast.Call):
-                    return self.expr_bound(e.value)
                 return self.expr_bound(e.value)
             v = e.value
             if isinstance(v, ast.Name) and v.id in self.tabs:
@@ -1511,36 +1496,36 @@ class Emit:
                 return True
         return False
 
-    def is_raw_assign(self, st):
+    def is_name_assign(self, st, nm):
         return isinstance(st, ast.Assign) and \
             len(st.targets) == 1 and \
             isinstance(st.targets[0], ast.Name) and \
-            st.targets[0].id == "raw"
+            st.targets[0].id == nm
+
+    def is_raw_assign(self, st):
+        return self.is_name_assign(st, "raw")
 
     def is_n_assign(self, st):
-        return isinstance(st, ast.Assign) and \
-            len(st.targets) == 1 and \
-            isinstance(st.targets[0], ast.Name) and \
-            st.targets[0].id == "n"
+        return self.is_name_assign(st, "n")
 
     def is_pay_assign(self, st):
-        return isinstance(st, ast.Assign) and \
-            len(st.targets) == 1 and \
-            isinstance(st.targets[0], ast.Name) and \
-            st.targets[0].id == "pay"
+        return self.is_name_assign(st, "pay")
 
     def stmt(self, st, ind, top=False):
         if top and isinstance(st, ast.If) and \
                 not self.is_argv_check(st):
             self.prov.clear()
         if top and self.is_argv_check(st):
-            return "argv"
+            return STMT_ARGV
         if top and self.is_raw_assign(st):
-            return "raw"
+            return STMT_RAW
         if top and self.is_n_assign(st):
-            return "ninit"
+            return STMT_NINIT
         if top and self.is_pay_assign(st):
             self.pay_assign(st, ind)
+            # None here = handled pay-assign segment (ordinary stmts
+            # also return None below; main tells them apart via
+            # is_pay_assign on the segment stmt).
             return None
         if isinstance(st, ast.Assign):
             self.do_assign(st, ind)
@@ -1751,18 +1736,14 @@ class Emit:
             _else = _pre
             self.w(ind, "}")
         self.prov.clear()
-        for _k, _v in _body.items():
-            if _v is not None and _else.get(_k) == _v:
-                self.prov[_k] = _v
+        self.prov.update(prov_merge(_body, _else))
 
     def do_for(self, st, ind):
         _pre = dict(self.prov)
         self._do_for_impl(st, ind)
         _body = dict(self.prov)
         self.prov.clear()
-        for _k, _v in _pre.items():
-            if _v is not None and _body.get(_k) == _v:
-                self.prov[_k] = _v
+        self.prov.update(prov_merge(_pre, _body))
 
     def _do_for_impl(self, st, ind):
         tg, it = st.target, st.iter
@@ -1826,7 +1807,6 @@ class Emit:
 
     def fmt_args(self, st, fmt, args):
         """Map python % fmt to C printf fmt + arg exprs."""
-        import re
         specs = re.findall(r"%[#0\- +]*(?:\d+)?[diuxXoscp]", fmt)
         if len(specs) != len(args):
             abort(st, "fmt/args count")
@@ -2060,10 +2040,14 @@ def emit_tables_split(tabs, used, tabN, p2type="long", hexmod=None):
     _prvals = [v for t in tabs.values()
                if t.kind == "PAIRS" and t.name in used
                for row in t.val for v in row]
-    stat = ("narrow INT=%s range=[%d,%d] PAIRS=%s range=[%d,%d] "
+    _intrg = ("[%d,%d]" % (min(_intvals), max(_intvals))
+              if _intvals else "[-]")
+    _prrg = ("[%d,%d]" % (min(_prvals), max(_prvals))
+             if _prvals else "[-]")
+    stat = ("narrow INT=%s range=%s PAIRS=%s range=%s "
             "p2type=%s STRS tables=%d blob=%dB u32=%d hexmod=%d"
-            % (stats["INT"], min(_intvals), max(_intvals),
-               stats["PAIRS"], min(_prvals), max(_prvals), p2type,
+            % (stats["INT"], _intrg,
+               stats["PAIRS"], _prrg, p2type,
                strtables, strblob, stru32,
                len(hexmod) if hexmod else 0))
     return decls, defs, stat
@@ -2185,10 +2169,10 @@ def var_decl_lines(vt, names, temps, sbound=None, p2type="long"):
             out.append("    long %s = 0;" % nm)
         elif tag == "S":
             sz = sbound.get(nm) if sbound else None
-            out.append("    char %s[%d] = {0};" % (nm, sz if sz else 512))
+            out.append("    char %s[%d] = {0};" % (nm, sz if sz else TEMP_FALLBACK))
         elif tag == "FH":
             sz = sbound.get(nm) if sbound else None
-            out.append("    char %s[%d] = {0};" % (nm, sz if sz else 512))
+            out.append("    char %s[%d] = {0};" % (nm, sz if sz else TEMP_FALLBACK))
         elif tag == "B":
             off, ln = ex
             out.append("    /* bytes %s = pay[%d:%d] */" % (nm, off, ln))
@@ -2203,7 +2187,7 @@ def var_decl_lines(vt, names, temps, sbound=None, p2type="long"):
         elif tag == "LD":
             out.append("    /* local dict %s (statics at site) */" % nm)
     for k in temps:
-        out.append("    char _t%d[512];" % k)
+        out.append("    char _t%d[%d];" % (k, TEMP_FALLBACK))
     return out
 
 
@@ -2300,21 +2284,43 @@ CHEAD = """/* rgramc -- lzraven zeros-N payload grammar verifier.
 
 """
 
-HFILE = """/* rgramc -- C port of ../rgram.py (lzraven zeros-N grammar verifier).
- * Verdict core (file/arg handling lives in rgramc.c main). */
-#ifndef AAE_RGRAMC_H
-#define AAE_RGRAMC_H
-#include <stddef.h>
-#include <stdint.h>
-
-/* verify raw[0..rawlen) as lzraven zeros-N encoding. Prints CLOSED or
- * GRAMMAR-BREAK to stdout (usage/scope errors to stderr). Returns
- * 0 pass / 1 rule break / 2 bad input. Mirrors rgram.main(). */
-int rgram_verify(const uint8_t *raw, long rawlen, long n);
-#endif
-"""
-
 CMAIN = """
+/* load a whole file; stage codes: 0 ok, 1 open, 2 seek-end, 3 size,
+ * 4 rewind, 5 oom, 6 read. Callers render stage per mode (batch ERR
+ * token vs single-shot stderr+rc1); messages unchanged. */
+static int load_raw(const char *path, uint8_t **outp, long *lenp) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 1;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return 2;
+    }
+    long rawlen = ftell(f);
+    if (rawlen < 0) {
+        fclose(f);
+        return 3;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return 4;
+    }
+    uint8_t *raw = malloc(rawlen > 0 ? (size_t)rawlen : 1);
+    if (!raw) {
+        fclose(f);
+        return 5;
+    }
+    if (rawlen > 0 && fread(raw, 1, (size_t)rawlen, f) !=
+        (size_t)rawlen) {
+        fclose(f);
+        free(raw);
+        return 6;
+    }
+    fclose(f);
+    *outp = raw;
+    *lenp = rawlen;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     /* Batch mode (RT-05): one process for many cells. Stdin lines are
      * "<N> <rav-path>" (N decimal, path has no spaces). Per line: load
@@ -2377,47 +2383,13 @@ int main(int argc, char **argv) {
                 continue;
             }
             const char *path = p;
-            FILE *f = fopen(path, "rb");
-            if (!f) {
+            uint8_t *raw = NULL;
+            long rawlen = 0;
+            if (load_raw(path, &raw, &rawlen) != 0) {
                 printf("%ld ERR\\n", n);
                 fflush(stdout);
                 continue;
             }
-            if (fseek(f, 0, SEEK_END) != 0) {
-                fclose(f);
-                printf("%ld ERR\\n", n);
-                fflush(stdout);
-                continue;
-            }
-            long rawlen = ftell(f);
-            if (rawlen < 0) {
-                fclose(f);
-                printf("%ld ERR\\n", n);
-                fflush(stdout);
-                continue;
-            }
-            if (fseek(f, 0, SEEK_SET) != 0) {
-                fclose(f);
-                printf("%ld ERR\\n", n);
-                fflush(stdout);
-                continue;
-            }
-            uint8_t *raw = malloc(rawlen > 0 ? (size_t)rawlen : 1);
-            if (!raw) {
-                fclose(f);
-                printf("%ld ERR\\n", n);
-                fflush(stdout);
-                continue;
-            }
-            if (rawlen > 0 && fread(raw, 1, (size_t)rawlen, f) !=
-                (size_t)rawlen) {
-                fclose(f);
-                free(raw);
-                printf("%ld ERR\\n", n);
-                fflush(stdout);
-                continue;
-            }
-            fclose(f);
             int rc = rgram_verify(raw, rawlen, n);
             free(raw);
             printf("%ld %d\\n", n, rc);
@@ -2439,41 +2411,24 @@ int main(int argc, char **argv) {
         fprintf(stderr, "rgramc: bad N %s\\n", argv[2]);
         return 2;
     }
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        fprintf(stderr, "rgramc: cannot open %s\\n", path);
+    uint8_t *raw = NULL;
+    long rawlen = 0;
+    int lrc = load_raw(path, &raw, &rawlen);
+    if (lrc != 0) {
+        if (lrc == 5)
+            fprintf(stderr, "rgramc: out of memory\\n");
+        else if (lrc == 1)
+            fprintf(stderr, "rgramc: cannot open %s\\n", path);
+        else if (lrc == 2)
+            fprintf(stderr, "rgramc: cannot seek %s\\n", path);
+        else if (lrc == 3)
+            fprintf(stderr, "rgramc: cannot size %s\\n", path);
+        else if (lrc == 4)
+            fprintf(stderr, "rgramc: cannot rewind %s\\n", path);
+        else
+            fprintf(stderr, "rgramc: cannot read %s\\n", path);
         return 1;
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        fprintf(stderr, "rgramc: cannot seek %s\\n", path);
-        return 1;
-    }
-    long rawlen = ftell(f);
-    if (rawlen < 0) {
-        fclose(f);
-        fprintf(stderr, "rgramc: cannot size %s\\n", path);
-        return 1;
-    }
-    if (fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        fprintf(stderr, "rgramc: cannot rewind %s\\n", path);
-        return 1;
-    }
-    uint8_t *raw = malloc(rawlen > 0 ? (size_t)rawlen : 1);
-    if (!raw) {
-        fclose(f);
-        fprintf(stderr, "rgramc: out of memory\\n");
-        return 1;
-    }
-    if (rawlen > 0 && fread(raw, 1, (size_t)rawlen, f) !=
-        (size_t)rawlen) {
-        fclose(f);
-        free(raw);
-        fprintf(stderr, "rgramc: cannot read %s\\n", path);
-        return 1;
-    }
-    fclose(f);
     int rc = rgram_verify(raw, rawlen, n);
     free(raw);
     return rc;
@@ -2482,7 +2437,6 @@ int main(int argc, char **argv) {
 
 
 def collect_used(body, tabs):
-    from collections import Counter
     total = Counter()
     precomp = Counter()  # bytes.fromhex args (consumed at gen time)
     for nd in ast.walk(ast.Module(body=body, type_ignores=[])):
@@ -2506,18 +2460,13 @@ def tier_comment(srclines, st):
 
 def main(argv):
     src = outc = None
-    upto = None
-    outh = None
-    shard_lines = 12000
+    shard_lines = SHARD_LINES
     i = 0
     while i < len(argv):
-        if argv[i] == "--upto":
-            upto = int(argv[i + 1])
-            i += 2
-        elif argv[i] == "--header":
-            outh = argv[i + 1]
-            i += 2
-        elif argv[i] == "--shard-lines":
+        if argv[i] == "--shard-lines":
+            if i + 1 >= len(argv):
+                raise SystemExit("usage: rgram_gen.py RGRAM.PY OUT.C "
+                                 "[--shard-lines N]")
             shard_lines = int(argv[i + 1])
             i += 2
         elif src is None:
@@ -2528,10 +2477,10 @@ def main(argv):
             i += 1
         else:
             raise SystemExit("usage: rgram_gen.py RGRAM.PY OUT.C "
-                             "[--upto N] [--header OUT.H]")
+                             "[--shard-lines N]")
     if src is None or outc is None:
         raise SystemExit("usage: rgram_gen.py RGRAM.PY OUT.C "
-                         "[--upto N] [--header OUT.H]")
+                         "[--shard-lines N]")
     text = open(src).read()
     srclines = text.splitlines()
     mod = ast.parse(text)
@@ -2540,7 +2489,7 @@ def main(argv):
              n.name == "main"]
     if len(mains) != 1:
         raise SystemExit("want exactly one main()")
-    body = filter_range(mains[0].body, upto)
+    body = mains[0].body
     vsn = Versioner(tabs)
     nbumps = vsn.run(body)
     inf = Infer(tabs)
@@ -2561,7 +2510,7 @@ def main(argv):
         if isinstance(st, ast.If):
             em.out.append("")
         segs.append((st, start, len(em.out), r))
-    if prologue != {"argv", "raw", "ninit"}:
+    if prologue != {STMT_ARGV, STMT_RAW, STMT_NINIT}:
         raise SystemExit("prologue incomplete: %s" % prologue)
     if em.pending:
         raise SystemExit("pending lines left over")
@@ -2578,8 +2527,6 @@ def main(argv):
     for nm, (tag, ex) in inf.vt.items():
         if tag == "P" and ex != 2:
             raise SystemExit("P var width != 2: %s" % nm)
-    import os
-    import re
     _w2vals = [v for t in tabs.values()
                if t.kind == "PAIRS" and t.width == 2
                for row in t.val for v in row] + em.pcvals
@@ -2601,7 +2548,7 @@ def main(argv):
     claimed = []
     for si, ((st, s0, s1, r), lines) in enumerate(
             zip(segs, [em.out[a:b] for _s, a, b, _r in segs])):
-        if r in ("argv", "raw", "ninit"):
+        if r in (STMT_ARGV, STMT_RAW, STMT_NINIT):
             if [ln for ln in lines if ln.strip()]:
                 raise SystemExit("prologue segment nonempty: %r" % (lines,))
             continue
@@ -2675,7 +2622,7 @@ def main(argv):
         assign = {}
         for k in sorted(first, key=lambda kk: (first[kk], kk)):
             b = em.temp_bound.get("_t%d" % k)
-            need = 512 if b is None else max(b, 1)
+            need = TEMP_FALLBACK if b is None else max(b, 1)
             placed = None
             for s in range(len(slot_end)):
                 if slot_end[s] < first[k]:
@@ -2724,9 +2671,6 @@ def main(argv):
     cur = []
     cur_lines = 0
     for i in order:
-        if not shard_tiers and not cur:
-            pass
-        shard_of[i] = len(shard_tiers)
         cur.append(i)
         cur_lines += len(tiers[i]["lines"])
         if cur_lines >= shard_lines:
@@ -2833,28 +2777,25 @@ def main(argv):
     for _g, _pl in zip(guards, _gpacked):
         _g["lines"] = _pl
     chunks += _gdecls
+
+    def emit_guard_lines(g):
+        if g["lo"] == 0:
+            return list(g["lines"])
+        return (["    if ((n) >= (%d)) {" % g["lo"]]
+                + [("    " + ln) if ln.strip() else ln
+                   for ln in g["lines"]]
+                + ["    }"])
+
     for g in guards:
         if not g["pre_pay"]:
             continue
-        if g["lo"] == 0:
-            chunks += g["lines"]
-        else:
-            chunks.append("    if ((n) >= (%d)) {" % g["lo"])
-            chunks += [("    " + ln) if ln.strip() else ln
-                       for ln in g["lines"]]
-            chunks.append("    }")
+        chunks += emit_guard_lines(g)
     chunks += pay_lines
     chunks.append("    (void)pay;")
     for g in guards:
         if g["pre_pay"]:
             continue
-        if g["lo"] == 0:
-            chunks += g["lines"]
-        else:
-            chunks.append("    if ((n) >= (%d)) {" % g["lo"])
-            chunks += [("    " + ln) if ln.strip() else ln
-                       for ln in g["lines"]]
-            chunks.append("    }")
+        chunks += emit_guard_lines(g)
     chunks.append("    int lo_i = 0, hi_i = RTAB_N - 1;")
     chunks.append("    while (lo_i <= hi_i) {")
     chunks.append("        int mid = lo_i + (hi_i - lo_i) / 2;")
@@ -2870,12 +2811,10 @@ def main(argv):
     chunks.append("}")
     chunks.append(CMAIN)
     open(outc, "w").write("\n".join(chunks) + "\n")
-    if outh is not None:
-        open(outh, "w").write(HFILE)
     print("rgram_gen: tables=%d/%d temps=%d loops=%d bumps=%d "
-          "shards=%d pieces=%d upto=%s -> %s" % (
+          "shards=%d pieces=%d -> %s" % (
               len(used), len(tabs), em.tempn, em.loopn,
-              nbumps, nshard, len(piece_rows), upto, outc))
+              nbumps, nshard, len(piece_rows), outc))
     _pt = sum(x[0] for x in pack_stats)
     _ps = sum(x[1] for x in pack_stats)
     _sizes = [s for x in pack_stats for s in x[2]]

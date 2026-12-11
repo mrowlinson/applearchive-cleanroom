@@ -7771,6 +7771,42 @@ int rgram_verify(const uint8_t *raw, long rawlen, long n) {
     return 2;
 }
 
+/* load a whole file; stage codes: 0 ok, 1 open, 2 seek-end, 3 size,
+ * 4 rewind, 5 oom, 6 read. Callers render stage per mode (batch ERR
+ * token vs single-shot stderr+rc1); messages unchanged. */
+static int load_raw(const char *path, uint8_t **outp, long *lenp) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 1;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return 2;
+    }
+    long rawlen = ftell(f);
+    if (rawlen < 0) {
+        fclose(f);
+        return 3;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return 4;
+    }
+    uint8_t *raw = malloc(rawlen > 0 ? (size_t)rawlen : 1);
+    if (!raw) {
+        fclose(f);
+        return 5;
+    }
+    if (rawlen > 0 && fread(raw, 1, (size_t)rawlen, f) !=
+        (size_t)rawlen) {
+        fclose(f);
+        free(raw);
+        return 6;
+    }
+    fclose(f);
+    *outp = raw;
+    *lenp = rawlen;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     /* Batch mode (RT-05): one process for many cells. Stdin lines are
      * "<N> <rav-path>" (N decimal, path has no spaces). Per line: load
@@ -7833,47 +7869,13 @@ int main(int argc, char **argv) {
                 continue;
             }
             const char *path = p;
-            FILE *f = fopen(path, "rb");
-            if (!f) {
+            uint8_t *raw = NULL;
+            long rawlen = 0;
+            if (load_raw(path, &raw, &rawlen) != 0) {
                 printf("%ld ERR\n", n);
                 fflush(stdout);
                 continue;
             }
-            if (fseek(f, 0, SEEK_END) != 0) {
-                fclose(f);
-                printf("%ld ERR\n", n);
-                fflush(stdout);
-                continue;
-            }
-            long rawlen = ftell(f);
-            if (rawlen < 0) {
-                fclose(f);
-                printf("%ld ERR\n", n);
-                fflush(stdout);
-                continue;
-            }
-            if (fseek(f, 0, SEEK_SET) != 0) {
-                fclose(f);
-                printf("%ld ERR\n", n);
-                fflush(stdout);
-                continue;
-            }
-            uint8_t *raw = malloc(rawlen > 0 ? (size_t)rawlen : 1);
-            if (!raw) {
-                fclose(f);
-                printf("%ld ERR\n", n);
-                fflush(stdout);
-                continue;
-            }
-            if (rawlen > 0 && fread(raw, 1, (size_t)rawlen, f) !=
-                (size_t)rawlen) {
-                fclose(f);
-                free(raw);
-                printf("%ld ERR\n", n);
-                fflush(stdout);
-                continue;
-            }
-            fclose(f);
             int rc = rgram_verify(raw, rawlen, n);
             free(raw);
             printf("%ld %d\n", n, rc);
@@ -7895,41 +7897,24 @@ int main(int argc, char **argv) {
         fprintf(stderr, "rgramc: bad N %s\n", argv[2]);
         return 2;
     }
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        fprintf(stderr, "rgramc: cannot open %s\n", path);
+    uint8_t *raw = NULL;
+    long rawlen = 0;
+    int lrc = load_raw(path, &raw, &rawlen);
+    if (lrc != 0) {
+        if (lrc == 5)
+            fprintf(stderr, "rgramc: out of memory\n");
+        else if (lrc == 1)
+            fprintf(stderr, "rgramc: cannot open %s\n", path);
+        else if (lrc == 2)
+            fprintf(stderr, "rgramc: cannot seek %s\n", path);
+        else if (lrc == 3)
+            fprintf(stderr, "rgramc: cannot size %s\n", path);
+        else if (lrc == 4)
+            fprintf(stderr, "rgramc: cannot rewind %s\n", path);
+        else
+            fprintf(stderr, "rgramc: cannot read %s\n", path);
         return 1;
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        fprintf(stderr, "rgramc: cannot seek %s\n", path);
-        return 1;
-    }
-    long rawlen = ftell(f);
-    if (rawlen < 0) {
-        fclose(f);
-        fprintf(stderr, "rgramc: cannot size %s\n", path);
-        return 1;
-    }
-    if (fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        fprintf(stderr, "rgramc: cannot rewind %s\n", path);
-        return 1;
-    }
-    uint8_t *raw = malloc(rawlen > 0 ? (size_t)rawlen : 1);
-    if (!raw) {
-        fclose(f);
-        fprintf(stderr, "rgramc: out of memory\n");
-        return 1;
-    }
-    if (rawlen > 0 && fread(raw, 1, (size_t)rawlen, f) !=
-        (size_t)rawlen) {
-        fclose(f);
-        free(raw);
-        fprintf(stderr, "rgramc: cannot read %s\n", path);
-        return 1;
-    }
-    fclose(f);
     int rc = rgram_verify(raw, rawlen, n);
     free(raw);
     return rc;

@@ -6,7 +6,9 @@
 # (python-mode tests/test_cli.sh $AAD_BIN): never a default target.
 OUTDIR ?= build
 CC ?= cc
-CFLAGS ?= -O2 -Wall
+# Default flags mirror src/c/Makefile (keep the two in step); the
+# effective set is pinned: -O2 -Wall -Wextra -std=c11.
+CFLAGS ?= -O2 -Wall -Wextra -std=c11
 # Pinned liblzma 5.8.4 per quiz A-20(b): direct link, never unpinned dlopen.
 # sha256 1b2e12cc1b920264f3d5eeba22e85b8afd589595d8945d1d42a52afa694b09
 # Overridable (LZMA_DYLIB= / LZMA_PREFIX= / LZMA_VER=); the default
@@ -19,7 +21,7 @@ LZMA_DYLIB ?= $(firstword $(wildcard /opt/homebrew/Cellar/xz/$(LZMA_VER)/lib/lib
 CLI_SRCS = src/c/cli.c src/aad.c src/c/aae.c src/c/lz4c.c src/c/lzravenc.c \
 	   src/c/lzbitmapc.c src/c/aeadc.c
 CLI_HDRS = src/c/lz4c.h src/c/lzravenc.h src/c/lzraventab.h \
-	   src/c/lzbitmapc.h src/c/aeadc.h src/c/rgramc.h
+	   src/c/lzbitmapc.h src/c/aeadc.h src/c/pbzframe.h
 
 all: $(OUTDIR)/aae-cli
 
@@ -28,7 +30,7 @@ aae-cli: $(OUTDIR)/aae-cli
 $(OUTDIR)/aae-cli: $(CLI_SRCS) $(CLI_HDRS)
 	mkdir -p $(OUTDIR)
 	@if [ ! -f "$(LZMA_DYLIB)" ]; then echo "aae-cli: pinned liblzma $(LZMA_VER) not found (LZMA_DYLIB='$(LZMA_DYLIB)'); set LZMA_DYLIB=/path/to/liblzma.5.dylib (and LZMA_PREFIX if headers move too)" >&2; exit 1; fi
-	$(CC) $(CFLAGS) -std=c11 -Wextra -DAAE_CLI_UNIFIED \
+	$(CC) $(CFLAGS) -DAAE_CLI_UNIFIED \
 		-I$(LZMA_PREFIX)/include -o $@ $(CLI_SRCS) \
 		-lz $(LZMA_DYLIB) -lcompression
 
@@ -39,11 +41,15 @@ $(OUTDIR)/rgramc:
 	$(MAKE) -C src/c BUILDDIR=$(abspath $(OUTDIR)) rgramc
 
 # Test scaffolding for python-mode tests (NOT in all, NOT shipped).
+# Pinned-flags exception: scaffold links system -lz (not the pinned
+# $(LZMA_DYLIB) product link above) with its own default flags, so
+# the aae-cli CFLAGS default cannot leak in here.
+AAD_CFLAGS ?= -O2 -Wall
 $(OUTDIR)/aad: src/aad.c
 	mkdir -p $(OUTDIR)
-	$(CC) $(CFLAGS) -o $@ $< -lz -lcompression
+	$(CC) $(AAD_CFLAGS) -o $@ $< -lz -lcompression
 
 clean:
-	rm -f $(OUTDIR)/aae-cli $(OUTDIR)/aad $(OUTDIR)/aae $(OUTDIR)/aeadc $(OUTDIR)/rgramc
+	rm -f $(OUTDIR)/aae-cli $(OUTDIR)/aad $(OUTDIR)/rgramc
 
 .PHONY: all clean aae-cli rgramc

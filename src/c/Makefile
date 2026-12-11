@@ -4,6 +4,7 @@
 # aeadc ...); only rgramc keeps a target (test_rgram_c.sh, NOT shipped).
 BUILDDIR ?= build
 CC ?= cc
+# Default flags mirror the root Makefile (keep the two in step).
 CFLAGS ?= -O2 -Wall -Wextra -std=c11
 
 all: rgramc
@@ -16,7 +17,17 @@ rgramc: $(BUILDDIR)/rgramc
 # rgramc verifier (RT-01 split): rgramc.c (helpers + binary-search
 # dispatch + main), rgramc_tab.c (const tables), rgramc_shardNN.c
 # (verify shards, generated). Object rules keep parallel make useful.
-GEN_SRCS := rgramc.c rgramc_tab.c $(sort $(wildcard rgramc_shard*.c))
+# Explicit shard list: a stray rgramc_shard*.c in the tree must not
+# silently link into rgramc; the rgramc rule fails on any unlisted
+# shard. Keep in step with the generated files (verify-tables
+# file-set check catches count drift).
+SHARD_SRCS := rgramc_shard00.c rgramc_shard01.c rgramc_shard02.c \
+	rgramc_shard03.c rgramc_shard04.c rgramc_shard05.c \
+	rgramc_shard06.c rgramc_shard07.c rgramc_shard08.c \
+	rgramc_shard09.c rgramc_shard10.c rgramc_shard11.c \
+	rgramc_shard12.c rgramc_shard13.c rgramc_shard14.c \
+	rgramc_shard15.c rgramc_shard16.c rgramc_shard17.c
+GEN_SRCS := rgramc.c rgramc_tab.c $(SHARD_SRCS)
 OBJS := $(patsubst %.c,$(BUILDDIR)/%.o,$(GEN_SRCS))
 
 # verify-tables (NOT in all, NOT shipped): regen + verify the generated
@@ -27,8 +38,8 @@ OBJS := $(patsubst %.c,$(BUILDDIR)/%.o,$(GEN_SRCS))
 # and the shared table literals are pinned against ../rgram.py.
 # Never slows the default build.
 verify-tables: ../rgram.py gen_lzraventab.py lzraventab.h rgramc.c rgramc_tab.c rgramc_tab.h rgram_gen.py $(wildcard rgramc_shard*.c)
-	tmp=$$(mktemp -d); \
-	regen=$$(mktemp -d); \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/aa-vt.XXXXXX"); \
+	regen=$$(mktemp -d "$${TMPDIR:-/tmp}/aa-vt.XXXXXX"); \
 	python3 gen_lzraventab.py > "$$tmp/lzraventab.h" || \
 	    { echo "verify-tables: generator failed" >&2; rm -rf "$$tmp" "$$regen"; exit 1; }; \
 	diff -u lzraventab.h "$$tmp/lzraventab.h" || \
@@ -46,13 +57,18 @@ verify-tables: ../rgram.py gen_lzraventab.py lzraventab.h rgramc.c rgramc_tab.c 
 	done; \
 	echo "verify-tables: generated files match regen"; \
 	rm -rf "$$regen"; \
-	python3 -c 'import ast,sys; py,cc=sys.argv[1],sys.argv[2]; t=ast.parse(open(py).read()); want=("_T2SCRAM","_T2W32","_T2W240","_T3CASC","_T3P245"); got={n.targets[0].id: ast.literal_eval(n.value) for n in t.body if type(n).__name__=="Assign" and len(n.targets)==1 and type(n.targets[0]).__name__=="Name" and n.targets[0].id in want}; assert set(got)==set(want), "tables missing"; x=open(cc).read(); need=[str(v) for v in got["_T2SCRAM"]]+[str(v) for v in got["_T2W32"]]+["{%d, %d}"%(a,b) for a,b in got["_T2W240"]]+["\""+r+"\"" for r in got["_T3CASC"]+got["_T3P245"]]; bad=[s for s in need if s not in x]; assert not bad, "rgramc.c missing literals"; print("verify-tables: rgramc.c literals match ../rgram.py")' ../rgram.py rgramc_tab.c
+	python3 gen_lzraventab.py --check-tables ../rgram.py rgramc_tab.c
 
 $(BUILDDIR)/%.o: %.c rgramc.h rgramc_tab.h
 	mkdir -p $(BUILDDIR)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILDDIR)/rgramc: $(OBJS)
+	@listed=" $(SHARD_SRCS) "; for f in rgramc_shard*.c; do \
+	    case "$$listed" in *" $$f "*) ;; \
+	    *) echo "rgramc: shard $$f not in SHARD_SRCS (stray/stale shard file?)" >&2; exit 1 ;; \
+	    esac; \
+	done
 	$(CC) $(CFLAGS) -o $@ $(OBJS)
 
 clean:
