@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <zlib.h>
 
 char aead_err[256];
@@ -138,14 +139,15 @@ static void hmac_sha256(const uint8_t *key, size_t kn,
 }
 
 /* ---------- HKDF-SHA256 (RFC 5869 section 2.2/2.3, own) ---------- */
-static void hkdf(const uint8_t *ikm, size_t ikm_len,
-                 const uint8_t *info, size_t info_len,
-                 const uint8_t *salt, size_t salt_len,
-                 uint8_t *okm, size_t L) {
+static void hkdf_prk(const uint8_t *ikm, size_t ikm_len,
+                     const uint8_t *salt, size_t salt_len,
+                     uint8_t prk[32]) {
     uint8_t zeros[32]; memset(zeros, 0, 32);
     if (salt_len == 0) { salt = zeros; salt_len = 32; }
-    uint8_t prk[32];
     hmac_sha256(salt, salt_len, ikm, ikm_len, prk);
+}
+static void hkdf_expand(const uint8_t prk[32], const uint8_t *info,
+                        size_t info_len, uint8_t *okm, size_t L) {
     uint8_t t[32]; size_t tlen = 0;
     uint8_t ctr = 1;
     size_t pos = 0;
@@ -158,6 +160,15 @@ static void hkdf(const uint8_t *ikm, size_t ikm_len,
         size_t take = L - pos < 32 ? L - pos : 32;
         memcpy(okm + pos, t, take); pos += take; ctr++;
     }
+}
+static void hkdf(const uint8_t *ikm, size_t ikm_len,
+                 const uint8_t *info, size_t info_len,
+                 const uint8_t *salt, size_t salt_len,
+                 uint8_t *okm, size_t L) {
+    uint8_t prk[32];
+    hkdf_prk(ikm, ikm_len, salt, salt_len, prk);
+    hkdf_expand(prk, info, info_len, okm, L);
+    memset(prk, 0, 32);
 }
 
 /* mac(key32, data, salt) = HMAC(key32, salt+data+LE64(len(salt))) */
@@ -855,15 +866,24 @@ static int lz4_decompress(const uint8_t *in, size_t il,
 static size_t lz4_compress(const uint8_t *in, size_t il, uint8_t *out,
                            size_t cap) {
 #define LZ4_PUT1(b) do { if (op + 1 > cap) return (size_t)-1; out[op++] = (uint8_t)(b); } while (0)
-    static int tab[1 << 12];
-    for (int i = 0; i < (1 << 12); i++) tab[i] = -1;
+    static _Thread_local int lz4_tab[1 << 12];
+    static _Thread_local uint32_t lz4_tab_gen[1 << 12];
+    static _Thread_local uint32_t lz4_cur_gen;
+    uint32_t gen = ++lz4_cur_gen;
+    if (gen == 0) {
+        memset(lz4_tab_gen, 0, sizeof lz4_tab_gen);
+        lz4_cur_gen = 1; gen = 1;
+    }
     size_t ip = 0, op = 0, anchor = 0;
     size_t iplimit = il > 12 ? il - 12 : 0;
     while (ip < iplimit) {
         uint32_t v = in[ip] | ((uint32_t)in[ip+1] << 8) |
                      ((uint32_t)in[ip+2] << 16) | ((uint32_t)in[ip+3] << 24);
         uint32_t h = (v * 2654435761u) >> 20;
-        size_t ref = (size_t)tab[h & 0xFFF]; tab[h & 0xFFF] = (int)ip;
+        uint32_t slot = h & 0xFFF;
+        size_t ref = lz4_tab_gen[slot] == gen ? (size_t)lz4_tab[slot]
+                                              : (size_t)-1;
+        lz4_tab_gen[slot] = gen; lz4_tab[slot] = (int)ip;
         size_t mlen = 0;
         if (ref < ip && ip - ref <= 65535 && ref + 4 <= il &&
             in[ref] == in[ip] && in[ref+1] == in[ip+1] &&
@@ -1101,26 +1121,38 @@ static int enc_ver(const uint8_t key[/*32|80*/], size_t klen,
     if (amac(key, st, dn, salt, sn, tag)) { free(st); return -1; }
     *stored = st; *slen = dn; return 0;
 }
-typedef struct { uint8_t main[32]; size_t ks; } KD;
-static void kd_sigkey(const KD *k, uint8_t out[/*ks*/]) {
+typedef struct {
+    uint8_t main[32]; size_t ks;
+    uint8_t prk0[32]; int prk0_ok; /* cached HKDF-extract(main, absent salt) */
+} KD;
+static const uint8_t *kd_prk0(KD *k) {
+    if (!k->prk0_ok) {
+        hkdf_prk(k->main, 32, NULL, 0, k->prk0);
+        k->prk0_ok = 1;
+    }
+    return k->prk0;
+}
+static void kd_sigkey(KD *k, uint8_t out[/*ks*/]) {
     uint8_t inner[32];
-    hkdf(k->main, 32, (uint8_t *)"AEA_SEK", 7, NULL, 0, inner, 32);
+    hkdf_expand(kd_prk0(k), (uint8_t *)"AEA_SEK", 7, inner, 32);
     hkdf(inner, 32, (uint8_t *)"AEA_SEK2", 8, NULL, 0, out, k->ks);
     memset(inner, 0, 32);
 }
-static void kd_rootkey(const KD *k, uint8_t *out) {
-    hkdf(k->main, 32, (uint8_t *)"AEA_RHEK", 8, NULL, 0, out, k->ks);
+static void kd_rootkey(KD *k, uint8_t *out) {
+    hkdf_expand(kd_prk0(k), (uint8_t *)"AEA_RHEK", 8, out, k->ks);
 }
-static void kd_clustkey(const KD *k, uint32_t i, uint8_t out[32]) {
+static void kd_clustkey(KD *k, uint32_t i, uint8_t out[32]) {
     uint8_t info[10]; memcpy(info, "AEA_CK", 6); put32le(info + 6, i);
-    hkdf(k->main, 32, info, 10, NULL, 0, out, 32);
+    hkdf_expand(kd_prk0(k), info, 10, out, 32);
 }
 static void kd_chek(const KD *k, const uint8_t ck[32], uint8_t *out) {
     hkdf(ck, 32, (uint8_t *)"AEA_CHEK", 8, NULL, 0, out, k->ks);
 }
-static void kd_segkey(const KD *k, const uint8_t ck[32], uint32_t i, uint8_t *out) {
+/* Expand-only segkey from a per-cluster PRK cached by the caller. */
+static void kd_segkey_prk(const uint8_t prk[32], uint32_t i, size_t ks,
+                          uint8_t *out) {
     uint8_t info[10]; memcpy(info, "AEA_SK", 6); put32le(info + 6, i);
-    hkdf(ck, 32, info, 10, NULL, 0, out, k->ks);
+    hkdf_expand(prk, info, 10, out, ks);
 }
 
 /* ================= decomp / comp dispatch ================= */
@@ -1328,7 +1360,7 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
     if (has_sender) { ec_x962(&sender, info + il); il += 65; }
     if (has_recip) { ec_x962(&recip, info + il); il += 65; }
     if (has_spub) { ec_x962(&spub, info + il); il += 65; }
-    KD kd; kd.ks = KSZ[prof];
+    KD kd; kd.ks = KSZ[prof]; kd.prk0_ok = 0;
     hkdf(symkey, symlen, info, il, kdsalt, 32, kd.main, 32);
 
     if (prof == 0 || prof == 2 || prof == 4) {
@@ -1381,14 +1413,13 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
     if (ckalg < 0 || ckalg > 2) return fail("bad checksum alg");
     if (blen < arc) return fail("truncated archive");
     uint8_t padkey[32];
-    hkdf(kd.main, 32, (uint8_t *)"AEA_PAK", 7, NULL, 0, padkey, 32);
+    hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
     if (orig == 0) {
         if (arc > prologue_end) {
             uint8_t m[32];
             /* HMAC(padkey, blob[pe:arc]) == cmac */
-            buf b = {0};
-            if (bput(&b, blob + prologue_end, arc - prologue_end)) return -1;
-            hmac_sha256(padkey, 32, b.p, b.n, m); bfree(&b);
+            hmac_sha256(padkey, 32, blob + prologue_end,
+                        arc - prologue_end, m);
             uint32_t d = 0;
             for (int i = 0; i < 32; i++) d |= m[i] ^ cmac[i];
             if (d) return fail("padding auth failed");
@@ -1419,6 +1450,7 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
         }
         memset(chk, 0, 80);
         (void)shl;
+        uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
         for (uint32_t i = 0; i < segper; i++) {
             const uint8_t *e = sh + shsz * i;
             uint32_t osz = get32le(e), csz = get32le(e + 4);
@@ -1427,7 +1459,7 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
             if (cread(&c, csz, &data)) {
                 free(sh); bfree(&obuf); return fail("truncated segment");
             }
-            uint8_t sk[80]; kd_segkey(&kd, ck, i, sk);
+            uint8_t sk[80]; kd_segkey_prk(prkck, i, kd.ks, sk);
             uint8_t *seg = NULL; size_t segl = 0;
             int rc = dec_ver(sk, kd.ks, data, csz, NULL, 0,
                              sms + 32 * (size_t)i, &seg, &segl);
@@ -1586,7 +1618,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     if (has_sender) { memcpy(info + il, sender96, 65); il += 65; }
     if (has_recip) { ec_x962(&recip, info + il); il += 65; }
     if (has_spub) { ec_x962(&spub, info + il); il += 65; }
-    KD kd; kd.ks = ks;
+    KD kd; kd.ks = ks; kd.prk0_ok = 0;
     hkdf(symkey, symlen, info, il, kdsalt, 32, kd.main, 32);
 
     if (o->nmacs && (o->nmacs_len % 32)) return fail("nmacs must be 32B multiples");
@@ -1633,7 +1665,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     size_t padlen = padq ? (padq - (padstart % padq)) % padq : 0;
     size_t arc = padstart + padlen;
     uint8_t padkey[32];
-    hkdf(kd.main, 32, (uint8_t *)"AEA_PAK", 7, NULL, 0, padkey, 32);
+    hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
     uint8_t *pad = NULL;
     if (padlen) {
         pad = malloc(padlen);
@@ -1649,6 +1681,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         uint8_t *sh; uint8_t nmac[32]; uint8_t *sms;
         uint8_t **segp; size_t *segn; size_t nsegc;
         uint8_t *tab; /* cluster table; header tag computed in reverse pass */
+        uint8_t ck[32]; /* stored forward; reused in reverse pass (AE-13) */
     } cluster;
     cluster *cls = calloc(ncl ? ncl : 1, sizeof *cls);
     uint8_t cmacA[32]; int have_cmac = 0;
@@ -1676,6 +1709,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
             }
             memcpy(sms, o->smacs + 32 * segper * cix, 32 * segper);
         }
+        uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
         size_t bj = 0; int bad = 0;
         for (size_t i = 0; i < segper; i++) {
             size_t gi = base + i;
@@ -1690,7 +1724,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
                 const uint8_t *plain = data + off;
                 const uint8_t *stdp = stored[gi] ? stored[gi] : plain;
                 size_t stdl = stored[gi] ? storedl[gi] : pl;
-                uint8_t sk[80]; kd_segkey(&kd, ck, (uint32_t)i, sk);
+                uint8_t sk[80]; kd_segkey_prk(prkck, (uint32_t)i, kd.ks, sk);
                 uint8_t ckout[32]; size_t cklen = 0;
                 uint8_t *encd = NULL; size_t el = 0; uint8_t tag[32];
                 if (cksum(ckalg, plain, pl, ckout, &cklen) ||
@@ -1725,6 +1759,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         } else memset(nmac, 0, 32); /* placeholder; reverse pass fills */
         memset(chk, 0, 80);
         cls[cix].sh = NULL; memcpy(cls[cix].nmac, nmac, 32);
+        memcpy(cls[cix].ck, ck, 32);
         cls[cix].sms = sms; cls[cix].segp = segp; cls[cix].segn = segn;
         cls[cix].nsegc = nblobs; cls[cix].tab = tab;
     }
@@ -1734,7 +1769,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     if (stage == 0 && ncl > 0) {
         uint8_t next[32];
         for (size_t r = ncl; r-- > 0;) {
-            uint8_t ck[32]; kd_clustkey(&kd, (uint32_t)r, ck);
+            uint8_t ck[32]; memcpy(ck, cls[r].ck, 32);
             uint8_t chk[80]; kd_chek(&kd, ck, chk);
             uint8_t nmac[32];
             if (o->nmacs) memcpy(nmac, cls[r].nmac, 32);
@@ -2526,9 +2561,16 @@ static int need_arg(int i, int argc, const char *flag) {
     return 0;
 }
 static uint8_t *read_stdin_all(size_t *n) {
-    buf b = {0}; uint8_t tmp[65536]; size_t r;
-    while ((r = fread(tmp, 1, sizeof tmp, stdin)) > 0)
+    buf b = {0};
+    struct stat st;
+    if (fstat(0, &st) == 0 && st.st_size > 0)
+        breserve_soft(&b, (size_t)st.st_size);
+    uint8_t tmp[65536]; size_t r; int first = 1;
+    while ((r = fread(tmp, 1, sizeof tmp, stdin)) > 0) {
+        if (first && b.cap == 0) breserve_soft(&b, r * 8);
+        first = 0;
         if (bput(&b, tmp, r)) { bfree(&b); return NULL; }
+    }
     *n = b.n; return b.p ? b.p : (uint8_t *)calloc(1, 1);
 }
 /* value of --flag (supports --flag=x and --flag x). Returns NULL if absent. */
@@ -2786,11 +2828,36 @@ static int do_id(int argc, char **argv) {
         else { char m[160]; snprintf(m, sizeof m, "unrecognized arguments: %s", argv[i]); return usage_err(m); }
     }
     if (!in) return usage_err("the following arguments are required: -i");
-    uint8_t *blob = NULL; size_t bl = 0;
-    if (read_all(in, &blob, &bl)) { fprintf(stderr, "aead: %s\n", aead_err); return 1; }
-    uint8_t d[32];
-    if (aead_id(blob, bl, d)) { fprintf(stderr, "aead: %s\n", aead_err); free(blob); return 1; }
-    free(blob);
+    FILE *f = fopen(in, "rb");
+    if (!f) { fail("cannot open %s", in); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
+    uint8_t hdr12[12];
+    if (fread(hdr12, 1, 12, f) != 12 || memcmp(hdr12, "AEA1", 4)) {
+        fclose(f); fail("bad magic");
+        fprintf(stderr, "aead: %s\n", aead_err); return 1;
+    }
+    int prof = hdr12[4] | (hdr12[5] << 8) | (hdr12[6] << 16);
+    if (prof < 0 || prof > 5) {
+        fclose(f); fail("bad profile");
+        fprintf(stderr, "aead: %s\n", aead_err); return 1;
+    }
+    uint32_t asz = get32le(hdr12 + 8);
+    size_t need = 12 + (size_t)asz + SSZ[prof] + PSZ[prof] + 144;
+    CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx); CC_SHA256_Update(&ctx, hdr12, 12);
+    size_t remaining = need - 12; uint8_t chunk[65536]; int trunc = 0;
+    while (remaining > 0) {
+        size_t want = remaining < sizeof chunk ? remaining : sizeof chunk;
+        size_t got = fread(chunk, 1, want, f);
+        if (got == 0) { trunc = 1; break; }
+        CC_SHA256_Update(&ctx, chunk, (CC_LONG)got);
+        remaining -= got;
+        if (got < want) { trunc = 1; break; }
+    }
+    fclose(f);
+    if (trunc) {
+        fail("truncated prologue");
+        fprintf(stderr, "aead: %s\n", aead_err); return 1;
+    }
+    uint8_t d[32]; CC_SHA256_Final(d, &ctx);
     for (int i = 0; i < 32; i++) printf("%02x", d[i]);
     printf("\n");
     return 0;
