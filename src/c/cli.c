@@ -543,13 +543,14 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
     }
     if (!memcmp(magic, "pbzx", 4)) {
         lzma_stream zs = LZMA_STREAM_INIT;
-        size_t cap = unc ? (size_t)unc : 1, have = 0;
         /* hard cap like aad.c unc+1: a valid stream emits exactly unc
          * bytes, so reaching unc+1 without STREAM_END proves corrupt.
          * Bounds growth (no wrap, no OOM spiral) and detects
-         * over-decode. */
+         * over-decode. Presize to the cap: starting at unc forced an
+         * exact-fit realloc after the last valid byte. */
         size_t lim = (unc < (unsigned long long)(size_t)-1) ?
                      (size_t)unc + 1 : (size_t)-1;
+        size_t cap = lim, have = 0;
         if (lzma_stream_decoder(&zs, UINT64_MAX, 0) != LZMA_OK) {
             *fail = 1;
             return NULL;
@@ -647,7 +648,7 @@ static int parse_chain(const uint8_t *data, size_t len, Blob *inner,
     static const char *known[] = {"pbze", "pbz4", "pbzm",
                                   "pbzb", "pbzx", "pbzz"};
     uint64_t bsize, raw, pay;
-    size_t off, ki;
+    size_t off, ki, icap = 0;
     int ok;
     inner->p = NULL;
     inner->n = 0;
@@ -664,6 +665,7 @@ static int parse_chain(const uint8_t *data, size_t len, Blob *inner,
             return -1;
         memcpy(inner->p, data, len);
         inner->n = len;
+        icap = len;
         return 0;
     }
     if (len < 12) {
@@ -739,12 +741,20 @@ static int parse_chain(const uint8_t *data, size_t len, Blob *inner,
             return 0;
         }
         if (have) {
-            uint8_t *no = realloc(inner->p, inner->n + have);
-            if (!no) {
-                free(blk);
-                return -1;
+            /* doubling capacity (was exact-fit realloc per block) */
+            if (inner->n + have > icap) {
+                size_t nc = icap ? icap : 8192;
+                uint8_t *no;
+                while (nc < inner->n + have)
+                    nc *= 2;
+                no = realloc(inner->p, nc);
+                if (!no) {
+                    free(blk);
+                    return -1;
+                }
+                inner->p = no;
+                icap = nc;
             }
-            inner->p = no;
             memcpy(inner->p + inner->n, blk, have);
             inner->n += have;
         }
@@ -937,6 +947,10 @@ static int cmd_aar_list(int argc, char **argv) {
     int mid = 0, rc = 1;
     if (argc != 1 || argv[0][0] == '-')
         return die_msg("usage: aae-cli aar-list IN.aar");
+    {
+        static char list_obuf[65536];
+        (void)setvbuf(stdout, list_obuf, _IOFBF, sizeof list_obuf);
+    }
     if (!file_exists(argv[0])) {
         char m2[8192];
         snprintf(m2, sizeof m2, "missing: %s", argv[0]);
