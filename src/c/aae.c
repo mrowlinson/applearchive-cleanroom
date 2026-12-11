@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/attr.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 #include <zlib.h>
@@ -1084,6 +1085,69 @@ static int thr_resolve(long given) {
     return (int)n;
 }
 
+/* ---- thread RAM budget (ram-advice #3/#7/(c); P0 /usr/bin/time -l
+ * peak-footprint deltas, per_job=(FP(T)-FP(1))/(Tact-1), Tact =
+ * workers with a block; mixed64 T=8 used as max, text10m lzma 4m
+ * counted 44.9MiB over 3 blocks vs mixed64 56.7MiB over 8).
+ * per_job bytes = A + B*blocksize:
+ *   lzma   A=44MiB B=3.2 (meas mixed 1m 27.2 / 4m 56.7 / 16m 94.7
+ *          at Tact 8/8/4-large+tail; pred 47.2/56.8/95.2)
+ *   lzfse  A=2MiB  B=1.0 (meas 2.73/5.02/16.93; pred 3/6/18)
+ *   zlib   A=1MiB  B=1.0 (meas 1.72/4.51/16.44; pred 2/5/17)
+ *   lz4    A=1MiB  B=1.0 (meas 1.80/4.56/16.16; pred 2/5/17)
+ *   raw    A=1MiB  B=1.0 (payload aliases the input slot)
+ *   lzraven/lzbitmap A=4MiB B=2.0 (not in P0; rarely binds)
+ * fixed_est=32MiB (measured FP(1)-per_job(4m) is 1.1..4.7MiB;
+ * cushion covers producer/writer/runtime variance).
+ * budget: env AAE_MEMBUDGET_MB (MiB, test override) wins; else
+ * min(512MiB, hw.memsize/4) via sysctlbyname. Effective threads
+ * = min(requested, max(1,(budget-fixed_est)/per_job)); the slot
+ * queue q follows effective threads in stream_create, so in-flight
+ * blocks are bounded by the same cap. Output bytes never depend
+ * on the effective count (index-ordered blocks). */
+static uint64_t mem_budget_bytes(void) {
+    const char *env = getenv("AAE_MEMBUDGET_MB");
+    if (env && *env) {
+        char *e = NULL;
+        unsigned long long v = strtoull(env, &e, 10);
+        if (e != env && e && !*e && v > 0 && v <= (0xFFFFFFFFFFFFULL))
+            return (uint64_t)v << 20;
+    }
+    uint64_t mem = 0;
+    size_t len = sizeof mem;
+    if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) != 0 || !mem)
+        return (uint64_t)512 << 20;
+    uint64_t b = mem / 4;
+    uint64_t cap = (uint64_t)512 << 20;
+    return b < cap ? b : cap;
+}
+
+static uint64_t per_job_bytes(alg_kind ak, size_t blocksize) {
+    uint64_t a_mib, b_tenths;
+    switch (ak) {
+    case ALG_LZMA: a_mib = 44; b_tenths = 32; break;
+    case ALG_LZFSE: a_mib = 2; b_tenths = 10; break;
+    case ALG_ZLIB: a_mib = 1; b_tenths = 10; break;
+    case ALG_LZ4: a_mib = 1; b_tenths = 10; break;
+    case ALG_LZRAVEN: a_mib = 4; b_tenths = 20; break;
+    case ALG_LZBITMAP: a_mib = 4; b_tenths = 20; break;
+    default: a_mib = 1; b_tenths = 10; break; /* raw */
+    }
+    return (a_mib << 20) + (b_tenths * (uint64_t)blocksize) / 10;
+}
+
+static int thr_budget_cap(int treq, alg_kind ak, size_t blocksize) {
+    uint64_t budget, per, fixed_est = (uint64_t)32 << 20, allow;
+    if (treq <= 1) return treq;
+    budget = mem_budget_bytes();
+    if (budget <= fixed_est) return 1;
+    per = per_job_bytes(ak, blocksize);
+    allow = (budget - fixed_est) / per;
+    if (allow < 1) return 1;
+    if (allow >= (uint64_t)treq) return treq;
+    return (int)allow;
+}
+
 static void slot_fail_malloc(slot *sl) {
     sl->fail = 1;
     snprintf(sl->err, sizeof sl->err, "malloc: %s", strerror(ENOMEM));
@@ -1688,7 +1752,10 @@ int ae_main(int argc, char **argv) {
     size_t est = entry_overhead(0, &st0, 'D');
     size_walk(src, g_root_len, "", 0, &est);
     FILE *tf = make_temp(dst);
-    stream *st = stream_create(ak, magic, block, thr_resolve(thr_given), tf);
+    stream *st = stream_create(ak, magic, block,
+                               thr_budget_cap(thr_resolve(thr_given), ak,
+                                              block),
+                               tf);
     encode_entry(st, &sc, "", 0, &st0, 'D');
     walk(st, &sc, src, g_root_len, "", 0);
     free(sc.h.p);
