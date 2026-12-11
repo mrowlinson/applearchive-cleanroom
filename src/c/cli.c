@@ -21,7 +21,7 @@
 #define _DARWIN_C_SOURCE 1
 #include <compression.h>
 #include <errno.h>
-#include <fcntl.h>
+#include <limits.h>
 #include <lzma.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,6 +42,14 @@ int aead_main(int argc, char **argv);
 
 static const char *SUPPORTED_ALGS = "raw,lzfse,zlib,lzma,lz4,lzraven,lzbitmap";
 
+#define CLI_ARRAYLEN(a) (sizeof(a) / sizeof((a)[0]))
+#define CLI_BLOCK_MAX (128LL * 1024 * 1024)
+#define LIST_SOFT_MIN 262144ULL
+#define LIST_CLAIM_CAP (8u * 1024u * 1024u)
+#define MSG_BUF 8192
+#define CLI_PATHBUF 8192
+#define SKIP_CAP (ULLONG_MAX / 4ULL)
+
 static int die_msg(const char *msg) {
     fprintf(stderr, "aae-cli: %s\n", msg);
     return 2;
@@ -59,8 +67,11 @@ static int parse_kv(int argc, char **argv, Opt *opts, int nopts,
                     char *errbuf, size_t errlen) {
     char **pos = malloc((size_t)(argc + 1) * sizeof *pos);
     int npos = 0, i = 0;
-    if (!pos)
+    if (!pos) {
+        if (errbuf != NULL && errlen > 0)
+            snprintf(errbuf, errlen, "out of memory");
         return -2;
+    }
     while (i < argc) {
         const char *a = argv[i];
         if (!strcmp(a, "--")) {
@@ -109,12 +120,12 @@ static const char *opt_val(Opt *opts, int nopts, const char *name) {
 
 static int mkdir_p(const char *path) {
     /* mkdir -p (parents, exist_ok). Returns 0 ok, -1 fail. */
-    char tmp[8192];
+    char tmp[CLI_PATHBUF];
     size_t n = strlen(path);
     if (n == 0 || n >= sizeof tmp)
         return -1;
     memcpy(tmp, path, n + 1);
-    if (tmp[n - 1] == '/')
+    if (n > 1 && tmp[n - 1] == '/')
         tmp[n - 1] = '\0';
     for (char *p = tmp + 1; *p; p++) {
         if (*p == '/') {
@@ -138,14 +149,18 @@ static int file_exists(const char *p) {
 
 static int cmd_probe(int argc, char **argv, const char *self) {
     struct utsname u;
-    char date[32];
+    char date[32] = "1970-01-01T00:00:00Z";
     time_t now;
+    struct tm *tmv;
     (void)argv;
     if (argc != 0)
         return die_msg("usage: aae-cli probe");
-    uname(&u);
+    memset(&u, 0, sizeof u);
+    (void)uname(&u);
     now = time(NULL);
-    strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%SZ", gmtime(&now));
+    tmv = gmtime(&now);
+    if (tmv != NULL)
+        (void)strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%SZ", tmv);
     printf("backend=impl-unified(aae-cli-c)\n");
     printf("date_utc=%s\n", date);
     printf("os=%s\n", u.sysname);
@@ -160,14 +175,16 @@ static int cmd_probe(int argc, char **argv, const char *self) {
 static int valid_alg(const char *a) {
     static const char *k[] = {"raw",    "lzfse", "zlib", "lzma",
                               "lz4",    "lzraven", "lzbitmap"};
-    for (size_t i = 0; i < 7; i++) {
+    for (size_t i = 0; i < CLI_ARRAYLEN(k); i++) {
         if (!strcmp(a, k[i]))
             return 1;
     }
     return 0;
 }
 
-/* encode.py parse_size: ^([0-9]+)([bkmg]?)$ lowercase only. -1 = no match. */
+/* encode.py parse_size: ^([0-9]+)([bkmg]?)$ lowercase only. -1 = reject
+ * (no match or out of range; the sole caller maps both to one message). */
+#define ENC_SIZE60_CAP 0xFFFFFFFFFFFFFFFULL /* 2^60 - 1 */
 static long long parse_size_enc(const char *s) {
     size_t n = strlen(s), i = 0;
     unsigned long long v = 0;
@@ -175,8 +192,8 @@ static long long parse_size_enc(const char *s) {
         return -1;
     while (i < n && s[i] >= '0' && s[i] <= '9') {
         v = v * 10 + (unsigned)(s[i] - '0');
-        if (v > 0xFFFFFFFFFFFFFFFULL)
-            return -2;
+        if (v > ENC_SIZE60_CAP)
+            return -1;
         i++;
     }
     if (i == 0)
@@ -194,12 +211,12 @@ static long long parse_size_enc(const char *s) {
             default: return -1;
             }
         }
-        if (v > 0xFFFFFFFFFFFFFFFFULL / m)
-            return -2;
+        if (v > UINT64_MAX / m)
+            return -1;
         v *= m;
     }
-    if (v > 0x7FFFFFFFFFFFFFFFULL)
-        return -2;
+    if (v > (unsigned long long)INT64_MAX)
+        return -1;
     return (long long)v;
 }
 
@@ -207,7 +224,7 @@ static long long parse_size_enc(const char *s) {
  * returns 1 with the honest marker on refusal-class inputs, but the CLI
  * contract reserves 1 for operation failures and 2 for usage/harness-level
  * errors — the same wrap proto/encode.py callers get via SystemExit
- * (src/aae-cli:117-130). Success passes through (exit 0, stderr forwarded
+ * (mirrored by encap_emit_wrap below). Success passes through (exit 0, stderr forwarded
  * verbatim). In-process: stderr redirected to an anonymous temp file for
  * the call, capture read back after. ae_main also exits directly on some
  * paths (die()/parse_size in aae.c, out of this file's territory), so an
@@ -255,10 +272,10 @@ static char *encap_read_back(FILE *tmp, size_t *capn_out) {
             cap = nn;
             capc = nc;
         }
-        if (capn + (size_t)n + 1 <= capc) {
-            memcpy(cap + capn, t, (size_t)n);
-            capn += (size_t)n;
-        }
+        /* Invariant: capc >= capn+n+1 here (ensured above, or the
+         * grow-or-break already dropped this chunk and the rest). */
+        memcpy(cap + capn, t, (size_t)n);
+        capn += (size_t)n;
     }
     *capn_out = capn;
     return cap;
@@ -289,11 +306,11 @@ static int run_encode_capture(int argc, char **argv, const char *alg) {
     char *cap;
     size_t capn;
     if (!tmp)
-        return ae_main(argc, argv); /* fallback: direct */
+        goto fallback;
     saved = dup(STDERR_FILENO);
     if (saved < 0) {
         fclose(tmp);
-        return ae_main(argc, argv); /* fallback: direct */
+        goto fallback;
     }
     if (!g_encap_registered) {
         atexit(encap_on_exit);
@@ -310,7 +327,7 @@ static int run_encode_capture(int argc, char **argv, const char *alg) {
         g_encap_saved = -1;
         close(saved);
         fclose(tmp);
-        return ae_main(argc, argv); /* fallback: direct */
+        goto fallback;
     }
     rc = ae_main(argc, argv);
     g_encap_armed = 0;
@@ -331,25 +348,56 @@ static int run_encode_capture(int argc, char **argv, const char *alg) {
     encap_emit_wrap(cap, capn, alg);
     free(cap);
     return 2;
+fallback: /* direct: capture setup failed */
+    return ae_main(argc, argv);
+}
+
+typedef struct {
+    char **v;
+    int n, cap;
+    int oom;
+} Argv;
+
+/* Returns 0 ok, -1 on OOM (a->oom set; caller checks once after the
+ * push chain and dies with a message instead of exiting silently). */
+static int av_push(Argv *a, char *s) {
+    if (a->n + 1 >= a->cap) {
+        int nc = a->cap ? a->cap * 2 : 32;
+        char **nv = realloc(a->v, (size_t)nc * sizeof *nv);
+        if (!nv) {
+            a->oom = 1;
+            return -1;
+        }
+        a->v = nv;
+        a->cap = nc;
+    }
+    a->v[a->n++] = s;
+    return 0;
+}
+
+static void av_opt(Argv *a, const char *flag, const char *val) {
+    if (val) {
+        (void)av_push(a, (char *)flag);
+        (void)av_push(a, (char *)val);
+    }
 }
 
 static int cmd_aar_encode(int argc, char **argv) {
-    /* No flags table: opts are initialized inline above (the old table
-     * was never read; removed rather than wired). */
+    /* Opts initialized inline in the declaration below. */
     Opt opts[3] = {{"--alg", NULL}, {"--block", NULL}, {"--threads", NULL}};
-    char err[1024], m[8192];
+    const int nflags = CLI_ARRAYLEN(opts);
+    char err[1024], m[MSG_BUF];
     char **pos = NULL;
     int npos = 0, r;
     const char *alg, *blk, *thr, *src, *dst;
-    char *args[10];
-    int na = 0;
-    r = parse_kv(argc, argv, opts, 3, &pos, &npos, err, sizeof err);
+    Argv a = {NULL, 0, 0, 0};
+    r = parse_kv(argc, argv, opts, nflags, &pos, &npos, err, sizeof err);
     if (r != 0) {
         snprintf(m, sizeof m, "aar-encode: %s", err);
         free(pos);
         return die_msg(m);
     }
-    alg = opt_val(opts, 3, "alg");
+    alg = opt_val(opts, nflags, "alg");
     if (!alg)
         alg = "raw";
     if (!valid_alg(alg)) {
@@ -366,14 +414,14 @@ static int cmd_aar_encode(int argc, char **argv) {
     }
     src = pos[0];
     dst = pos[1];
-    blk = opt_val(opts, 3, "block");
+    blk = opt_val(opts, nflags, "block");
     if (blk) {
         /* Canonical refusal (contract refusal-exit-2): any unparsable
          * (non-lowercase-set) or out-of-range value exits 2 with the
          * message "invalid block size: <val>" (raw val), matching the
          * Python-fixed text exactly. No backend pass-through. */
         long long v = parse_size_enc(blk);
-        if (v < 1 || v > 134217728) {
+        if (v < 1 || v > CLI_BLOCK_MAX) {
             snprintf(m, sizeof m,
                      "aar-encode --alg %s: invalid block size: %s",
                      alg, blk);
@@ -381,34 +429,39 @@ static int cmd_aar_encode(int argc, char **argv) {
             return die_msg(m);
         }
     }
-    thr = opt_val(opts, 3, "threads");
-    args[na++] = "aae";
-    args[na++] = (char *)src;
-    args[na++] = (char *)dst;
-    args[na++] = "--alg";
-    args[na++] = (char *)alg;
-    if (blk) {
-        args[na++] = "--block";
-        args[na++] = (char *)blk;
-    }
-    if (thr) {
-        args[na++] = "--threads";
-        args[na++] = (char *)thr;
-    }
-    args[na] = NULL;
+    thr = opt_val(opts, nflags, "threads");
+    (void)av_push(&a, "aae");
+    (void)av_push(&a, (char *)src);
+    (void)av_push(&a, (char *)dst);
+    (void)av_push(&a, "--alg");
+    (void)av_push(&a, (char *)alg);
+    av_opt(&a, "--block", blk);
+    av_opt(&a, "--threads", thr);
+    (void)av_push(&a, NULL);
     free(pos);
-    if (!strcmp(alg, "lzraven") || !strcmp(alg, "lzbitmap"))
-        return run_encode_capture(na, args, alg);
-    return ae_main(na, args);
+    if (a.oom) {
+        free(a.v);
+        return die_msg("aar-encode: out of memory");
+    }
+    if (!strcmp(alg, "lzraven") || !strcmp(alg, "lzbitmap")) {
+        int rc = run_encode_capture(a.n - 1, a.v, alg);
+        free(a.v);
+        return rc;
+    }
+    {
+        int rc = ae_main(a.n - 1, a.v);
+        free(a.v);
+        return rc;
+    }
 }
 
 /* ---------- aar-decode ---------- */
 
 static int cmd_aar_decode(int argc, char **argv) {
     const char *src = NULL, *dst = NULL, *thr = NULL;
-    char m[8192];
-    char *args[6];
-    int na = 0, i, npos = 0;
+    char m[MSG_BUF];
+    Argv a = {NULL, 0, 0, 0};
+    int i, npos = 0;
     const char *pos[2];
     for (i = 0; i < argc; i++) {
         const char *a = argv[i];
@@ -438,26 +491,31 @@ static int cmd_aar_decode(int argc, char **argv) {
         snprintf(m, sizeof m, "cannot mkdir: %s", dst);
         return die_msg(m);
     }
-    args[na++] = "aad";
-    args[na++] = (char *)src;
-    args[na++] = (char *)dst;
-    if (thr) {
-        args[na++] = "--threads";
-        args[na++] = (char *)thr;
+    (void)av_push(&a, "aad");
+    (void)av_push(&a, (char *)src);
+    (void)av_push(&a, (char *)dst);
+    av_opt(&a, "--threads", thr);
+    (void)av_push(&a, NULL);
+    if (a.oom) {
+        free(a.v);
+        return die_msg("aar-decode: out of memory");
     }
-    args[na] = NULL;
-    return aad_main(na, args);
+    {
+        int rc = aad_main(a.n - 1, a.v);
+        free(a.v);
+        return rc;
+    }
 }
 
 /* ---------- aar-list: pure C reparse (proto/aad.py PAT walk) ---------- */
 
-/* Claimed-decoded routing for aar-list (ram-advice #1/#9): the list
- * path already streams block-by-block at every size (IO-07), so the
- * >8MiB claimed rule selects only the pbzx presize cap in dec_block;
- * the buffered-to-live flush stays gated on ACTUAL decoded bytes
- * (>=262144) exactly as before, preserving hard-failure discard
- * semantics and stdout bytes at every size. */
-static int list_claim_big;
+/* Claimed-decoded routing for aar-list: the list path streams
+ * block-by-block at every size, so the pbzx presize cap passed to
+ * dec_block (LIST_CLAIM_CAP, applied unconditionally there) is the
+ * only claimed-size effect; the buffered-to-live switch stays
+ * gated on ACTUAL decoded bytes (>= LIST_SOFT_MIN) exactly as
+ * before, preserving hard-failure discard semantics and stdout
+ * bytes at every size. */
 
 static const char STREAM_TAIL[] =
     "Extraction failed\nextract failedError 0xbd011800\nNo more data\n"
@@ -489,7 +547,8 @@ static void t1_msg(char *b, size_t n, const char *code, const char *msg,
 
 /* decode one block payload -> malloc'd bytes (NULL + *fail=1 on failure). */
 static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
-                          unsigned long long unc, size_t *outlen, int *fail) {
+                          unsigned long long unc, size_t *outlen, int *fail,
+                          size_t presize_cap, uint8_t **scr_io) {
     uint8_t *out;
     *fail = 0;
     if (comp == unc) {
@@ -538,19 +597,18 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
     }
     if (!memcmp(magic, "pbzx", 4)) {
         lzma_stream zs = LZMA_STREAM_INIT;
-        /* hard cap like aad.c unc+1: a valid stream emits exactly unc
+        /* hard cap like src/aad.c decode_into_acc unc+1: a valid stream emits exactly unc
          * bytes, so reaching unc+1 without STREAM_END proves corrupt.
          * Bounds growth (no wrap, no OOM spiral) and detects
          * over-decode. Presize to the cap: starting at unc forced an
          * exact-fit realloc after the last valid byte. */
         size_t lim = (unc < (unsigned long long)(size_t)-1) ?
                      (size_t)unc + 1 : (size_t)-1;
-        /* Claimed-big archives: presize at most 8MiB and let the loop
-         * below grow by actual output (geometric, capped at lim);
-         * small-claimed lists keep the exact base presize. */
-        size_t cap = (list_claim_big &&
-                      lim > (size_t)(8u * 1024u * 1024u))
-                         ? (size_t)(8u * 1024u * 1024u)
+        /* Presize at most presize_cap and let the loop below grow
+         * by actual output (geometric, capped at lim); allocation
+         * sizing only, output bytes identical at every size. */
+        size_t cap = (presize_cap != 0 && presize_cap < lim)
+                         ? presize_cap
                          : lim, have = 0;
         if (lzma_stream_decoder(&zs, UINT64_MAX, 0) != LZMA_OK) {
             *fail = 1;
@@ -608,19 +666,26 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
     }
     if (!memcmp(magic, "pbze", 4)) {
         size_t dstn = (size_t)unc + 1;
-        size_t scrn = compression_decode_scratch_buffer_size(COMPRESSION_LZFSE);
         uint8_t *dst = malloc(dstn ? dstn : 1);
-        uint8_t *scr = malloc(scrn ? scrn : 1);
         size_t got;
-        if (!dst || !scr) {
-            free(dst);
-            free(scr);
+        if (!dst) {
             *fail = 1;
             return NULL;
         }
-        got = compression_decode_buffer(dst, dstn, pay, comp, scr,
+        /* Reuse the caller-cached scratch across blocks (one
+         * allocation per list, freed by the caller at list end). */
+        if (*scr_io == NULL) {
+            size_t scrn =
+                compression_decode_scratch_buffer_size(COMPRESSION_LZFSE);
+            *scr_io = malloc(scrn ? scrn : 1);
+            if (*scr_io == NULL) {
+                free(dst);
+                *fail = 1;
+                return NULL;
+            }
+        }
+        got = compression_decode_buffer(dst, dstn, pay, comp, *scr_io,
                                         COMPRESSION_LZFSE);
-        free(scr);
         if (got == unc && unc) {
             *outlen = got;
             return dst;
@@ -642,62 +707,48 @@ static uint64_t rd64be(const uint8_t *p) {
     return v;
 }
 
-static int uint_w(uint8_t st) {
-    if (st == '1')
-        return 1;
-    if (st == '2')
-        return 2;
-    if (st == '4')
-        return 4;
-    if (st == '8')
-        return 8;
-    return 0;
+/* Width of one entry value by subtype char, mirroring src/aad.c
+ * entry_val_len: '*'=0, uint 1/2/4/8, blob prefix 2/4/8 (*is_blob;
+ * the value is a little-endian length counted into the skip total),
+ * hash 4/20/32/48/64 and ts 8/12 (*hasval: fixed-width value bytes
+ * a PAT entry records). 'P' returns -2 (variable: 2-byte LE length
+ * then that many bytes); unknown subtype returns -1. */
+static int val_width(uint8_t st, int *is_blob, int *hasval) {
+    *is_blob = 0;
+    *hasval = 0;
+    switch (st) {
+    case '*': return 0;
+    case '1': return 1;
+    case '2': return 2;
+    case '4': return 4;
+    case '8': return 8;
+    case 'A': *is_blob = 1; return 2;
+    case 'B': *is_blob = 1; return 4;
+    case 'C': *is_blob = 1; return 8;
+    case 'F': *hasval = 1; return 4;
+    case 'G': *hasval = 1; return 20;
+    case 'H': *hasval = 1; return 32;
+    case 'I': *hasval = 1; return 48;
+    case 'J': *hasval = 1; return 64;
+    case 'S': *hasval = 1; return 8;
+    case 'T': *hasval = 1; return 12;
+    case 'P': return -2;
+    default: return -1;
+    }
 }
 
-static int blob_w(uint8_t st) {
-    if (st == 'A')
-        return 2;
-    if (st == 'B')
-        return 4;
-    if (st == 'C')
-        return 8;
-    return 0;
-}
-
-static int hash_l(uint8_t st) {
-    if (st == 'F')
-        return 4;
-    if (st == 'G')
-        return 20;
-    if (st == 'H')
-        return 32;
-    if (st == 'I')
-        return 48;
-    if (st == 'J')
-        return 64;
-    return 0;
-}
-
-static int ts_l(uint8_t st) {
-    if (st == 'S')
-        return 8;
-    if (st == 'T')
-        return 12;
-    return 0;
-}
-
-/* IO-07: streaming list parser. Decoded inner bytes are fed block by
+/* Streaming list parser. Decoded inner bytes are fed block by
  * block; headers are accumulated (<=64KiB) and parsed complete, blob
  * bytes are counted past, and the first PAT line per item is emitted.
  * Lines go to a memory buffer until the chain outcome is known to
- * print (clean end, or decoded >= 262144 where any later chain
- * failure is the soft/blob flavor that prints the decoded prefix,
- * exactly as the old whole-inner walk did); from then on lines go
- * straight to stdout as items complete. Hard chain failures before
- * that threshold discard the buffer: no stdout, same stanza bytes,
- * same rc - error precedence of the old parse_chain path preserved.
- * At true stream end a mid-blob item emits its PAT (old parse_one_hdr
- * return-2 short item); a mid-header item is discarded (return 1). */
+ * print (clean end, or decoded >= LIST_SOFT_MIN where any later
+ * chain failure is the soft/blob flavor that prints the decoded
+ * prefix, exactly as the former whole-inner walk did); from then
+ * on lines go straight to stdout as items complete. Hard chain
+ * failures before that threshold discard the buffer: no stdout,
+ * same stanza bytes, same rc. At true stream end a mid-blob item
+ * emits its PAT (the former whole-header parser's return-2 short
+ * item); a mid-header item is discarded (return 1). */
 typedef struct {
     unsigned char hdr[65536];
     size_t hdrlen;
@@ -715,6 +766,7 @@ typedef struct {
 static void lp_reset_item(ListParse *lp) {
     lp->state = 0;
     lp->hdrlen = 0;
+    lp->hsize = 0;
     lp->pat_found = 0;
     lp->pat_hasval = 0;
     lp->pat_off = 0;
@@ -754,11 +806,25 @@ static void lp_emit(ListParse *lp) {
     lp->outbuf[lp->outlen++] = '\n';
 }
 
-/* Parse one complete header in lp->hdr[0..hsize). Mirrors the old
- * parse_one_hdr entry walk (bounds, subtypes, first-PAT record, blob
- * total excluding TYP) but with saturating skip count: the old code
- * returned short-item (2) when the blob total ran past the inner end;
- * here the item completes short at stream end (lp_finish). */
+/* Record the first PAT entry of the current item (guarded). */
+static void lp_note_pat(ListParse *lp, const unsigned char *key,
+                        size_t off, int hasval, size_t len) {
+    if (lp->pat_found || memcmp(key, "PAT", 3))
+        return;
+    lp->pat_found = 1;
+    lp->pat_hasval = hasval;
+    if (hasval) {
+        lp->pat_off = off;
+        lp->pat_len = len;
+    }
+}
+
+/* Parse one complete header in lp->hdr[0..hsize). Mirrors the
+ * former whole-header entry walk (bounds, subtypes, first-PAT
+ * record, blob total excluding TYP) but with saturating skip
+ * count: the former code returned short-item (2) when the blob
+ * total ran past the inner end; here the item completes short
+ * at stream end (lp_finish). */
 static void lp_parse_header(ListParse *lp) {
     size_t p = 6, end = lp->hsize;
     unsigned long long skip = 0;
@@ -766,7 +832,7 @@ static void lp_parse_header(ListParse *lp) {
     while (p < end && !bad) {
         uint8_t st;
         const unsigned char *key;
-        int uw, bw, hl, tl;
+        int w, is_blob, hasval;
         if (p + 4 > end) {
             bad = 1;
             break;
@@ -774,74 +840,12 @@ static void lp_parse_header(ListParse *lp) {
         key = lp->hdr + p;
         st = lp->hdr[p + 3];
         p += 4;
-        if (st == '*') {
-            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
-                lp->pat_found = 1;
-                lp->pat_hasval = 0;
-            }
-        } else if ((uw = uint_w(st)) > 0) {
-            if (p + (size_t)uw > end) {
-                bad = 1;
-                break;
-            }
-            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
-                lp->pat_found = 1;
-                lp->pat_hasval = 0;
-            }
-            p += (size_t)uw;
-        } else if ((bw = blob_w(st)) > 0) {
-            unsigned long long bl = 0;
-            int b;
-            if (p + (size_t)bw > end) {
-                bad = 1;
-                break;
-            }
-            for (b = 0; b < bw; b++)
-                bl |= (unsigned long long)lp->hdr[p + b] << (8 * b);
-            p += (size_t)bw;
-            if (!memcmp(key, "TYP", 3)) {
-                if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
-                    lp->pat_found = 1;
-                    lp->pat_hasval = 0;
-                }
-                continue;
-            }
-            if (skip > (unsigned long long)-1 / 4)
-                skip = (unsigned long long)-1 / 4;
-            else {
-                skip += bl;
-                if (skip > (unsigned long long)-1 / 4)
-                    skip = (unsigned long long)-1 / 4;
-            }
-            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
-                lp->pat_found = 1;
-                lp->pat_hasval = 0;
-            }
-        } else if ((hl = hash_l(st)) > 0) {
-            if (p + (size_t)hl > end) {
-                bad = 1;
-                break;
-            }
-            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
-                lp->pat_found = 1;
-                lp->pat_hasval = 1;
-                lp->pat_off = p;
-                lp->pat_len = (size_t)hl;
-            }
-            p += (size_t)hl;
-        } else if ((tl = ts_l(st)) > 0) {
-            if (p + (size_t)tl > end) {
-                bad = 1;
-                break;
-            }
-            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
-                lp->pat_found = 1;
-                lp->pat_hasval = 1;
-                lp->pat_off = p;
-                lp->pat_len = (size_t)tl;
-            }
-            p += (size_t)tl;
-        } else if (st == 'P') {
+        w = val_width(st, &is_blob, &hasval);
+        if (w == -1) {
+            bad = 1;
+            break;
+        }
+        if (w == -2) { /* 'P': 2-byte LE length + bytes */
             uint16_t ln;
             if (p + 2 > end) {
                 bad = 1;
@@ -852,16 +856,33 @@ static void lp_parse_header(ListParse *lp) {
                 bad = 1;
                 break;
             }
-            if (!lp->pat_found && !memcmp(key, "PAT", 3)) {
-                lp->pat_found = 1;
-                lp->pat_hasval = 1;
-                lp->pat_off = p + 2;
-                lp->pat_len = ln;
-            }
+            lp_note_pat(lp, key, p + 2, 1, ln);
             p += 2 + ln;
+        } else if (is_blob) {
+            unsigned long long bl = 0;
+            int b;
+            if (p + (size_t)w > end) {
+                bad = 1;
+                break;
+            }
+            for (b = 0; b < w; b++)
+                bl |= (unsigned long long)lp->hdr[p + b] << (8 * b);
+            p += (size_t)w;
+            if (!memcmp(key, "TYP", 3))
+                continue;
+            /* Saturating add: skip stays <= SKIP_CAP (invariant:
+             * starts 0, only ever assigned SKIP_CAP or a sum the
+             * test proves <= SKIP_CAP), so SKIP_CAP - skip is
+             * exact and the sum can never wrap. */
+            skip = (bl > SKIP_CAP - skip) ? SKIP_CAP : skip + bl;
+            lp_note_pat(lp, key, 0, 0, 0);
         } else {
-            bad = 1;
-            break;
+            if (p + (size_t)w > end) {
+                bad = 1;
+                break;
+            }
+            lp_note_pat(lp, key, p, hasval, (size_t)w);
+            p += (size_t)w;
         }
     }
     if (bad || p != end) {
@@ -879,14 +900,20 @@ static void lp_parse_header(ListParse *lp) {
 
 static void lp_feed(ListParse *lp, const unsigned char *buf, size_t len) {
     while (len && lp->state != 3 && !lp->oom) {
-        if (lp->state == 0) {
-            size_t need = 6 - lp->hdrlen;
+        if (lp->state == 0 || lp->state == 1) {
+            /* Shared take step: state 0 needs the 6-byte item
+             * header, state 1 the rest of the declared header.
+             * Per-item fields were cleared by lp_reset_item at
+             * the previous item's end (calloc for the first). */
+            size_t need = (lp->state == 0 ? (size_t)6
+                                          : (size_t)lp->hsize) -
+                          lp->hdrlen;
             size_t take = need < len ? need : len;
             memcpy(lp->hdr + lp->hdrlen, buf, take);
             lp->hdrlen += take;
             buf += take;
             len -= take;
-            if (lp->hdrlen == 6) {
+            if (lp->state == 0 && lp->hdrlen == 6) {
                 if (memcmp(lp->hdr, "AA01", 4) && memcmp(lp->hdr, "YAA1", 4)) {
                     lp->state = 3;
                     break;
@@ -896,23 +923,13 @@ static void lp_feed(ListParse *lp, const unsigned char *buf, size_t len) {
                     lp->state = 3;
                     break;
                 }
-                lp->pat_found = 0;
-                lp->pat_hasval = 0;
-                lp->skip = 0;
                 if (lp->hsize == 6)
                     lp_parse_header(lp);
                 else
                     lp->state = 1;
-            }
-        } else if (lp->state == 1) {
-            size_t need = (size_t)lp->hsize - lp->hdrlen;
-            size_t take = need < len ? need : len;
-            memcpy(lp->hdr + lp->hdrlen, buf, take);
-            lp->hdrlen += take;
-            buf += take;
-            len -= take;
-            if (lp->hdrlen == lp->hsize)
+            } else if (lp->state == 1 && lp->hdrlen == lp->hsize) {
                 lp_parse_header(lp);
+            }
         } else { /* state 2: skip blob bytes */
             size_t take = lp->skip < (unsigned long long)len
                               ? (size_t)lp->skip
@@ -939,11 +956,24 @@ static int read_exact(FILE *f, unsigned char *buf, size_t n) {
     return 0;
 }
 
-static void lp_flush(ListParse *lp) {
+/* Flush buffered lines to stdout and switch to live mode: from
+ * here lines go straight to stdout as items complete. */
+static void lp_go_live(ListParse *lp) {
     if (lp->outlen)
         fwrite(lp->outbuf, 1, lp->outlen, stdout);
     lp->outlen = 0;
     lp->live = 1;
+}
+
+/* Hard chain failure before the soft threshold: build the t1
+ * stanza for code/msg into err and return the hard flag (1). The
+ * soft path (decoded >= LIST_SOFT_MIN) just breaks with hard=0. */
+static int list_block_fail(char *err, size_t errn, const char *code,
+                           const char *msg) {
+    char m[512];
+    t1_msg(m, sizeof m, code, msg, 0);
+    snprintf(err, errn, "%s", m);
+    return 1;
 }
 
 static int cmd_aar_list(int argc, char **argv) {
@@ -955,9 +985,9 @@ static int cmd_aar_list(int argc, char **argv) {
     ListParse *lp;
     unsigned char *paybuf = NULL;
     size_t paycap = 0;
-    int hard = 0, soft = 0;
+    uint8_t *lzw_scr = NULL;
+    int hard = 0, rc = 0;
     err[0] = 0;
-    list_claim_big = 0;
     if (argc != 1 || argv[0][0] == '-')
         return die_msg("usage: aae-cli aar-list IN.aar");
     {
@@ -970,7 +1000,7 @@ static int cmd_aar_list(int argc, char **argv) {
         if (stat(argv[0], &st) == 0)
             return die_msg("aar-list: cannot read input");
         {
-            char m2[8192];
+            char m2[MSG_BUF];
             snprintf(m2, sizeof m2, "missing: %s", argv[0]);
             return die_msg(m2);
         }
@@ -989,6 +1019,7 @@ static int cmd_aar_list(int argc, char **argv) {
     lp = calloc(1, sizeof *lp);
     if (!lp) {
         fclose(f);
+        fprintf(stderr, "aae-cli: aar-list: out of memory\n");
         return 1;
     }
     if (size == 0) {
@@ -1016,10 +1047,8 @@ static int cmd_aar_list(int argc, char **argv) {
                     break;
             }
             if (ferror(f)) {
-                free(lp->outbuf);
-                free(lp);
-                fclose(f);
-                return die_msg("aar-list: cannot read input");
+                rc = die_msg("aar-list: cannot read input");
+                goto out;
             }
         } else if (size < 12) {
             snprintf(err, sizeof err, "%s", NONSUPP);
@@ -1040,126 +1069,88 @@ static int cmd_aar_list(int argc, char **argv) {
                 snprintf(err, sizeof err, "%s", NONSUPP);
                 hard = 1;
             } else if (read_exact(f, pre + 6, 6) != 0) {
-                free(lp);
-                fclose(f);
-                return die_msg("aar-list: cannot read input");
+                rc = die_msg("aar-list: cannot read input");
+                goto out;
             } else {
                 bsize = rd64be(pre + 4);
-                if (bsize == 0 || bsize > 0x8000000ULL) {
+                if (bsize == 0 || bsize > (uint64_t)CLI_BLOCK_MAX) {
                     snprintf(err, sizeof err, "%s", BSIZE_ERR);
                     hard = 1;
                 } else {
-                    /* Claimed-decoded pre-scan (headers only, payloads
-                     * seeked over): sum of block raw sizes, saturating.
-                     * Stops at the first anomalous header (the main
-                     * loop below reproduces the exact error for it);
-                     * the file is rewound to offset 12 afterwards, so
-                     * stdout/stderr/rc are unchanged at every size. */
-                    {
-                        unsigned long long claimed = 0;
-                        size_t soff = 12;
-                        while (soff < size) {
-                            unsigned char hb[16];
-                            uint64_t raw, pay;
-                            if (soff + 16 > size)
-                                break;
-                            if (fseek(f, (long)soff, SEEK_SET) != 0 ||
-                                read_exact(f, hb, 16) != 0)
-                                break;
-                            raw = rd64be(hb);
-                            pay = rd64be(hb + 8);
-                            if (raw > bsize || pay > bsize ||
-                                soff + 16 + (size_t)pay > size)
-                                break;
-                            claimed = (raw >
-                                       (unsigned long long)-1 - claimed)
-                                          ? (unsigned long long)-1
-                                          : claimed + raw;
-                            soff += 16 + (size_t)pay;
-                        }
-                        list_claim_big =
-                            claimed > (8ULL * 1024ULL * 1024ULL);
-                        if (fseek(f, 12, SEEK_SET) != 0)
-                            list_claim_big = 0;
-                    }
+                    /* No claimed-size pre-scan: the pbzx presize
+                     * cap is applied unconditionally in dec_block
+                     * (LIST_CLAIM_CAP) and its grow loop handles
+                     * small blocks, so stdout/stderr/rc are
+                     * unchanged at every size without rereading
+                     * every block header here. */
                     off = 12;
-                    while (off < size && !hard && !soft) {
-                        int blob = decoded >= 262144;
+                    while (off < size && !hard) {
+                        int blob = decoded >= LIST_SOFT_MIN;
                         unsigned char hb[16];
                         uint64_t raw, pay;
                         size_t comp, have = 0;
                         uint8_t *blk;
                         int fail = 0;
-                        char m[512];
                         if (off + 16 > size) {
-                            if (!blob) {
-                                t1_msg(m, sizeof m, "0x94034400",
-                                       "truncated stream header", 0);
-                                snprintf(err, sizeof err, "%s", m);
-                                hard = 1;
-                            } else
-                                soft = 1;
+                            if (!blob)
+                                hard = list_block_fail(
+                                    err, sizeof err, "0x94034400",
+                                    "truncated stream header");
                             break;
                         }
                         if (read_exact(f, hb, 16) != 0) {
-                            free(paybuf);
-                            free(lp->outbuf);
-                            free(lp);
-                            fclose(f);
-                            return die_msg("aar-list: cannot read input");
+                            rc = die_msg("aar-list: cannot read input");
+                            goto out;
                         }
                         raw = rd64be(hb);
                         pay = rd64be(hb + 8);
                         if (raw > bsize || pay > bsize) {
-                            if (!blob) {
-                                t1_msg(m, sizeof m, "0x94036800",
-                                       "corrupted stream header", 0);
-                                snprintf(err, sizeof err, "%s", m);
-                                hard = 1;
-                            } else
-                                soft = 1;
+                            if (!blob)
+                                hard = list_block_fail(
+                                    err, sizeof err, "0x94036800",
+                                    "corrupted stream header");
                             break;
                         }
                         comp = (size_t)pay;
                         if (off + 16 + comp > size) {
-                            if (!blob) {
-                                t1_msg(m, sizeof m, "0x94036c00",
-                                       "truncated stream payload", 0);
-                                snprintf(err, sizeof err, "%s", m);
-                                hard = 1;
-                            } else
-                                soft = 1;
+                            if (!blob)
+                                hard = list_block_fail(
+                                    err, sizeof err, "0x94036c00",
+                                    "truncated stream payload");
                             break;
                         }
                         if (comp > paycap) {
-                            unsigned char *nb = realloc(paybuf, comp);
+                            /* Geometric growth (doubling, at
+                             * least comp, at most the bsize max)
+                             * instead of exact-fit recopying. */
+                            size_t nc = paycap ? paycap * 2 : 8192;
+                            unsigned char *nb;
+                            if (nc < comp)
+                                nc = comp;
+                            if (nc > (size_t)bsize)
+                                nc = (size_t)bsize;
+                            nb = realloc(paybuf, nc);
                             if (!nb) {
-                                free(paybuf);
-                                free(lp->outbuf);
-                                free(lp);
-                                fclose(f);
-                                return 1;
+                                fprintf(stderr,
+                                        "aae-cli: aar-list: out of memory\n");
+                                rc = 1;
+                                goto out;
                             }
                             paybuf = nb;
-                            paycap = comp;
+                            paycap = nc;
                         }
                         if (read_exact(f, paybuf, comp) != 0) {
-                            free(paybuf);
-                            free(lp->outbuf);
-                            free(lp);
-                            fclose(f);
-                            return die_msg("aar-list: cannot read input");
+                            rc = die_msg("aar-list: cannot read input");
+                            goto out;
                         }
                         blk = dec_block((const char *)pre, paybuf, comp,
-                                        raw, &have, &fail);
+                                        raw, &have, &fail,
+                                        (size_t)LIST_CLAIM_CAP, &lzw_scr);
                         if (!blk) {
-                            if (!blob) {
-                                t1_msg(m, sizeof m, "0x94039800",
-                                       "block decompression failed", 0);
-                                snprintf(err, sizeof err, "%s", m);
-                                hard = 1;
-                            } else
-                                soft = 1;
+                            if (!blob)
+                                hard = list_block_fail(
+                                    err, sizeof err, "0x94039800",
+                                    "block decompression failed");
                             break;
                         }
                         if (have)
@@ -1167,37 +1158,43 @@ static int cmd_aar_list(int argc, char **argv) {
                         free(blk);
                         decoded += have;
                         if (lp->oom) {
-                            free(paybuf);
-                            free(lp->outbuf);
-                            free(lp);
-                            fclose(f);
-                            return 1;
+                            fprintf(stderr,
+                                    "aae-cli: aar-list: out of memory\n");
+                            rc = 1;
+                            goto out;
                         }
-                        if (!lp->live && decoded >= 262144)
-                            lp_flush(lp);
+                        if (!lp->live && decoded >= LIST_SOFT_MIN)
+                            lp_go_live(lp);
                         off += 16 + comp;
                     }
                 }
             }
         }
     }
+out: /* single exit ladder: rc 2 = die_msg sites, rc 1 = hard/OOM */
     fclose(f);
     free(paybuf);
+    free(lzw_scr);
     if (hard) {
         fprintf(stderr, "aae-cli: aar-list: %s\n", err);
         free(lp->outbuf);
         free(lp);
         return 1;
     }
-    (void)soft;
+    if (rc != 0) {
+        free(lp->outbuf);
+        free(lp);
+        return rc;
+    }
     lp_finish(lp);
     if (lp->oom) {
+        fprintf(stderr, "aae-cli: aar-list: out of memory\n");
         free(lp->outbuf);
         free(lp);
         return 1;
     }
     if (!lp->live)
-        lp_flush(lp);
+        lp_go_live(lp);
     free(lp->outbuf);
     free(lp);
     return 0;
@@ -1237,40 +1234,71 @@ static const char *hexval(const char *v, char *buf, size_t n) {
  * positionals, selftest) keep byte-identical behavior. argv[0] is "aeadc"
  * so g_prog bytes match the old exec path. */
 static int cmd_aeadc(int argc, char **argv) {
-    char **a = malloc((size_t)(argc + 2) * sizeof *a);
+    Argv a = {NULL, 0, 0, 0};
     int rc, i;
-    if (!a)
-        return die_msg("aeadc: out of memory");
-    a[0] = "aeadc";
+    (void)av_push(&a, "aeadc");
     for (i = 0; i < argc; i++)
-        a[i + 1] = argv[i];
-    rc = aead_main(argc + 1, a);
-    free(a);
+        (void)av_push(&a, argv[i]);
+    (void)av_push(&a, NULL);
+    if (a.oom) {
+        free(a.v);
+        return die_msg("aeadc: out of memory");
+    }
+    rc = aead_main(a.n - 1, a.v);
+    free(a.v);
     return rc;
 }
 
-typedef struct {
-    char **v;
-    int n, cap;
-} Argv;
-
-static void av_push(Argv *a, char *s) {
-    if (a->n + 1 >= a->cap) {
-        int nc = a->cap ? a->cap * 2 : 32;
-        char **nv = realloc(a->v, (size_t)nc * sizeof *nv);
-        if (!nv)
-            exit(1);
-        a->v = nv;
-        a->cap = nc;
+/* Shared aea-encrypt/aea-decrypt skeleton: fill opts from the flag
+ * table, parse_kv with the "<cmd>: <err>" die wrap, the npos==2
+ * usage die, and the missing-source die (src "-" exempt, reads
+ * stdin backend-side). profile_out non-NULL also requires --profile
+ * and returns its value. Returns 0 ok (pos/npos/profile set) or
+ * the die_msg rc (2) with the message already printed. */
+static int aea_parse(int argc, char **argv, const char **flags,
+                     int nflags, Opt *opts, char ***pos_out,
+                     int *npos_out, const char **profile_out,
+                     const char *cmd, const char *usage) {
+    char err[1024], m[MSG_BUF];
+    char **pos = NULL;
+    int npos = 0, r, i;
+    const char *profile = NULL;
+    for (i = 0; i < nflags; i++) {
+        opts[i].flag = flags[i];
+        opts[i].val = NULL;
     }
-    a->v[a->n++] = s;
+    r = parse_kv(argc, argv, opts, nflags, &pos, &npos, err, sizeof err);
+    if (r != 0) {
+        snprintf(m, sizeof m, "%s: %s", cmd, err);
+        free(pos);
+        return die_msg(m);
+    }
+    if (profile_out != NULL)
+        profile = opt_val(opts, nflags, "profile");
+    if ((profile_out != NULL && !profile) || npos != 2) {
+        free(pos);
+        return die_msg(usage);
+    }
+    if (strcmp(pos[0], "-") && !file_exists(pos[0])) {
+        snprintf(m, sizeof m, "missing: %s", pos[0]);
+        free(pos);
+        return die_msg(m);
+    }
+    *pos_out = pos;
+    *npos_out = npos;
+    if (profile_out != NULL)
+        *profile_out = profile;
+    return 0;
 }
 
-static void av_opt(Argv *a, const char *flag, const char *val) {
-    if (val) {
-        av_push(a, (char *)flag);
-        av_push(a, (char *)val);
-    }
+/* Shared -i/-o tail + NULL terminator for aea-encrypt/decrypt:
+ * "-" src/dst omit the option (backend stdin/stdout). */
+static void av_io_tail(Argv *a, const char *src, const char *dst) {
+    if (strcmp(src, "-"))
+        av_opt(a, "-i", src);
+    if (strcmp(dst, "-"))
+        av_opt(a, "-o", dst);
+    (void)av_push(a, NULL);
 }
 
 static int cmd_aea_encrypt(int argc, char **argv) {
@@ -1280,62 +1308,48 @@ static int cmd_aea_encrypt(int argc, char **argv) {
         "--recipient-pub", "--sign-priv", "--checksum", "--padding",
         "--auth-data", "--auth-data-value", "--auth-data-key"};
     Opt opts[16];
-    char err[1024], hv[8192], m[8192];
+    const int nflags = CLI_ARRAYLEN(flags);
+    char hv[MSG_BUF];
     char **pos = NULL;
-    int npos = 0, r, i, rc;
+    int npos = 0, rc;
     const char *profile, *src, *dst, *k;
-    Argv a = {NULL, 0, 0};
-    for (i = 0; i < 16; i++) {
-        opts[i].flag = flags[i];
-        opts[i].val = NULL;
-    }
-    r = parse_kv(argc, argv, opts, 16, &pos, &npos, err, sizeof err);
-    if (r != 0) {
-        snprintf(m, sizeof m, "aea-encrypt: %s", err);
-        free(pos);
-        return die_msg(m);
-    }
-    profile = opt_val(opts, 16, "profile");
-    if (!profile || npos != 2) {
-        free(pos);
-        return die_msg("usage: aae-cli aea-encrypt --profile P [--alg A] "
-                       "[--block S] [--threads N] "
-                       "[--password PW|--key HEX|...] IN OUT");
-    }
+    Argv a = {NULL, 0, 0, 0};
+    rc = aea_parse(argc, argv, flags, nflags, opts, &pos, &npos,
+                   &profile, "aea-encrypt",
+                   "usage: aae-cli aea-encrypt --profile P [--alg A] "
+                   "[--block S] [--threads N] "
+                   "[--password PW|--key HEX|...] IN OUT");
+    if (rc != 0)
+        return rc;
     src = pos[0];
     dst = pos[1];
-    if (strcmp(src, "-") && !file_exists(src)) {
-        snprintf(m, sizeof m, "missing: %s", src);
-        free(pos);
-        return die_msg(m);
-    }
-    av_push(&a, "aeadc");
-    av_push(&a, "encrypt");
-    av_push(&a, "--profile");
-    av_push(&a, (char *)profile);
-    av_opt(&a, "-a", opt_val(opts, 16, "alg"));
-    av_opt(&a, "-b", opt_val(opts, 16, "block"));
-    av_opt(&a, "--threads", opt_val(opts, 16, "threads"));
-    av_opt(&a, "--checksum", opt_val(opts, 16, "checksum"));
-    av_opt(&a, "--padding", opt_val(opts, 16, "padding"));
-    av_opt(&a, "--password", opt_val(opts, 16, "password"));
-    av_opt(&a, "--password-file", opt_val(opts, 16, "password-file"));
-    k = opt_val(opts, 16, "key");
+    (void)av_push(&a, "aeadc");
+    (void)av_push(&a, "encrypt");
+    (void)av_push(&a, "--profile");
+    (void)av_push(&a, (char *)profile);
+    av_opt(&a, "-a", opt_val(opts, nflags, "alg"));
+    av_opt(&a, "-b", opt_val(opts, nflags, "block"));
+    av_opt(&a, "--threads", opt_val(opts, nflags, "threads"));
+    av_opt(&a, "--checksum", opt_val(opts, nflags, "checksum"));
+    av_opt(&a, "--padding", opt_val(opts, nflags, "padding"));
+    av_opt(&a, "--password", opt_val(opts, nflags, "password"));
+    av_opt(&a, "--password-file", opt_val(opts, nflags, "password-file"));
+    k = opt_val(opts, nflags, "key");
     if (k)
         av_opt(&a, "--key-value", hexval(k, hv, sizeof hv));
-    av_opt(&a, "--key-value", opt_val(opts, 16, "key-value"));
-    av_opt(&a, "--key", opt_val(opts, 16, "key-file"));
-    av_opt(&a, "--recipient-pub", opt_val(opts, 16, "recipient-pub"));
-    av_opt(&a, "--sign-priv", opt_val(opts, 16, "sign-priv"));
-    av_opt(&a, "--auth-data", opt_val(opts, 16, "auth-data"));
-    av_opt(&a, "--auth-data-value", opt_val(opts, 16, "auth-data-value"));
-    av_opt(&a, "--auth-data-key", opt_val(opts, 16, "auth-data-key"));
-    if (strcmp(src, "-"))
-        av_opt(&a, "-i", src);
-    if (strcmp(dst, "-"))
-        av_opt(&a, "-o", dst);
-    av_push(&a, NULL);
+    av_opt(&a, "--key-value", opt_val(opts, nflags, "key-value"));
+    av_opt(&a, "--key", opt_val(opts, nflags, "key-file"));
+    av_opt(&a, "--recipient-pub", opt_val(opts, nflags, "recipient-pub"));
+    av_opt(&a, "--sign-priv", opt_val(opts, nflags, "sign-priv"));
+    av_opt(&a, "--auth-data", opt_val(opts, nflags, "auth-data"));
+    av_opt(&a, "--auth-data-value", opt_val(opts, nflags, "auth-data-value"));
+    av_opt(&a, "--auth-data-key", opt_val(opts, nflags, "auth-data-key"));
+    av_io_tail(&a, src, dst);
     free(pos);
+    if (a.oom) {
+        free(a.v);
+        return die_msg("aea-encrypt: out of memory");
+    }
     rc = aead_main(a.n - 1, a.v);
     free(a.v);
     return rc;
@@ -1347,53 +1361,40 @@ static int cmd_aea_decrypt(int argc, char **argv) {
         "--key-file", "--recipient-priv", "--sign-pub", "--range-offset",
         "--range-size", "--threads"};
     Opt opts[10];
-    char err[1024], hv[8192], m[8192];
+    const int nflags = CLI_ARRAYLEN(flags);
+    char hv[MSG_BUF];
     char **pos = NULL;
-    int npos = 0, r, i, rc;
+    int npos = 0, rc;
     const char *src, *dst, *k;
-    Argv a = {NULL, 0, 0};
-    for (i = 0; i < 10; i++) {
-        opts[i].flag = flags[i];
-        opts[i].val = NULL;
-    }
-    r = parse_kv(argc, argv, opts, 10, &pos, &npos, err, sizeof err);
-    if (r != 0) {
-        snprintf(m, sizeof m, "aea-decrypt: %s", err);
-        free(pos);
-        return die_msg(m);
-    }
-    if (npos != 2) {
-        free(pos);
-        return die_msg("usage: aae-cli aea-decrypt "
-                       "[--password PW|--key HEX|...] IN OUT");
-    }
+    Argv a = {NULL, 0, 0, 0};
+    rc = aea_parse(argc, argv, flags, nflags, opts, &pos, &npos,
+                   NULL, "aea-decrypt",
+                   "usage: aae-cli aea-decrypt "
+                   "[--password PW|--key HEX|...] IN OUT");
+    if (rc != 0)
+        return rc;
     src = pos[0];
     dst = pos[1];
-    if (strcmp(src, "-") && !file_exists(src)) {
-        snprintf(m, sizeof m, "missing: %s", src);
-        free(pos);
-        return die_msg(m);
-    }
-    av_push(&a, "aeadc");
-    av_push(&a, "decrypt");
-    av_opt(&a, "--password", opt_val(opts, 10, "password"));
-    av_opt(&a, "--password-file", opt_val(opts, 10, "password-file"));
-    k = opt_val(opts, 10, "key");
+    (void)av_push(&a, "aeadc");
+    (void)av_push(&a, "decrypt");
+    av_opt(&a, "--password", opt_val(opts, nflags, "password"));
+    av_opt(&a, "--password-file", opt_val(opts, nflags, "password-file"));
+    k = opt_val(opts, nflags, "key");
     if (k)
         av_opt(&a, "--key-value", hexval(k, hv, sizeof hv));
-    av_opt(&a, "--key-value", opt_val(opts, 10, "key-value"));
-    av_opt(&a, "--key", opt_val(opts, 10, "key-file"));
-    av_opt(&a, "--recipient-priv", opt_val(opts, 10, "recipient-priv"));
-    av_opt(&a, "--sign-pub", opt_val(opts, 10, "sign-pub"));
-    av_opt(&a, "--range-offset", opt_val(opts, 10, "range-offset"));
-    av_opt(&a, "--range-size", opt_val(opts, 10, "range-size"));
-    av_opt(&a, "--threads", opt_val(opts, 10, "threads"));
-    if (strcmp(src, "-"))
-        av_opt(&a, "-i", src);
-    if (strcmp(dst, "-"))
-        av_opt(&a, "-o", dst);
-    av_push(&a, NULL);
+    av_opt(&a, "--key-value", opt_val(opts, nflags, "key-value"));
+    av_opt(&a, "--key", opt_val(opts, nflags, "key-file"));
+    av_opt(&a, "--recipient-priv", opt_val(opts, nflags, "recipient-priv"));
+    av_opt(&a, "--sign-pub", opt_val(opts, nflags, "sign-pub"));
+    av_opt(&a, "--range-offset", opt_val(opts, nflags, "range-offset"));
+    av_opt(&a, "--range-size", opt_val(opts, nflags, "range-size"));
+    av_opt(&a, "--threads", opt_val(opts, nflags, "threads"));
+    av_io_tail(&a, src, dst);
     free(pos);
+    if (a.oom) {
+        free(a.v);
+        return die_msg("aea-decrypt: out of memory");
+    }
     rc = aead_main(a.n - 1, a.v);
     free(a.v);
     return rc;
@@ -1401,8 +1402,10 @@ static int cmd_aea_decrypt(int argc, char **argv) {
 
 static int cmd_aea_id(int argc, char **argv) {
     const char *src;
-    char m[8192], m2[8192];
-    char *args[8];
+    const char *inpath;
+    char m[MSG_BUF], m2[MSG_BUF];
+    char path[CLI_PATHBUF];
+    int spool = 0, outrc = 0;
     if (argc != 1)
         return die_msg("usage: aae-cli aea-id IN");
     src = argv[0];
@@ -1413,10 +1416,9 @@ static int cmd_aea_id(int argc, char **argv) {
     if (!strcmp(src, "-")) {
         /* stdin -> temp file, direct in-process call, unlink. */
         const char *td = getenv("TMPDIR");
-        char path[8192];
         uint8_t buf[65536];
         ssize_t n;
-        int fd, outrc;
+        int fd;
         if (!td || !*td)
             td = "/tmp";
         if (mkdir_p(td) != 0)
@@ -1444,23 +1446,31 @@ static int cmd_aea_id(int argc, char **argv) {
             unlink(path);
             return die_msg("aea-id: stdin read failed");
         }
-        /* Direct in-process call: the old fork-failure fallback ran
-         * exactly this and returned its code, proving equivalence. */
-        args[0] = "aeadc";
-        args[1] = "id";
-        args[2] = "-i";
-        args[3] = path;
-        args[4] = NULL;
-        outrc = aead_main(4, args);
-        unlink(path);
+        /* Direct in-process call below with the spool path. */
+        inpath = path;
+        spool = 1;
+    } else {
+        inpath = src;
+    }
+    {
+        Argv a = {NULL, 0, 0, 0};
+        (void)av_push(&a, "aeadc");
+        (void)av_push(&a, "id");
+        (void)av_push(&a, "-i");
+        (void)av_push(&a, (char *)inpath);
+        (void)av_push(&a, NULL);
+        if (a.oom) {
+            free(a.v);
+            if (spool)
+                unlink(path);
+            return die_msg("aea-id: out of memory");
+        }
+        outrc = aead_main(a.n - 1, a.v);
+        free(a.v);
+        if (spool)
+            unlink(path);
         return outrc;
     }
-    args[0] = "aeadc";
-    args[1] = "id";
-    args[2] = "-i";
-    args[3] = (char *)src;
-    args[4] = NULL;
-    return aead_main(4, args);
 }
 
 /* ---------- top level ---------- */
@@ -1468,14 +1478,14 @@ static int cmd_aea_id(int argc, char **argv) {
 static void print_usage(void) {
     printf("usage: aae-cli %s\n",
            "probe|aar-encode|aar-decode|aar-list|aea-encrypt|aea-decrypt|"
-           "aea-id");
+           "aea-id|aeadc");
     printf("single static binary (no oracle): encode=C aae decode=C aad "
            "list=C reparse encrypt/decrypt/id=C aead\n");
 }
 
 int main(int argc, char **argv) {
     const char *sub;
-    char m[8192];
+    char m[MSG_BUF];
     if (argc < 2 || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--help") ||
         !strcmp(argv[1], "help")) {
         print_usage();
