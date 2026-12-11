@@ -230,15 +230,25 @@ static uint8_t *t3(long off) {
     }
 }
 
-/* f2_expected (NOTE-w2s4-9): U*2^26, thresholds (4+U%4)*2^(14+U//4) */
+/* f2_expected (NOTE-w2s4-9): U*2^26, thresholds (4+U%4)*2^(14+U//4).
+ * EN-25 closed form: thresholds strictly increase, so the scan result
+ * is u = #{uu: (4+uu%4)*2^(14+uu/4) < rawlen}. For rawlen > 65536 let
+ * e = floor_log2(rawlen-1) and q = e-16: every block uu/4 < q counts
+ * in full (4q), and the partial block q contributes s-3 where
+ * s = (rawlen-1) >> (e-2) is in 4..7. Same u for every rawlen. */
 static uint32_t f2_expected(uint64_t rawlen) {
-    uint64_t limit = rawlen + 1;
-    uint64_t u = 0;
-    for (uint64_t uu = 0;; uu++) {
-        uint64_t t = (uint64_t)(4 + (uu % 4)) * (1ULL << (14 + (uu / 4)));
-        if (t >= limit) break;
-        if (t < rawlen) u = uu + 1;
-    }
+    if (rawlen <= 65536) return 0;
+    uint64_t x = rawlen - 1;
+    unsigned e = 0;
+    if (x >= (1ULL << 32)) { e += 32; x >>= 32; }
+    if (x >= (1ULL << 16)) { e += 16; x >>= 16; }
+    if (x >= (1ULL << 8))  { e += 8;  x >>= 8; }
+    if (x >= (1ULL << 4))  { e += 4;  x >>= 4; }
+    if (x >= (1ULL << 2))  { e += 2;  x >>= 2; }
+    if (x >= (1ULL << 1))  { e += 1; }
+    uint64_t q = (uint64_t)e - 16;
+    uint64_t s = (rawlen - 1) >> (e - 2);
+    uint64_t u = 4 * q + (s - 3);
     return (uint32_t)((u << 26) & 0xFFFFFFFFu);
 }
 
