@@ -509,211 +509,289 @@ def _under_repl(target, repl):
     return False
 
 
-def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
-            shortpresent=False, whole=0, shortend=0, inner=b""):
-    _mkparents(os.path.abspath(root), [])  # scratch repl: root never taints
-    files = []
-    dirs = []
-    scols = []
-    fsts = []
-    eis = []
-    hlc_first = {}
-    hlinks = []
-    repl = []
-    cfails = []
-    # H-target PATs pre-scanned (A-027#2: H-target F fails silently).
+def _extract_htargets(items):
     htargets = set()
     for entries0, _ in items:
         _, typ0 = _get(entries0, b"TYP")
         lst0, lnk0 = _get(entries0, b"LNK")
         if typ0 == ord("H") and lst0 == ord("P") and lnk0:
             htargets.add(bytes(lnk0))
-    failed = 0
-    scount = 0
-    hdr = [False]
-    dirfail = False
-    aborted = False
-    shortstop = False
+    return htargets
 
+
+def _extract_phase1(items, root, midchain, shortidx, shortpresent,
+                    whole, shortend, inner, repl, htargets, files,
+                    dirs, scols, fsts, eis, hlc_first, hlinks, cfails,
+                    hdr, failed, scount, aborted, shortstop):
+    # phase 1: create everything, forward. aborts stop creation only.
+    for k, (entries, blobs) in enumerate(items):
+        if aborted or shortstop:
+            break
+        _stop, failed, scount, aborted, shortstop = _extract_item(
+            k, entries, blobs, items, root, midchain, shortidx,
+            shortpresent, whole, shortend, inner, repl, htargets,
+            files, dirs, scols, fsts, eis, hlc_first, hlinks, cfails,
+            hdr, failed, scount, aborted, shortstop)
+        if _stop:
+            break
+    return failed, scount, aborted, shortstop
+
+
+def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
+                  shortpresent, whole, shortend, inner, repl, htargets,
+                  files, dirs, scols, fsts, eis, hlc_first, hlinks,
+                  cfails, hdr, failed, scount, aborted, shortstop):
     def abort(msg):
         if msg:
             print(msg, file=sys.stderr)
         return True
 
-    # phase 1: create everything, forward. aborts stop creation only.
-    for k, (entries, blobs) in enumerate(items):
-        if aborted or shortstop:
-            break
-        tst, typ = _get(entries, b"TYP")
-        pst, pat = _get(entries, b"PAT")
-        if typ is None:
-            print("Extraction failed\nextract failedError 0xbd03ac00\n"
+    tst, typ = _get(entries, b"TYP")
+    pst, pat = _get(entries, b"PAT")
+    if typ is None:
+        print("Extraction failed\nextract failedError 0xbd03ac00\n"
+              "Invalid entry: no TYP field\n"
+              "archive stream read error (header)\nstream cancelled",
+              file=sys.stderr)
+        failed += 1
+        hdr[0] = True
+        aborted = True
+        return (True, failed, scount, aborted, shortstop)
+    if tst not in UINT_W:
+        tn = {ord("P"): 2, ord("S"): 4, ord("T"): 4, ord("*"): 0,
+              ord("F"): 3, ord("G"): 3, ord("H"): 3, ord("I"): 3,
+              ord("J"): 3, ord("A"): 5, ord("B"): 5,
+              ord("C"): 5}.get(tst)
+        if tn is not None:
+            print("Extraction failed\nextract failedError 0xe5099400\n"
+                  "invalid type %d, expected UINT\n"
                   "Invalid entry: no TYP field\n"
-                  "archive stream read error (header)\nstream cancelled",
+                  "archive stream read error (header)\nstream cancelled"
+                  % tn, file=sys.stderr)
+        else:
+            print("aad: TYP non-uint subtype 0x%02x" % tst,
                   file=sys.stderr)
-            failed += 1
-            hdr[0] = True
-            aborted = True
-            break
-        if tst not in UINT_W:
-            tn = {ord("P"): 2, ord("S"): 4, ord("T"): 4, ord("*"): 0,
-                  ord("F"): 3, ord("G"): 3, ord("H"): 3, ord("I"): 3,
-                  ord("J"): 3, ord("A"): 5, ord("B"): 5,
-                  ord("C"): 5}.get(tst)
-            if tn is not None:
-                print("Extraction failed\nextract failedError 0xe5099400\n"
-                      "invalid type %d, expected UINT\n"
-                      "Invalid entry: no TYP field\n"
-                      "archive stream read error (header)\nstream cancelled"
-                      % tn, file=sys.stderr)
-            else:
-                print("aad: TYP non-uint subtype 0x%02x" % tst,
-                      file=sys.stderr)
-            failed += 1
-            hdr[0] = True
-            aborted = True
-            break
-        if pat is None or pst != ord("P"):
-            continue
-        if len(pat) == 0:
-            if typ == ord("D"):
-                dirs.append((root, entries, blobs, k))
-            elif typ == ord("F"):
-                eis.append(root)
-                failed += 1
-                scount += 1
-            continue
-        try:
-            target = safe_join(root, pat)
-        except FmtErr:
-            aborted = abort("aad: bad path")
-            failed += 1
-            hdr[0] = True
-            break
-        if midchain and shortidx == -1 and items and k == len(items) - 1:
-            continue  # midchain clean parse: last item dropped (E4)
-        shortfull = False
-        if k == shortidx and not midchain and typ == ord("F"):
-            sdoff = None
-            sdln = 0
-            soff = 0
-            for skey, sst, sval in entries:
-                if sst not in BLOB_W:
-                    continue
-                if skey == b"TYP":
-                    continue  # CR-053: bare, no blob.
-                if skey == b"DAT":
-                    sdoff = soff
-                    sdln = sval
-                    break
-                soff += sval
-            if sdoff is None:
-                continue  # DAT-missing: silent (DIVERGENCE RISK: C
-                          # fsts-flushes; preserved, unprobed).
-            sdav = max(len(inner) - (shortend + sdoff), 0)
-            if sdav >= sdln:
-                shortfull = True  # DAT-complete: normal F path.
-            # else DAT-short: unified presence+content below (PRE-007).
-        if k == shortidx and not shortfull:
-            if not midchain and typ != ord("F"):
-                continue  # non-F clean-short: skip (DIVERGENCE RISK: C
-                          # shortstop+creates; preserved, unprobed).
-            if typ == ord("F"):
-                # Unified presence+content (midchain + clean PRE-007).
-                doff = None
-                dln = 0
-                off = 0
-                for key, st, val in entries:
-                    if st not in BLOB_W:
-                        continue
-                    if key == b"TYP":
-                        continue  # CR-053: bare, no blob.
-                    if key == b"DAT":
-                        doff = off
-                        dln = val
-                        break
-                    off += val
-                dav = 0
-                if doff is not None:
-                    dav = max(len(inner) - (shortend + doff), 0)
-                datcomplete = doff is not None and dav >= dln
-                nch = (whole - 786432) // 262144 + 1 if whole >= 786432 else 0
-                if not shortpresent and not datcomplete and \
-                        (nch < 1 or shortend // 262144 > nch):
-                    break  # Absent (A-028 LONG-only: create iff
-                           # floor(end/256K) <= nch).
-                hch = 0
-                for j in range(nch):
-                    if shortend <= (nch - j) * 262144:
-                        hch += 1
-                    else:
-                        break
-                # -t-1 holdback-1 (thread-shape TIP, first-hand
-                # NOTE-196/197: midchain DAT-short content =
-                # whole 256K chunks available minus the final
-                # chunk, floored at 0; presence gate above
-                # unchanged. Retires default-t M2-dev + TIP2e
-                # trunchdr-cap (both held more).
-                if midchain and not datcomplete:
-                    full = dav // 262144
-                    hch = full - 1 if full > 0 else 0
-                want = hch * 262144
-                wlen = dln if datcomplete else min(want, dav)
-                if not datcomplete and wlen == 0 and not midchain and \
-                        (shortpresent or shortend // 262144 > nch):
-                    break  # Clean want-0: absent (v512b1), EXCEPT
-                           # below-gate A-028-EMPTY (n6c).
-                wbytes = (bytes(inner[shortend + doff:
-                                      shortend + doff + wlen])
-                          if doff is not None else b"")
-                parent = os.path.dirname(target)
-                if parent:
-                    try:
-                        _mkparents(parent, repl)
-                    except OSError:
-                        aborted = abort("aad: mkdir %s" % target)
-                        failed += 1
-                        hdr[0] = True
-                        break
-                if _under_repl(target, repl):
-                    if bytes(pat) in htargets:
-                        break  # H-target F: silent (A-027#2).
-                    cfails.append((_show(pat), False))
-                    failed += 1
-                    scount += 1
-                    break
-                try:
-                    with open(target, "wb") as f:
-                        f.write(wbytes)
-                except IsADirectoryError:
-                    eis.append(target)
-                    failed += 1
-                    scount += 1
-                    break
-                except OSError:
-                    aborted = abort("aad: open %s" % target)
-                    failed += 1
-                    hdr[0] = True
-                    break
-                files.append((target, entries, blobs, False, k))
-                break
-            shortstop = True
+        failed += 1
+        hdr[0] = True
+        aborted = True
+        return (True, failed, scount, aborted, shortstop)
+    if pat is None or pst != ord("P"):
+        return (False, failed, scount, aborted, shortstop)
+    if len(pat) == 0:
         if typ == ord("D"):
+            dirs.append((root, entries, blobs, k))
+        elif typ == ord("F"):
+            eis.append(root)
+            failed += 1
+            scount += 1
+        return (False, failed, scount, aborted, shortstop)
+    try:
+        target = safe_join(root, pat)
+    except FmtErr:
+        aborted = abort("aad: bad path")
+        failed += 1
+        hdr[0] = True
+        return (True, failed, scount, aborted, shortstop)
+    if midchain and shortidx == -1 and items and k == len(items) - 1:
+        return (False, failed, scount, aborted, shortstop)  # midchain clean parse: last item dropped (E4)
+    _act, failed, scount, aborted, shortstop = _extract_short(
+        k, shortidx, midchain, typ, entries, blobs, shortend, inner,
+        shortpresent, whole, target, pat, repl, htargets, hdr, failed,
+        scount, aborted, shortstop, eis, files, cfails)
+    if _act == 1:
+        return (False, failed, scount, aborted, shortstop)
+    if _act == 2:
+        return (True, failed, scount, aborted, shortstop)
+    if typ == ord("D"):
+        try:
+            _mkparents(target, repl)
+        except OSError:
+            aborted = abort("aad: mkdir %s" % target)
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted, shortstop)
+        if _under_repl(target, repl):
+            # D-under-replaced: same modal rule (hypothesis).
+            cfails.append((_show(pat), False))
+            failed += 1
+            scount += 1
+            return (False, failed, scount, aborted, shortstop)
+        dirs.append((target, entries, blobs, k))
+    elif typ == ord("F"):
+        _stop, failed, scount, aborted = _extract_item_F(
+            target, entries, blobs, k, pat, repl, htargets, hlc_first,
+            files, fsts, eis, cfails, hdr, failed, scount, aborted)
+        return (_stop, failed, scount, aborted, shortstop)
+    elif typ == ord("L"):
+        _, lnk = _get(entries, b"LNK")
+        if lnk is None:
+            aborted = abort("YAA link entry has no LNK field: %s"
+                            % _show(pat))
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted, shortstop)
+        parent = os.path.dirname(target)
+        if parent:
             try:
-                _mkparents(target, repl)
+                _mkparents(parent, repl)
             except OSError:
                 aborted = abort("aad: mkdir %s" % target)
                 failed += 1
                 hdr[0] = True
-                break
-            if _under_repl(target, repl):
-                # D-under-replaced: same modal rule (hypothesis).
-                cfails.append((_show(pat), False))
+                return (True, failed, scount, aborted, shortstop)
+        if _under_repl(target, repl):
+            cfails.append((_show(pat), True))
+            failed += 1
+            scount += 1
+            return (False, failed, scount, aborted, shortstop)
+        try:
+            if os.path.lexists(target):
+                os.remove(target)
+            os.symlink(lnk.decode("utf-8", "surrogateescape"), target)
+        except OSError:
+            aborted = abort("aad: symlink %s" % target)
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted, shortstop)
+        files.append((target, entries, blobs, True, k))
+    elif typ == ord("P"):
+        parent = os.path.dirname(target)
+        if parent:
+            try:
+                _mkparents(parent, repl)
+            except OSError:
+                aborted = abort("aad: mkdir %s" % target)
                 failed += 1
-                scount += 1
+                hdr[0] = True
+                return (True, failed, scount, aborted, shortstop)
+        if _under_repl(target, repl):
+            # P-under-replaced: triple (A-027#1, non-F rule).
+            cfails.append((_show(pat), True))
+            failed += 1
+            scount += 1
+            return (False, failed, scount, aborted, shortstop)
+        try:
+            if os.path.lexists(target):
+                os.remove(target)
+            os.mkfifo(target, 0o600)
+        except OSError:
+            aborted = abort("aad: mkfifo %s" % target)
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted, shortstop)
+        files.append((target, entries, blobs, False, k))
+    elif typ == ord("S"):
+        scols.append(entries)
+        failed += 1
+        scount += 1
+    elif typ == ord("H"):
+        _, lnk = _get(entries, b"LNK")
+        if lnk is None:
+            aborted = abort("YAA link entry has no LNK field: %s"
+                            % _show(pat))
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted, shortstop)
+        hlinks.append((target, lnk, _show(pat)))
+    elif typ == ord("B") or typ == ord("C"):
+        _, dev = _get(entries, b"DEV")
+        if dev is None:
+            aborted = abort("YAA device entry has no DEV field: %s"
+                            % _show(pat))
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted, shortstop)
+        scols.append(entries)
+        failed += 1
+        scount += 1
+    else:
+        pass  # unknown TYP: silent skip (oracle parity, measured)
+    return (False, failed, scount, aborted, shortstop)
+
+
+def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
+                   inner, shortpresent, whole, target, pat, repl, htargets,
+                   hdr, failed, scount, aborted, shortstop, eis, files,
+                   cfails):
+    def abort(msg):
+        if msg:
+            print(msg, file=sys.stderr)
+        return True
+
+    shortfull = False
+    if k == shortidx and not midchain and typ == ord("F"):
+        sdoff = None
+        sdln = 0
+        soff = 0
+        for skey, sst, sval in entries:
+            if sst not in BLOB_W:
                 continue
-            dirs.append((target, entries, blobs, k))
-        elif typ == ord("F"):
+            if skey == b"TYP":
+                continue  # CR-053: bare, no blob.
+            if skey == b"DAT":
+                sdoff = soff
+                sdln = sval
+                break
+            soff += sval
+        if sdoff is None:
+            return (1, failed, scount, aborted, shortstop)  # DAT-missing: silent (DIVERGENCE RISK: C
+                      # fsts-flushes; preserved, unprobed).
+        sdav = max(len(inner) - (shortend + sdoff), 0)
+        if sdav >= sdln:
+            shortfull = True  # DAT-complete: normal F path.
+        # else DAT-short: unified presence+content below (PRE-007).
+    if k == shortidx and not shortfull:
+        if not midchain and typ != ord("F"):
+            return (1, failed, scount, aborted, shortstop)  # non-F clean-short: skip (DIVERGENCE RISK: C
+                      # shortstop+creates; preserved, unprobed).
+        if typ == ord("F"):
+            # Unified presence+content (midchain + clean PRE-007).
+            doff = None
+            dln = 0
+            off = 0
+            for key, st, val in entries:
+                if st not in BLOB_W:
+                    continue
+                if key == b"TYP":
+                    continue  # CR-053: bare, no blob.
+                if key == b"DAT":
+                    doff = off
+                    dln = val
+                    break
+                off += val
+            dav = 0
+            if doff is not None:
+                dav = max(len(inner) - (shortend + doff), 0)
+            datcomplete = doff is not None and dav >= dln
+            nch = (whole - 786432) // 262144 + 1 if whole >= 786432 else 0
+            if not shortpresent and not datcomplete and \
+                    (nch < 1 or shortend // 262144 > nch):
+                return (2, failed, scount, aborted, shortstop)  # Absent (A-028 LONG-only: create iff
+                       # floor(end/256K) <= nch).
+            hch = 0
+            for j in range(nch):
+                if shortend <= (nch - j) * 262144:
+                    hch += 1
+                else:
+                    break
+            # -t-1 holdback-1 (thread-shape TIP, first-hand
+            # NOTE-196/197: midchain DAT-short content =
+            # whole 256K chunks available minus the final
+            # chunk, floored at 0; presence gate above
+            # unchanged. Retires default-t M2-dev + TIP2e
+            # trunchdr-cap (both held more).
+            if midchain and not datcomplete:
+                full = dav // 262144
+                hch = full - 1 if full > 0 else 0
+            want = hch * 262144
+            wlen = dln if datcomplete else min(want, dav)
+            if not datcomplete and wlen == 0 and not midchain and \
+                    (shortpresent or shortend // 262144 > nch):
+                return (2, failed, scount, aborted, shortstop)  # Clean want-0: absent (v512b1), EXCEPT
+                       # below-gate A-028-EMPTY (n6c).
+            wbytes = (bytes(inner[shortend + doff:
+                                  shortend + doff + wlen])
+                      if doff is not None else b"")
             parent = os.path.dirname(target)
             if parent:
                 try:
@@ -722,139 +800,102 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
                     aborted = abort("aad: mkdir %s" % target)
                     failed += 1
                     hdr[0] = True
-                    break
+                    return (2, failed, scount, aborted, shortstop)
             if _under_repl(target, repl):
                 if bytes(pat) in htargets:
-                    continue  # H-target F: silent (A-027#2).
+                    return (2, failed, scount, aborted, shortstop)  # H-target F: silent (A-027#2).
                 cfails.append((_show(pat), False))
                 failed += 1
                 scount += 1
-                continue
-            _, hlc = _get(entries, b"HLC")
-            if hlc is not None and hlc in hlc_first:
-                try:
-                    if os.path.lexists(target):
-                        os.remove(target)
-                    os.link(hlc_first[hlc], target)
-                except OSError:
-                    aborted = abort("aad: link %s" % target)
-                    failed += 1
-                    hdr[0] = True
-                    break
-            elif not any(kk == b"DAT" for kk, st, v in entries):
-                fsts.append(entries)
-                failed += 1
-                continue
-            elif b"DAT" not in blobs:
-                # DAT-short (normal-path shortidx dropped): silent skip.
-                continue
-            else:
-                if os.path.islink(target):
-                    # G3: symlink occupant silent-replace.
-                    try:
-                        os.unlink(target)
-                    except OSError:
-                        pass
-                try:
-                    with open(target, "wb") as f:
-                        f.write(blobs[b"DAT"])
-                except IsADirectoryError:
-                    eis.append(target)
-                    failed += 1
-                    scount += 1
-                    continue
-                except OSError:
-                    aborted = abort("aad: open %s" % target)
-                    failed += 1
-                    hdr[0] = True
-                    break
-                if hlc is not None:
-                    hlc_first[hlc] = target
-            files.append((target, entries, blobs, False, k))
-        elif typ == ord("L"):
-            _, lnk = _get(entries, b"LNK")
-            if lnk is None:
-                aborted = abort("YAA link entry has no LNK field: %s"
-                                % _show(pat))
-                failed += 1
-                hdr[0] = True
-                break
-            parent = os.path.dirname(target)
-            if parent:
-                try:
-                    _mkparents(parent, repl)
-                except OSError:
-                    aborted = abort("aad: mkdir %s" % target)
-                    failed += 1
-                    hdr[0] = True
-                    break
-            if _under_repl(target, repl):
-                cfails.append((_show(pat), True))
+                return (2, failed, scount, aborted, shortstop)
+            try:
+                with open(target, "wb") as f:
+                    f.write(wbytes)
+            except IsADirectoryError:
+                eis.append(target)
                 failed += 1
                 scount += 1
-                continue
-            try:
-                if os.path.lexists(target):
-                    os.remove(target)
-                os.symlink(lnk.decode("utf-8", "surrogateescape"), target)
+                return (2, failed, scount, aborted, shortstop)
             except OSError:
-                aborted = abort("aad: symlink %s" % target)
+                aborted = abort("aad: open %s" % target)
                 failed += 1
                 hdr[0] = True
-                break
-            files.append((target, entries, blobs, True, k))
-        elif typ == ord("P"):
-            parent = os.path.dirname(target)
-            if parent:
-                try:
-                    _mkparents(parent, repl)
-                except OSError:
-                    aborted = abort("aad: mkdir %s" % target)
-                    failed += 1
-                    hdr[0] = True
-                    break
-            if _under_repl(target, repl):
-                # P-under-replaced: triple (A-027#1, non-F rule).
-                cfails.append((_show(pat), True))
-                failed += 1
-                scount += 1
-                continue
-            try:
-                if os.path.lexists(target):
-                    os.remove(target)
-                os.mkfifo(target, 0o600)
-            except OSError:
-                aborted = abort("aad: mkfifo %s" % target)
-                failed += 1
-                hdr[0] = True
-                break
+                return (2, failed, scount, aborted, shortstop)
             files.append((target, entries, blobs, False, k))
-        elif typ == ord("S"):
-            scols.append(entries)
+            return (2, failed, scount, aborted, shortstop)
+        shortstop = True
+    return (0, failed, scount, aborted, shortstop)
+
+
+def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
+                    hlc_first, files, fsts, eis, cfails, hdr, failed,
+                    scount, aborted):
+    def abort(msg):
+        if msg:
+            print(msg, file=sys.stderr)
+        return True
+
+    parent = os.path.dirname(target)
+    if parent:
+        try:
+            _mkparents(parent, repl)
+        except OSError:
+            aborted = abort("aad: mkdir %s" % target)
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted)
+    if _under_repl(target, repl):
+        if bytes(pat) in htargets:
+            return (False, failed, scount, aborted)  # H-target F: silent (A-027#2).
+        cfails.append((_show(pat), False))
+        failed += 1
+        scount += 1
+        return (False, failed, scount, aborted)
+    _, hlc = _get(entries, b"HLC")
+    if hlc is not None and hlc in hlc_first:
+        try:
+            if os.path.lexists(target):
+                os.remove(target)
+            os.link(hlc_first[hlc], target)
+        except OSError:
+            aborted = abort("aad: link %s" % target)
+            failed += 1
+            hdr[0] = True
+            return (True, failed, scount, aborted)
+    elif not any(kk == b"DAT" for kk, st, v in entries):
+        fsts.append(entries)
+        failed += 1
+        return (False, failed, scount, aborted)
+    elif b"DAT" not in blobs:
+        # DAT-short (normal-path shortidx dropped): silent skip.
+        return (False, failed, scount, aborted)
+    else:
+        if os.path.islink(target):
+            # G3: symlink occupant silent-replace.
+            try:
+                os.unlink(target)
+            except OSError:
+                pass
+        try:
+            with open(target, "wb") as f:
+                f.write(blobs[b"DAT"])
+        except IsADirectoryError:
+            eis.append(target)
             failed += 1
             scount += 1
-        elif typ == ord("H"):
-            _, lnk = _get(entries, b"LNK")
-            if lnk is None:
-                aborted = abort("YAA link entry has no LNK field: %s"
-                                % _show(pat))
-                failed += 1
-                hdr[0] = True
-                break
-            hlinks.append((target, lnk, _show(pat)))
-        elif typ == ord("B") or typ == ord("C"):
-            _, dev = _get(entries, b"DEV")
-            if dev is None:
-                aborted = abort("YAA device entry has no DEV field: %s"
-                                % _show(pat))
-                failed += 1
-                hdr[0] = True
-                break
-            scols.append(entries)
+            return (False, failed, scount, aborted)
+        except OSError:
+            aborted = abort("aad: open %s" % target)
             failed += 1
-            scount += 1
-        else:
-            pass  # unknown TYP: silent skip (oracle parity, measured)
+            hdr[0] = True
+            return (True, failed, scount, aborted)
+        if hlc is not None:
+            hlc_first[hlc] = target
+    files.append((target, entries, blobs, False, k))
+    return (False, failed, scount, aborted)
+
+
+def _extract_flush_cfails(cfails, hdr):
     # G9 modal child-fail flush, archive order (A-026#5).
     for rel, islink in cfails:
         print_hdr(hdr, 0x83058800)
@@ -862,6 +903,10 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
               % (rel, rel), file=sys.stderr)
         if islink:
             print("creating fs object: %s" % rel, file=sys.stderr)
+
+
+def _extract_parsefail(fcls, aborted, midchain, fsub, hdr, failed,
+                       scount):
     # parse-fail wrapper (after phase 1, before meta; not on abort)
     if fcls and not aborted and not midchain:
         failed += 1
@@ -916,8 +961,10 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
                   "archive stream read error (blob)\nstream cancelled",
                   file=sys.stderr)
             scount += 1
-    # M1 tails: emitted in main (midchain path only), never here:
-    # modal x2 unless short-whole or kcut1 (TIP2e).
+    return failed, scount
+
+
+def _extract_files_meta(files, shortidx, hdr, failed, scount):
     # phase 2: files meta, strict reverse
     for target, entries, blobs, islink, kk in reversed(files):
         if kk == shortidx:
@@ -935,21 +982,34 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
             scount += 1
         else:
             apply_rest(target, entries, blobs, islink)
+    return failed, scount
+
+
+def _extract_flush_scols(scols, hdr):
     # S-flush, forward
     for entries in scols:
         _, pat = _get(entries, b"PAT")
         print_hdr(hdr, 0xc8055000)
         print("not implemented yet\ncreating fs object: %s" % _show(pat),
               file=sys.stderr)
+
+
+def _extract_flush_eis(eis, hdr):
     # EISDIR flush, forward
     for path in eis:
         eisdir_err(hdr, path)
+
+
+def _extract_flush_fsts(fsts, hdr):
     # F-no-DAT flush, forward
     for entries in fsts:
         _, pat = _get(entries, b"PAT")
         print_hdr(hdr, 0xc8039000)
         print("invalid entry final state 0: %s" % _show(pat),
               file=sys.stderr)
+
+
+def _extract_hlinks(hlinks, root, repl, hdr, failed, scount):
     # H pass (runs even on abort; trailer iff failure)
     hfailed = False
     for target, lnk, rel in hlinks:
@@ -1011,6 +1071,11 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
             continue
     if hfailed:
         print("process hlinks", file=sys.stderr)
+    return failed, scount
+
+
+def _extract_dirs_meta(dirs, shortidx, hdr, failed):
+    dirfail = False
     # phase 3: dirs meta, reverse (children-first); root=outdir in place
     for target, entries, blobs, kk in reversed(dirs):
         if kk == shortidx:
@@ -1028,6 +1093,47 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
             apply_rest(target, entries, blobs, False)
     if dirfail:
         print("process dirs", file=sys.stderr)
+    return failed
+
+
+def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
+            shortpresent=False, whole=0, shortend=0, inner=b""):
+    _mkparents(os.path.abspath(root), [])  # scratch repl: root never taints
+    files = []
+    dirs = []
+    scols = []
+    fsts = []
+    eis = []
+    hlc_first = {}
+    hlinks = []
+    repl = []
+    cfails = []
+    # H-target PATs pre-scanned (A-027#2: H-target F fails silently).
+    htargets = _extract_htargets(items)
+    failed = 0
+    scount = 0
+    hdr = [False]
+    aborted = False
+    shortstop = False
+
+    failed, scount, aborted, shortstop = _extract_phase1(
+        items, root, midchain, shortidx, shortpresent, whole,
+        shortend, inner, repl, htargets, files, dirs, scols, fsts,
+        eis, hlc_first, hlinks, cfails, hdr, failed, scount,
+        aborted, shortstop)
+    _extract_flush_cfails(cfails, hdr)
+    failed, scount = _extract_parsefail(fcls, aborted, midchain,
+                                         fsub, hdr, failed, scount)
+    # M1 tails: emitted in main (midchain path only), never here:
+    # modal x2 unless short-whole or kcut1 (TIP2e).
+    failed, scount = _extract_files_meta(files, shortidx, hdr,
+                                         failed, scount)
+    _extract_flush_scols(scols, hdr)
+    _extract_flush_eis(eis, hdr)
+    _extract_flush_fsts(fsts, hdr)
+    failed, scount = _extract_hlinks(hlinks, root, repl, hdr,
+                                      failed, scount)
+    failed = _extract_dirs_meta(dirs, shortidx, hdr, failed)
     if scount and not midchain:
         print("%d entries failed to extract" % scount, file=sys.stderr)
     return 1 if failed else 0

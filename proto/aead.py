@@ -440,10 +440,7 @@ def enc_ver(key, data, salt):
     return stored, mac(key[:32], stored, salt)
 
 
-def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
-                sign_priv=None, alg="none", block_size=1 << 20,
-                checksum="sha256", padding="none", auth=b"", salt=None,
-                nmacs=None, smacs=None, eph_priv=None, fixed_pad=None):
+def _encrypt_validate(profile, alg, checksum, block_size, padding):
     if profile not in KEY_SIZE:
         raise FmtErr("bad profile")
     if alg not in COMP_ENC:
@@ -466,7 +463,11 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
         raise FmtErr("bad padding")
     sstr = 0
     ks = KEY_SIZE[profile]
+    return comp, ckalg, padq, sstr, ks
 
+
+def _encrypt_profile_keys(profile, sign_priv, recip_pub, eph_priv,
+                            symkey, password):
     sender = recip = spub = None
     pub = b""
     if profile == 0:
@@ -502,7 +503,11 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
         check_password(password)
     else:
         raise FmtErr("bad profile")  # unreachable (KEY_SIZE gate)
+    return sender, recip, spub, pub, symkey
 
+
+def _encrypt_salt_kd(profile, salt, password, sstr, sender, recip,
+                     spub, symkey, ks):
     if salt is None:
         salt = os.urandom(32)
     if len(salt) != 32:
@@ -520,12 +525,17 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
             info += x962(k)
     main = hkdf(32, symkey, info, kdsalt)
     kd = KD(main, ks)
+    return salt, main, kd
 
+
+def _encrypt_check_macs(nmacs, smacs):
     if nmacs is not None and len(nmacs) % 32:
         raise FmtErr("nmacs must be 32B multiples")
     if smacs is not None and len(smacs) % 32:
         raise FmtErr("smacs must be 32B multiples")
 
+
+def _encrypt_precompress(data, block_size, comp, ckalg):
     # segment pre-compress (sizes fix padstart before nmac chain)
     segs = [data[i:i + block_size] for i in range(0, len(data), block_size)] \
         if data else []
@@ -537,7 +547,11 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
     for plain in segs:
         compd = comp_enc(comp, plain)
         stored_segs.append(compd if len(compd) < len(plain) else plain)
+    return segs, nseg, ncl, segper, shsz, stored_segs
 
+
+def _encrypt_pad(auth, profile, pub, shsz, segper, ncl, stored_segs,
+               padq, main, fixed_pad):
     auth_sz = len(auth)
     siglen = SIG_SIZE[profile]
     publen = len(pub)
@@ -559,9 +573,12 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
             pad = os.urandom(padlen)
     else:
         pad = b""
+    return (auth_sz, siglen, prologue_end, padstart, padlen, arc, padkey,
+            pad)
 
-    clusters = []
-    cmac = None
+
+def _encrypt_forward(kd, ncl, shsz, segper, smacs, nmacs, segs,
+                   stored_segs, nseg, ckalg):
     # Forward pass: per-cluster tables/segments. Header tags + nmac chain
     # resolve in the reverse pass below (oracle rule: nmac[i] = tag[i+1]).
     fwd = []
@@ -600,6 +617,12 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
         else:
             nmac = None  # placeholder; reverse pass fills
         fwd.append((chk, bytes(tab), bytes(sms), segblobs, nmac))
+    return fwd
+
+
+def _encrypt_reverse(fwd, ncl, padlen, pad, padkey):
+    clusters = []
+    cmac = None
     # Reverse pass: header tags + nmac chaining. Fixed nmacs stay verbatim
     # (transplant parity); last nmac = pad-auth or random; else tag[i+1].
     # Forward-random nmacs (pre-fix behavior) are rejected by the oracle
@@ -624,11 +647,19 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
     clusters.reverse()
     if cmac is None:
         cmac = os.urandom(32)
+    return clusters, cmac
 
+
+def _encrypt_root(kd, data, arc, block_size, segper, comp, ckalg,
+                  cmac, auth):
     rh = struct.pack("<QQIIcB", len(data), arc, block_size, segper,
                      comp.encode("ascii"), ckalg) + bytes(22)
     rdata_stored, rmac = enc_ver(kd.rootkey(), rh, cmac + auth)
+    return rdata_stored, rmac
 
+
+def _encrypt_sign(profile, sign_priv, sstr, auth_sz, auth, siglen, pub,
+                  salt, rmac, rdata_stored, cmac, kd):
     # signature over prologue with zeroed sig field
     if profile in (0, 2, 4):
         if sign_priv is None:
@@ -649,7 +680,12 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
             sig = encs + sm
     else:
         sig = b""
+    return sig
 
+
+def _encrypt_assemble(profile, sstr, auth_sz, auth, sig, pub, salt, rmac,
+                      rdata_stored, cmac, prologue_end, clusters,
+                      padstart, padlen, pad, arc):
     out = io.BytesIO()
     out.write(b"AEA1" + bytes([profile & 0xFF, (profile >> 8) & 0xFF,
                                (profile >> 16) & 0xFF, sstr]) +
@@ -667,6 +703,37 @@ def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
         out.write(pad)
     assert out.tell() == arc
     return out.getvalue()
+
+
+def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
+                sign_priv=None, alg="none", block_size=1 << 20,
+                checksum="sha256", padding="none", auth=b"", salt=None,
+                nmacs=None, smacs=None, eph_priv=None, fixed_pad=None):
+    comp, ckalg, padq, sstr, ks = _encrypt_validate(
+        profile, alg, checksum, block_size, padding)
+    sender, recip, spub, pub, symkey = _encrypt_profile_keys(
+        profile, sign_priv, recip_pub, eph_priv, symkey, password)
+    salt, main, kd = _encrypt_salt_kd(
+        profile, salt, password, sstr, sender, recip, spub, symkey, ks)
+    _encrypt_check_macs(nmacs, smacs)
+    segs, nseg, ncl, segper, shsz, stored_segs = _encrypt_precompress(
+        data, block_size, comp, ckalg)
+    (auth_sz, siglen, prologue_end, padstart, padlen, arc, padkey,
+     pad) = _encrypt_pad(
+        auth, profile, pub, shsz, segper, ncl, stored_segs, padq, main,
+        fixed_pad)
+    fwd = _encrypt_forward(
+        kd, ncl, shsz, segper, smacs, nmacs, segs, stored_segs, nseg,
+        ckalg)
+    clusters, cmac = _encrypt_reverse(fwd, ncl, padlen, pad, padkey)
+    rdata_stored, rmac = _encrypt_root(
+        kd, data, arc, block_size, segper, comp, ckalg, cmac, auth)
+    sig = _encrypt_sign(
+        profile, sign_priv, sstr, auth_sz, auth, siglen, pub, salt, rmac,
+        rdata_stored, cmac, kd)
+    return _encrypt_assemble(
+        profile, sstr, auth_sz, auth, sig, pub, salt, rmac, rdata_stored,
+        cmac, prologue_end, clusters, padstart, padlen, pad, arc)
 
 
 def archive_id(blob):
