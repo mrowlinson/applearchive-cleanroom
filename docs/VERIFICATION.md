@@ -11,7 +11,7 @@ legs refuse `/tmp` and repo `tmp/`.
 |---|---|---|
 | c-battery | 1073/1073 GREEN | `sh tests/c-battery.sh` |
 | smoke | 6/6 GREEN | `sh tests/smoke.sh` |
-| test_cli py | 118/118 GREEN | `sh tests/test_cli.sh` |
+| test_cli py | 96/96 GREEN (script tally; py mode has 96 cells, C mode 118) | `sh tests/test_cli.sh` |
 | test_cli C | 118/118 GREEN | `CLI_BIN=$NVME/aae-build/aae-cli sh tests/test_cli.sh` |
 | test_aea_enc proto | 54/54 GREEN | `sh tests/test_aea_enc.sh` |
 | test_aea_enc via C shim | 49/49 GREEN (5 det cells SKIP: no --fixed-* in C aeadc) | `CLI=... AEAD_PY=tests/aeadc-shim.sh sh tests/test_aea_enc.sh` |
@@ -66,3 +66,36 @@ Build the C binary first (all C legs):
   Python `src/encode.py` and C `cli.c` emit identical bytes (C via
   `die_msg` prefix).
 - Refusals: exit 2 + marker (`lzraven unclosed`, `lzbitmap match-class`).
+
+## Perf pass 2026-12-10 (wave2, max-effort lanes)
+
+Baseline vs oracle (`/usr/bin/aa|aea`, interleaved x5, load1 7.3-8.4):
+our decode already beat oracle 1-thread nearly everywhere (~1.3-1.5x);
+encode gaps were lzfse-rand (1.6x slower) and lz4-text (2.1x slower);
+`--threads` was a no-op (oracle default-MT ~2x on text encode).
+Rgram test binary: `-O2` compile >900s measured (parse alone 1.8s),
+spawn floor 281s extrapolated at 5.09ms x 55272 cells.
+
+Wave2 fixes landed (8/8 lanes, each parent-verified first-hand with
+full batteries on the merged tree: c-battery 1073/1073, aea-battery
+187/187, test_aead_c 106/106, cli-C 118/118, cli-py 96/96, lz4/lzbitmap/
+lzraven C gates GREEN, port vectors 32/32 + ASan). Serial interleaved
+A/B vs pre-pass base (parent-run, load1 ~4.4-6.6):
+
+| change | measured (median ratio fixed/base) |
+|---|---|
+| AEA EC field arithmetic (Montgomery) | p3 0.27x, p0 0.23x, p4 0.19x (3.6-5.3x faster, bands separated) |
+| lzbitmap stream accept path | 0.611x rand10m (1038->634ms, sha identical) |
+| decode extract (200 files) | 0.869x; single-file dec 0.945-0.978x |
+| lz4 encode | text/rand 0.898-0.899x |
+| CLI refusal paths (fork removed) | 0.865-0.898x, rc/stderr identical |
+| encode framing (aae.c) | lzfse 0.970x, zlib 0.985x, lzma 0.977x (10MiB files) |
+| lzraven encode | 0.928-0.951x |
+| port decoder (all vectors) | 0.970x overall wall |
+| AEA copies/streaming HMAC | neutral 0.93-1.08x at 10MiB (structural) |
+| `-O3 -march=native -flto` trial | neutral 0.98-1.03x — NOT adopted |
+
+Pre-existing divergences unchanged by this pass (bytes identical to
+pre-pass base on those cells): lz4 text10m encode vs oracle (parked
+rzc class), dirtree-lzfse header bytes (lists/content identical).
+Wave3 (threading pool, rgram compile split) dispatched after this gate.
