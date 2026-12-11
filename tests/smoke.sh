@@ -1,6 +1,6 @@
 #!/bin/sh
 # smoke.sh — T0 smoke tier skeleton (see harness/BATTERY.md).
-# 2 cells: AAR roundtrip + AEA roundtrip. No pins. Exit 0 green / 1 FAIL / 2 harness error.
+# 2 roundtrips / 6 PASS checks: AAR roundtrip + AEA roundtrip. No pins. Exit 0 green / 1 FAIL / 2 harness error.
 # Usage: tests/smoke.sh [workdir]; workdir defaults to mktemp under $TMPDIR.
 # Backend override: BACKEND=/path/to/impl-adapter (same CLI contract). Default: harness oracle adapter.
 set -eu

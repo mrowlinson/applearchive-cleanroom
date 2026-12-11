@@ -34,9 +34,12 @@
 set -u
 : "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
 AEA=${AEA:-/usr/bin/aea}
-CLI=${CLI:-/Volumes/NVME/applearchive-cleanroom-ws/build/unified/aae-cli}
 HERE=$(dirname "$0")
-WORK=${1:-$TMPDIR/aeadc-bed-$$}
+REPO=$(CDPATH= cd -- "$HERE/.." && pwd)
+CLI=${CLI:-$REPO/build/aae-cli}
+OWN_WORK=0
+if [ $# -ge 1 ]; then WORK=$1; else WORK=$(mktemp -d "$TMPDIR/aeadc-bed.XXXXXX"); OWN_WORK=1; fi
+trap 'if [ "$OWN_WORK" = 1 ]; then rm -rf "$WORK"; fi' EXIT
 mkdir -p "$WORK"
 fail=0
 npass=0
@@ -82,38 +85,44 @@ for v in hello-p1-nopad hello-p5; do
   if [ $? -eq 0 ] && cmp -s "$WORK/$v.out" "$REPO/vectors/selfgen/aar/hello-raw.aar"; then ok "pin-$v"; else bad "pin-$v"; fi
 done
 
+creds_for() { # profile style(c-enc|c-dec|ora-enc|ora-dec) -> creds string
+  case "$1:$2" in
+    0:c-enc) echo "--sign-priv $WORK/ec-priv.pem";;
+    0:c-dec) echo "--sign-pub $WORK/ec-pub.pem";;
+    0:ora-enc) echo "-sign-priv $WORK/ec-priv.pem";;
+    0:ora-dec) echo "-sign-pub $WORK/ec-pub.pem";;
+    1:c-enc|1:c-dec) echo "--key $WORK/key32.bin";;
+    1:ora-enc|1:ora-dec) echo "-key $WORK/key32.bin";;
+    2:c-enc) echo "--key $WORK/key32.bin --sign-priv $WORK/ec-priv.pem";;
+    2:c-dec) echo "--key $WORK/key32.bin --sign-pub $WORK/ec-pub.pem";;
+    2:ora-enc) echo "-key $WORK/key32.bin -sign-priv $WORK/ec-priv.pem";;
+    2:ora-dec) echo "-key $WORK/key32.bin -sign-pub $WORK/ec-pub.pem";;
+    3:c-enc) echo "--recipient-pub $WORK/ec-pub.pem";;
+    3:c-dec) echo "--recipient-priv $WORK/ec-priv.pem";;
+    3:ora-enc) echo "-recipient-pub $WORK/ec-pub.pem";;
+    3:ora-dec) echo "-recipient-priv $WORK/ec-priv.pem";;
+    4:c-enc) echo "--recipient-pub $WORK/ec-pub.pem --sign-priv $WORK/ec-priv.pem";;
+    4:c-dec) echo "--recipient-priv $WORK/ec-priv.pem --sign-pub $WORK/ec-pub.pem";;
+    4:ora-enc) echo "-recipient-pub $WORK/ec-pub.pem -sign-priv $WORK/ec-priv.pem";;
+    4:ora-dec) echo "-recipient-priv $WORK/ec-priv.pem -sign-pub $WORK/ec-pub.pem";;
+    5:c-enc|5:c-dec) echo "--password $PW";;
+    5:ora-enc|5:ora-dec) echo "-password-value $PW";;
+    *) echo "creds_for: unknown $1:$2" >&2; return 1;;
+  esac
+}
+
 echo "== leg3 profiles 0-5 (C->C, C->oracle, oracle->C on msg)"
 for p in 0 1 2 3 4 5; do
-  extra=""; dextra=""
-  case $p in
-    0) extra="--sign-priv $WORK/ec-priv.pem"; dextra="--sign-pub $WORK/ec-pub.pem" ;;
-    1) extra="--key $WORK/key32.bin"; dextra="--key $WORK/key32.bin" ;;
-    2) extra="--key $WORK/key32.bin --sign-priv $WORK/ec-priv.pem"; dextra="--key $WORK/key32.bin --sign-pub $WORK/ec-pub.pem" ;;
-    3) extra="--recipient-pub $WORK/ec-pub.pem"; dextra="--recipient-priv $WORK/ec-priv.pem" ;;
-    4) extra="--recipient-pub $WORK/ec-pub.pem --sign-priv $WORK/ec-priv.pem"; dextra="--recipient-priv $WORK/ec-priv.pem --sign-pub $WORK/ec-pub.pem" ;;
-    5) extra="--password $PW"; dextra="--password $PW" ;;
-  esac
+  extra=$(creds_for "$p" c-enc); dextra=$(creds_for "$p" c-dec)
+  # shellcheck disable=SC2086
   "$CLI" aeadc encrypt --profile $p $extra -a none --checksum sha256 --padding none -i "$WORK/msg.txt" -o "$WORK/p$p-c.aea" 2>/dev/null || { bad "enc-p$p"; continue; }
   "$CLI" aeadc decrypt $dextra -i "$WORK/p$p-c.aea" -o "$WORK/p$p-cc.out" 2>/dev/null && cmp -s "$WORK/p$p-cc.out" "$WORK/msg.txt" && ok "p$p-rt" || bad "p$p-rt"
-  # oracle cross: profile flags are oracle-style (-profile/-password-value/-key)
-  oextra=""
-  case $p in
-    0) oextra="-sign-pub $WORK/ec-pub.pem" ;;
-    1) oextra="-key $WORK/key32.bin" ;;
-    2) oextra="-key $WORK/key32.bin -sign-pub $WORK/ec-pub.pem" ;;
-    3) oextra="-recipient-priv $WORK/ec-priv.pem" ;;
-    4) oextra="-recipient-priv $WORK/ec-priv.pem -sign-pub $WORK/ec-pub.pem" ;;
-    5) oextra="-password-value $PW" ;;
-  esac
+  oextra=$(creds_for "$p" ora-dec)
+  # shellcheck disable=SC2086
   "$AEA" decrypt $oextra -i "$WORK/p$p-c.aea" -o "$WORK/p$p-co.out" 2>/dev/null && cmp -s "$WORK/p$p-co.out" "$WORK/msg.txt" && ok "p$p-c2ora" || bad "p$p-c2ora"
-  case $p in
-    0) "$AEA" encrypt -profile $p -sign-priv "$WORK/ec-priv.pem" -a none -i "$WORK/msg.txt" -o "$WORK/p$p-o.aea" 2>/dev/null ;;
-    1) "$AEA" encrypt -profile $p -key "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/p$p-o.aea" 2>/dev/null ;;
-    2) "$AEA" encrypt -profile $p -key "$WORK/key32.bin" -sign-priv "$WORK/ec-priv.pem" -a none -i "$WORK/msg.txt" -o "$WORK/p$p-o.aea" 2>/dev/null ;;
-    3) "$AEA" encrypt -profile $p -recipient-pub "$WORK/ec-pub.pem" -a none -i "$WORK/msg.txt" -o "$WORK/p$p-o.aea" 2>/dev/null ;;
-    4) "$AEA" encrypt -profile $p -recipient-pub "$WORK/ec-pub.pem" -sign-priv "$WORK/ec-priv.pem" -a none -i "$WORK/msg.txt" -o "$WORK/p$p-o.aea" 2>/dev/null ;;
-    5) "$AEA" encrypt -profile $p -password-value "$PW" -a none -i "$WORK/msg.txt" -o "$WORK/p$p-o.aea" 2>/dev/null ;;
-  esac
+  oenc=$(creds_for "$p" ora-enc)
+  # shellcheck disable=SC2086
+  "$AEA" encrypt -profile $p $oenc -a none -i "$WORK/msg.txt" -o "$WORK/p$p-o.aea" 2>/dev/null
   "$CLI" aeadc decrypt $dextra -i "$WORK/p$p-o.aea" -o "$WORK/p$p-oc.out" 2>/dev/null && cmp -s "$WORK/p$p-oc.out" "$WORK/msg.txt" && ok "p$p-ora2c" || bad "p$p-ora2c"
 done
 
@@ -136,7 +145,7 @@ done
 for alg in lzbitmap lzraven; do
   "$AEA" encrypt -profile 5 -password-value "$PW" -a $alg -i "$WORK/big.txt" -o "$WORK/o-$alg.aea" 2>/dev/null || { bad "oenc-$alg"; continue; }
   "$CLI" aeadc decrypt --password "$PW" -i "$WORK/o-$alg.aea" -o "$WORK/o-$alg-oc.out" 2>/dev/null && cmp -s "$WORK/o-$alg-oc.out" "$WORK/big.txt" && ok "ora2c-$alg" || bad "ora2c-$alg"
-  out=$("$CLI" aeadc encrypt --profile 5 --password "$PW" -a $alg -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>&1); rc=$?
+  "$CLI" aeadc encrypt --profile 5 --password "$PW" -a $alg -i "$WORK/msg.txt" -o "$WORK/x.aea" >/dev/null 2>&1; rc=$?
   if [ $rc -ne 0 ]; then ok "noenc-$alg"; else bad "noenc-$alg"; fi
 done
 # all codecs on empty + tiny (decoder edge shapes)
@@ -157,7 +166,8 @@ transplant() { # $1=profile $2=key-or-pw-flag $3=ckname $4=cksize $5=in $6=tag
   _pe=$((12 + _asz + _sl + _pl + 144))
   _so=$((_pe - 144)); _no=$((_pe + _shsz * 256)); _mo=$((_no + 32))
   _salt=$(dd bs=1 skip=$_so count=32 if="$WORK/t-$_tag-o.aea" 2>/dev/null | xxd -p -c 32)
-  _nmac=$(dd bs=1 skip=$_no count=$((32 * 256)) if="$WORK/t-$_tag-o.aea" 2>/dev/null | xxd -p -c 8192)
+  _nmac=$(dd bs=1 skip=$_no count=32 if="$WORK/t-$_tag-o.aea" 2>/dev/null | xxd -p -c 32)
+  [ ${#_nmac} -eq 64 ] || { bad "tcenc-$_tag"; return; }
   _smac=$(dd bs=1 skip=$_mo count=$((32 * 256)) if="$WORK/t-$_tag-o.aea" 2>/dev/null | xxd -p -c 8192)
   _ccred=$_cred
   case "$_cred" in -key\ *) _ccred="--key ${_cred#-key }";; -password-value\ *) _ccred="--password ${_cred#-password-value }";; esac
@@ -290,6 +300,5 @@ if AEAD_PY="$SHIM" CLI="$CLI" sh "$HERE/test_aea_enc.sh" > "$WORK/aea-enc.log" 2
 tail -3 "$WORK/aea-enc.log"
 
 echo "== $npass passed, fail=$fail"
-rm -rf "$WORK"
 [ $fail -eq 0 ] && echo "AEADC-GREEN" || echo "AEADC-RED"
 exit $fail

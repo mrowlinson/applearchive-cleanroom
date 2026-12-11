@@ -1,7 +1,8 @@
 #!/bin/sh
 # harness/impl-adapter.sh — LEGACY encode-side shim (writer1 race era).
-# SCOPE: aar-encode only for raw/lzfse/zlib via src/encode.py; every other
-# subcommand passes through to the ORACLE adapter (oracle bytes execute
+# SCOPE: aar-encode for all 7 algs (raw|lzfse|zlib|lzma|lz4|lzraven|lzbitmap)
+# via src/encode.py; every other subcommand passes through to the ORACLE
+# adapter (oracle bytes execute
 # here — never mistake this shim for impl coverage). The shipped impl
 # path is the unified CLI: src/aae-cli (Python reference) and
 # ./build/aae-cli (C binary), exercised directly by tests/test_cli.sh.
@@ -29,7 +30,11 @@ case "$cmd" in
       esac
     done
     [ $# -eq 2 ] || { echo "usage: impl-adapter aar-encode [--alg A] [--block S] [--threads N] SRCDIR OUT" >&2; exit 2; }
-    exec python3 "$ENC" "$1" "$2" --alg "$alg" ${block:+--block "$block"} ${threads:+--threads "$threads"}
+    _src=$1; _dst=$2
+    set -- python3 "$ENC" "$_src" "$_dst" --alg "$alg"
+    [ -n "$block" ] && set -- "$@" --block "$block"
+    [ -n "$threads" ] && set -- "$@" --threads "$threads"
+    exec "$@" 
     ;;
   aar-decode|aar-list|aea-encrypt|aea-decrypt|aea-id)
     exec sh "$ORACLE" "$cmd" "$@"

@@ -20,19 +20,8 @@ CT=${CT:-/usr/bin/compression_tool}
 RAV=$ROOT/src/ravframe.py
 command -v python3 >/dev/null || { echo "need python3" >&2; exit 2; }
 mkdir -p "$WORK" "$ROOT/vectors"
-pin_get() { grep "^$1," "$PINS" | head -1 | cut -d, -f3; }
-chk() { # name check val [bytes]
-  if [ -n "${RECORD:-}" ]; then
-    echo "$1,$2,$3,${4:-0},$GEN,$OS,ct-lzraven" >> "$PINS.new"
-    echo "REC $1=$3"
-  else
-    [ -f "$PINS" ] || { echo "missing $PINS (RECORD=1 first)" >&2; exit 2; }
-    exp=$(pin_get "$1")
-    if [ "$3" = "$exp" ]; then echo "PASS $1"; else echo "FAIL $1: got $3 want $exp"; FAIL=1; fi
-  fi
-}
-sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
-sz() { wc -c < "$1" | tr -d ' '; }
+BE=ct-lzraven
+. "$HERE/lib-pins.sh"
 echo "== probe =="
 [ -x "$CT" ] || { echo "need $CT" >&2; exit 2; }
 "$CT" -encode -a lzraven -i /dev/null -o "$WORK/probe.bin" 2>/dev/null || { echo "ct raven failed" >&2; exit 2; }
@@ -43,8 +32,8 @@ fi
 mk() { # tag nbytes z|seedN|pat
   case "$3" in
     z) head -c "$2" /dev/zero > "$WORK/$1.bin";;
-    seed*) python3 -c "import random; open('$WORK/$1.bin','wb').write(random.Random(${3#seed}).randbytes($2))";;
-    pat) python3 -c "open('$WORK/$1.bin','wb').write((b'ABCDEFGH'*(($2+7)//8))[:$2])";;
+    seed*) python3 -c "import random,sys;open(sys.argv[1],'wb').write(random.Random(int(sys.argv[2][4:])).randbytes(int(sys.argv[3])))" "$WORK/$1.bin" "$3" "$2";;
+    pat) python3 -c "import sys;open(sys.argv[1],'wb').write((b'ABCDEFGH'*((int(sys.argv[2])+7)//8))[:int(sys.argv[2])])" "$WORK/$1.bin" "$2";;
   esac
 }
 CELL() { # tag nbytes kind : closed + f2 + sha pins (+ store pin)
@@ -56,7 +45,7 @@ CELL() { # tag nbytes kind : closed + f2 + sha pins (+ store pin)
       *CLOSED*) c=CLOSED;; *) c=BAD;;
     esac
     chk "f-$tag-closed" str "$c" "$(sz "$WORK/$tag.rav")"
-    f2=$(python3 -c "import struct;print('%08x' % struct.unpack('<I', open('$WORK/$tag.rav','rb').read()[4:8])[0])" 2>/dev/null || echo none)
+    f2=$(python3 -c "import struct,sys;print('%08x' % struct.unpack('<I', open(sys.argv[1],'rb').read()[4:8])[0])" "$WORK/$tag.rav" 2>/dev/null || echo none)
     if [ "$n" -eq 0 ]; then f2=00000000; fi
     chk "f-$tag-f2" str "$f2" "$(sz "$WORK/$tag.rav")"
     chk "f-$tag" sha "$(sha "$WORK/$tag.rav")" "$(sz "$WORK/$tag.rav")"
@@ -93,7 +82,7 @@ SCELL() { # tag nbytes kind : CELL + --raw verbatim pin (all-stored only)
       *rawmatch*) m=MATCH;; *) m=SKIP;;
     esac
     chk "f-$tag-closed" str "$c" "$(sz "$WORK/$tag.rav")"
-    f2=$(python3 -c "import struct;print('%08x' % struct.unpack('<I', open('$WORK/$tag.rav','rb').read()[4:8])[0])" 2>/dev/null || echo none)
+    f2=$(python3 -c "import struct,sys;print('%08x' % struct.unpack('<I', open(sys.argv[1],'rb').read()[4:8])[0])" "$WORK/$tag.rav" 2>/dev/null || echo none)
     chk "f-$tag-f2" str "$f2" "$(sz "$WORK/$tag.rav")"
     chk "f-$tag" sha "$(sha "$WORK/$tag.rav")" "$(sz "$WORK/$tag.rav")"
     chk "f-$tag-rawmatch" str "$m" "$(sz "$WORK/$tag.rav")"

@@ -22,17 +22,20 @@ IS_C=0; [ -n "${CLI_BIN:-}" ] && IS_C=1
 NVME_WS=${NVME_WS:-/Volumes/NVME/applearchive-cleanroom-ws}
 : "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
 WORK=${1:-$(mktemp -d "$TMPDIR/cli-battery.XXXXXX")}
-FAIL=0; PASS=0; TOTAL=0
+FAIL=0; PASS=0; TOTAL=0; KDIFF=0
 pass() { PASS=$((PASS+1)); TOTAL=$((TOTAL+1)); echo "PASS $1"; }
 fail() { TOTAL=$((TOTAL+1)); FAIL=1; echo "FAIL $1"; }
 die() { echo "HARNESS-ERROR $*" >&2; exit 2; }
-freeze() { find "$1" -exec touch -h -t 202001020304.05 {} + 2>/dev/null || true; }
+freeze() { find "$1" -exec touch -h -t 202001020304.05 {} + || { echo "FAIL freeze $1"; FAIL=1; }; }
 
 command -v cc >/dev/null || die "no cc"
 command -v make >/dev/null || die "no make"
 [ -x "$IMPL" ] || die "not executable: $IMPL"
-AEAD_PY=${AEAD_PY:-$NVME_WS/writer2/.venv/bin/python}
-[ -x "$AEAD_PY" ] || die "no AEAD_PY: $AEAD_PY"
+AEAD_PY=${AEAD_PY:-}
+if [ "$IS_C" = 0 ]; then
+  if [ -z "$AEAD_PY" ] && [ -x "$NVME_WS/writer2/.venv/bin/python" ]; then AEAD_PY=$NVME_WS/writer2/.venv/bin/python; fi
+  [ -x "$AEAD_PY" ] || die "no AEAD_PY: $AEAD_PY (set AEAD_PY to venv python w/ cryptography+lz4)"
+fi
 export AEAD_PY
 if [ -z "${LZFSE_DYLIB:-}" ] && [ -f "$NVME_WS/tools/lzfse/build/bin/liblzfse.dylib" ]; then
   LZFSE_DYLIB=$NVME_WS/tools/lzfse/build/bin/liblzfse.dylib; export LZFSE_DYLIB
@@ -45,7 +48,7 @@ echo "== C mode: single unified binary $IMPL (no backends, no backend env) =="
 unset AAD_BIN AAE_C AEAD_C
 else
 echo "== build aad scaffolding (python decode leg only; NVME only) =="
-make -C "$ROOT" OUTDIR="$WORK/build-aad" "$WORK/build-aad/aad" >/dev/null 2>&1 || die "aad build failed"
+make -C "$ROOT" OUTDIR="$WORK/build-aad" "$WORK/build-aad/aad" >"$WORK/build-aad.log" 2>&1 || { tail -20 "$WORK/build-aad.log" | sed 's/^/  /' >&2; die "aad build failed"; }
 AAD_BIN=$WORK/build-aad/aad; export AAD_BIN
 [ -x "$AAD_BIN" ] || die "missing aad binary"
 fi
@@ -129,11 +132,9 @@ if cmp -s "$WORK/d-p5.bin" "$WORK/do-p5.bin"; then pass "dec-bytes-p5"; else fai
 # stdio shape: IN=- OUT=- pipe parity
 if aea encrypt -profile 1 -key "$V/aea/testkey.bin" -a none -padding none -i "$V/aar/hello-raw.aar" -o "$WORK/p1-none.aea" 2>/dev/null; then
   pass "stdio-fixture-exit"
-  if "$AEAD_PY" -c "import sys" </dev/null 2>/dev/null; then
-    if run_impl aea-decrypt --key "hex:$KEYHEX" - - <"$WORK/p1-none.aea" >"$WORK/d-stdio.bin" 2>/dev/null \
-       && aea decrypt -key "$V/aea/testkey.bin" -i "$WORK/p1-none.aea" -o "$WORK/do-stdio.bin" 2>/dev/null \
-       && cmp -s "$WORK/d-stdio.bin" "$WORK/do-stdio.bin"; then pass "dec-stdio-bytes"; else fail "dec-stdio-bytes"; fi
-  fi
+  if run_impl aea-decrypt --key "hex:$KEYHEX" - - <"$WORK/p1-none.aea" >"$WORK/d-stdio.bin" 2>/dev/null \
+     && aea decrypt -key "$V/aea/testkey.bin" -i "$WORK/p1-none.aea" -o "$WORK/do-stdio.bin" 2>/dev/null \
+     && cmp -s "$WORK/d-stdio.bin" "$WORK/do-stdio.bin"; then pass "dec-stdio-bytes"; else fail "dec-stdio-bytes"; fi
 else fail "stdio-fixture-exit"; fi
 
 echo "== cells aar-encode lzraven (parity, wired via src/encode.py) =="
@@ -229,7 +230,7 @@ run_impl aea-encrypt "$WORK/msg-aea.txt" "$WORK/x-nousage.aea" 2>/dev/null; rc=$
 # mode until the C lane adds validation.)
 threads_cell() { # name...
   _tn=$1; shift
-  if [ "$IS_C" = 1 ]; then echo "SKIP $_tn (C forwards --threads unvalidated)"; return; fi
+  if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); echo "KNOWN-DIFF $_tn (C forwards --threads unvalidated)"; return; fi
   run_impl "$@" 2>/dev/null; _trc=$?
   if [ "$_trc" -eq 2 ]; then pass "$_tn"; else fail "$_tn"; fi
 }
@@ -239,11 +240,11 @@ threads_cell "encode-threadsabc-exit2" aar-encode --alg raw --threads nope "$WOR
 # bare --key rejected like the oracle (no silent hex: prefixing;
 # Python-reference surface — the C binary accepts bare hex, so SKIP in C
 # mode until the C lane matches oracle strictness).
-if [ "$IS_C" = 1 ]; then echo "SKIP enc-barekey-reject (C accepts bare --key)";
+if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); echo "KNOWN-DIFF enc-barekey-reject (C accepts bare --key)";
 else run_impl aea-encrypt --profile 1 --key "$EKEYHEX" "$WORK/msg-aea.txt" "$WORK/x-bare.aea" 2>"$WORK/bare.stderr"; rc=$?
 if [ "$rc" -ne 0 ] && grep -q "key-value must be hex:" "$WORK/bare.stderr"; then pass "enc-barekey-reject"; else fail "enc-barekey-reject"; fi; fi
 
-echo "== cells aea-encrypt flag forwarding (cli.c:1024-1048 wiring) =="
+echo "== cells aea-encrypt flag forwarding (aea-encrypt flag table in cli.c) =="
 # every forwarded flag takes effect: oracle must decrypt the CLI output.
 # --checksum/--padding/--alg/--block/--key-file/--auth-data(+value/key)
 printf 'hello-aea-secret-bytes\n' > "$WORK/plain-fwd.bin"
@@ -278,7 +279,7 @@ if run_impl aea-id "$WORK/e-p1.aea" >"$WORK/id-file.txt" 2>/dev/null \
    && run_impl aea-id - <"$WORK/e-p1.aea" >"$WORK/id-stdin.txt" 2>/dev/null \
    && cmp -s "$WORK/id-file.txt" "$WORK/id-stdin.txt" \
    && grep -qE '^[0-9a-f]{64}$' "$WORK/id-stdin.txt"; then pass "id-stdin-spool"; else fail "id-stdin-spool"; fi
-# spool failure must name aea-id (cli.c:1130 says "aar-list:" — C bug, patch text with parent)
+# spool failure must name aea-id (die_msg spool path)
 touch "$WORK/spool-blocker"
 TMPDIR="$WORK/spool-blocker/sub" run_impl aea-id - <"$WORK/e-p1.aea" >"$WORK/id-bad.out" 2>"$WORK/id-bad.err"; rc=$?
 if [ "$rc" -ne 0 ] && grep -q "aea-id" "$WORK/id-bad.err"; then pass "id-spool-label";
@@ -298,7 +299,7 @@ canon_cell "encode-badblock-upper" 4M "aae-cli: aar-encode --alg raw: invalid bl
 canon_cell "encode-badblock-range" 99999999999999999999 "aae-cli: aar-encode --alg raw: invalid block size: 99999999999999999999"
 run_impl aar-encode --alg raw "$WORK/does-not-exist-xyz" "$WORK/x-missing.aar" 2>"$WORK/missing.stderr"; rc=$?
 if [ "$rc" -eq 1 ] && grep -q "does-not-exist-xyz" "$WORK/missing.stderr"; then pass "encode-missing-src"; else fail "encode-missing-src"; fi
-if [ "$IS_C" = 1 ]; then echo "SKIP encode-threads0-exit2 (C forwards --threads unvalidated)";
+if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); echo "KNOWN-DIFF encode-threads0-exit2 (C forwards --threads unvalidated)";
 else run_impl aar-encode --alg raw --threads 0 "$WORK/src" "$WORK/x-t0b.aar" 2>/dev/null; rc=$?
 [ "$rc" -eq 2 ] && pass "encode-threads0-exit2" || fail "encode-threads0-exit2"; fi
 
@@ -348,7 +349,7 @@ parcase list-usage2 full -- aar-list a b
 parcase list-missing full -- aar-list /nonexistent-xyz
 parcase enc-noprofile full -- aea-encrypt x y
 parcase enc-unknown full -- aea-encrypt --bogus --profile 1 x y
-parcase enc-usage full -- aea-encrypt --profile 1 onlyone
+parcase enc-usage-aea full -- aea-encrypt --profile 1 onlyone
 parcase enc-missing full -- aea-encrypt --profile 1 /nonexistent-xyz out
 parcase dec-usage full -- aea-decrypt x
 parcase dec-unknown full -- aea-decrypt --bogus x y
@@ -357,6 +358,6 @@ parcase id-usage2 full -- aea-id a b
 parcase id-missing full -- aea-id /nonexistent-xyz
 fi
 
-echo "== cells=$PASS/$TOTAL fail=$FAIL =="
+echo "== cells=$PASS/$TOTAL fail=$FAIL knowndiff=$KDIFF =="
 [ "$FAIL" -eq 0 ] && echo CLI-BATTERY-GREEN || echo CLI-BATTERY-RED
 exit "$FAIL"

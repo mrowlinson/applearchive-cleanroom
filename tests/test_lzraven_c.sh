@@ -19,14 +19,14 @@
 # refusal cells use the committed stream harness, untouched). Cell count and
 # oracle comparisons unchanged.
 # Usage: TMPDIR=<nvme-scratch> sh tests/test_lzraven_c.sh [workdir]
-# Needs: CLI (default WS unified build), CT, AA. Exit 0 GREEN/1 RED/2 setup.
+# Needs: CLI (default $ROOT/build/aae-cli), CT, AA. Exit 0 GREEN/1 RED/2 setup.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 : "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
 WORK=${1:-$(mktemp -d "$TMPDIR/lzravenc.XXXXXX")}
 PINS=$ROOT/vectors/lzraven-PINS.csv
-CLI=${CLI:-/Volumes/NVME/applearchive-cleanroom-ws/build/unified/aae-cli}
+CLI=${CLI:-$ROOT/build/aae-cli}
 CT=${CT:-/usr/bin/compression_tool}
 AA=${AA:-/usr/bin/aa}
 FAIL=0
@@ -38,46 +38,16 @@ GEN=test_lzraven_c.sh
 [ -f "$PINS" ] || { echo "missing $PINS" >&2; exit 2; }
 command -v cc >/dev/null || { echo "need cc" >&2; exit 2; }
 mkdir -p "$WORK"
-pin_get() { grep "^$1," "$PINS" | head -1 | cut -d, -f3; }
-chk() { # name check val [bytes]
-  exp=$(pin_get "$1")
-  if [ "$3" = "$exp" ]; then echo "PASS $1"; else echo "FAIL $1: got $3 want $exp"; FAIL=1; fi
-}
-sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
-sz() { wc -c < "$1" | tr -d ' '; }
+PINLIB_NO_RECORD=1
+BE=
+. "$HERE/lib-pins.sh"
 echo "== build C stream harness (committed sources only) =="
-cat > "$WORK/ravmain.c" <<'EOF'
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include "lzravenc.h"
-int main(int argc, char **argv) {
-    if (argc != 4 || strcmp(argv[1], "--raw")) {
-        fprintf(stderr, "usage: lzraven.py --raw INFILE OUTFILE\n"); return 2;
-    }
-    FILE *fi = fopen(argv[2], "rb");
-    if (!fi) { fprintf(stderr, "lzraven: read %s: %s\n", argv[2], strerror(errno)); return 1; }
-    fseek(fi, 0, SEEK_END); long z = ftell(fi); fseek(fi, 0, SEEK_SET);
-    if (z < 0) { fprintf(stderr, "lzraven: read %s: %s\n", argv[2], strerror(errno)); return 1; }
-    uint8_t *d = malloc((size_t)z + 1); if (!d) exit(1);
-    if (z > 0 && fread(d, 1, (size_t)z, fi) != (size_t)z) {
-        fprintf(stderr, "lzraven: read %s: %s\n", argv[2], strerror(errno)); return 1;
-    }
-    fclose(fi);
-    char err[256]; size_t on = 0;
-    uint8_t *o = lzraven_encode_stream(d, (size_t)z, &on, err, sizeof err);
-    if (!o) { fprintf(stderr, "lzraven: unclosed: %s\n", err); free(d); return 1; }
-    FILE *f = fopen(argv[3], "wb");
-    if (!f) { fprintf(stderr, "lzraven: write %s: %s\n", argv[3], strerror(errno)); free(d); free(o); return 1; }
-    if (on && fwrite(o, 1, on, f) != on) {
-        fprintf(stderr, "lzraven: write %s: %s\n", argv[3], strerror(errno)); return 1;
-    }
-    fclose(f); free(d); free(o); return 0;
-}
-EOF
-cc -O2 -Wall -Wextra -std=c11 -I"$ROOT/src/c" -o "$WORK/ravstream" \
-  "$WORK/ravmain.c" "$ROOT/src/c/lzravenc.c" || { echo "harness build failed" >&2; exit 2; }
+cc -O2 -Wall -Wextra -std=c11 -I"$ROOT/src/c" \
+  -DSTREAM_ENCODE_FN=lzraven_encode_stream -DSTREAM_PROG='"lzraven"' \
+  -DSTREAM_USAGE='"usage: lzraven.py --raw INFILE OUTFILE"' \
+  -DSTREAM_REFUSE_FMT='"lzraven: unclosed: %s\n"' -DSTREAM_REFUSE_RC=1 \
+  -DSTREAM_REQUIRE_RAW=1 \
+  -o "$WORK/ravstream" "$HERE/stream-harness-main.c" "$ROOT/src/c/lzravenc.c" || { echo "harness build failed" >&2; exit 2; }
 ZCELL() { # n : zeros-N triple compare (oracle vs py vs C) + pins
   n=$1
   if [ "$n" -eq 0 ]; then : > "$WORK/z$n.bin"; else head -c "$n" /dev/zero > "$WORK/z$n.bin" 2>/dev/null || { echo "FAIL z$n input"; FAIL=1; return; }; fi
@@ -107,7 +77,7 @@ for s in 821 1077 1500 524288; do
 done
 echo "== stored cells (random + greet, py==C + pins) =="
 RCELL() { # tag size seed
-  python3 -c "import random; open('$WORK/$1.bin','wb').write(random.Random($3).randbytes($2))"
+  python3 -c "import random,sys;open(sys.argv[1],'wb').write(random.Random(int(sys.argv[2])).randbytes(int(sys.argv[3])))" "$WORK/$1.bin" "$3" "$2"
   "$CT" -encode -a lzraven -i "$WORK/$1.bin" -o "$WORK/$1.ora.rav" 2>/dev/null || { echo "FAIL $1 oracle rc"; FAIL=1; return; }
   python3 "$ROOT/src/lzraven.py" --raw "$WORK/$1.bin" "$WORK/$1.py.rav" 2>/dev/null || { echo "FAIL $1 py rc"; FAIL=1; return; }
   "$WORK/ravstream" --raw "$WORK/$1.bin" "$WORK/$1.c.rav" 2>/dev/null || { echo "FAIL $1 C rc"; FAIL=1; return; }
@@ -139,12 +109,12 @@ if cmp -s "$WORK/rep.py.rav" "$WORK/rep.c.rav"; then
   fi
 else echo "FAIL rep: py!=C (stored-guess diverged)"; FAIL=1; fi
 echo "== e2e .aar cells (oracle vs py vs C, incl. 1k multi-block) =="
-fix() { find "$1" -exec touch -d '2001-02-03 04:05:06' {} + 2>/dev/null; links=$(find "$1" -type l); if [ -n "$links" ]; then touch -h -d '2001-02-03 04:05:06' $links 2>/dev/null; fi; return 0; }
+. "$HERE/lib-cell.sh"
+. "$HERE/builders-lzbitmap.sh"
 E2E() { # tag [block]
   tag=$1; blk=${2:-}
   mkdir -p "$WORK/in-$tag"
-  python3 -c "import random;random.seed(7);open('$WORK/in-$tag/p','wb').write(bytes(random.randrange(256) for _ in range(3000)))"
-  python3 -c "import random;random.seed(8);open('$WORK/in-$tag/q','wb').write(bytes(random.randrange(256) for _ in range(100000)))"
+  build_lzraven_e2e_pair "$WORK/in-$tag"
   fix "$WORK/in-$tag"
   "$AA" archive -a lzraven -t 1 ${blk:+-b "$blk"} -d "$WORK/in-$tag" -o "$WORK/$tag.expect.aar" 2>"$WORK/$tag.err" || { echo "FAIL $tag oracle rc"; FAIL=1; return; }
   python3 "$ROOT/src/encode.py" "$WORK/in-$tag" "$WORK/$tag.py.aar" --alg lzraven ${blk:+--block "$blk"} 2>>"$WORK/$tag.err" || { echo "FAIL $tag py rc"; FAIL=1; return; }

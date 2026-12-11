@@ -18,7 +18,7 @@
 
 ## Result files
 
-- 1 file per run: provenance header (adapter probe output + seed + date) + 1 row per cell (name, status, bytes, sha, ms).
+- 1 file per run: provenance header (adapter probe output + seed + date) + 1 row per cell (name, status, bytes, sha; ms omitted-by-design until timing protocol).
 - Verdicts by setdiff vs base run (full keys), never eyeball.
 
 ## Text-output cells (aar-list, aea-id)
@@ -40,9 +40,10 @@
   tree revision. Legs: HYGIENE (no build artifacts; committed
   `vectors/*.aar` fixtures exempt), C-BUILD, batteries
   (rawenc/pbze/lzma/smoke/outer2/rb2/ravframe + C-parity variants +
-  SMOKE-IMPL/IMPL2 + units), PINS (file match, else in-band
+  SMOKE-IMPL + units), PINS (file match, else in-band
   `PASS <name> bytes=… sha=…` attestation with FULL-sha compare),
   PINSET (battery PASS set == csv row set), CONTAM (no vendor/disasm
   markers, no Mach-O), OSS (new-dep scan; liblzma 5.8.4 + lzfse
-  nominated-only), system-Compression deny (A-12), ADOPT (harness-oracle parity).
+  nominated-only), system-Compression deny (A-12), ADOPT (harness-oracle
+  parity; WARN-only -- a diff never sets the gate fail).
 - Impl-vs-oracle: same battery, both backends, setdiff must be empty on bytes cells.

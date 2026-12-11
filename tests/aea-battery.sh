@@ -6,11 +6,19 @@
 set -u
 : "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-AEAD_PY=${AEAD_PY:-/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python}
-LZFSE_BIN=${LZFSE_BIN:-/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzfse/build/bin/lzfse}
-ZBM_BIN=${ZBM_BIN:-/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/zbm/zbmcat}
-LZR_BIN=${LZR_BIN:-/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzraven/build/lzraven_dec}
-export LZFSE_BIN ZBM_BIN LZR_BIN
+AEAD_PY=${AEAD_PY:-}
+if [ -z "$AEAD_PY" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python ]; then AEAD_PY=/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python; fi
+[ -x "$AEAD_PY" ] || { echo "set AEAD_PY to venv python (cryptography+lz4)" >&2; exit 2; }
+LZFSE_BIN=${LZFSE_BIN:-}
+if [ -z "$LZFSE_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzfse/build/bin/lzfse ]; then LZFSE_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzfse/build/bin/lzfse; fi
+[ -n "$LZFSE_BIN" ] || { echo "set LZFSE_BIN to own-built lzfse CLI" >&2; exit 2; }
+ZBM_BIN=${ZBM_BIN:-}
+if [ -z "$ZBM_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/zbm/zbmcat ]; then ZBM_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/zbm/zbmcat; fi
+[ -n "$ZBM_BIN" ] || { echo "set ZBM_BIN to own-built zbmcat" >&2; exit 2; }
+LZR_BIN=${LZR_BIN:-}
+if [ -z "$LZR_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzraven/build/lzraven_dec ]; then LZR_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzraven/build/lzraven_dec; fi
+[ -n "$LZR_BIN" ] || { echo "set LZR_BIN to own-built lzraven_dec" >&2; exit 2; }
+export AEAD_PY LZFSE_BIN ZBM_BIN LZR_BIN
 WORK=$(mktemp -d "$TMPDIR/aea-bat.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 command -v aea >/dev/null 2>&1 || { echo "HARD FAIL no oracle aea (vacuous pass refused)"; exit 2; }
@@ -26,6 +34,40 @@ oracmp() { # name oracle-decrypt-args... (uses $EXP)
   name=$1; shift
   if aea decrypt "$@" -o "$WORK/out-ora.bin" 2>/dev/null \
      && cmp -s "$WORK/out-ora.bin" "$EXP"; then ok "ora-$name"; else bad "ora-$name"; fi
+}
+# errpair: both sides must reject (exit nonzero); ok/bad names preserved (CL-3).
+errpair_run() { # listfile: run argv from file (one arg per line)
+  _f=$1; set --
+  while IFS= read -r _x || [ -n "$_x" ]; do set -- "$@" "$_x"; done < "$_f"
+  "$@"
+}
+errpair() { # tag ora-args... -- pro-args...
+  _t=$1; shift; _s=ora
+  : > "$WORK/.ep-ora"; : > "$WORK/.ep-pro"
+  for _a in "$@"; do
+    if [ "$_a" = "--" ]; then _s=pro; continue; fi
+    printf '%s\n' "$_a" >> "$WORK/.ep-$_s"
+  done
+  if errpair_run "$WORK/.ep-ora" 2>/dev/null; then _ora=0; else _ora=1; fi
+  if errpair_run "$WORK/.ep-pro" 2>/dev/null; then _pro=0; else _pro=1; fi
+  if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ]; then ok "$_t"; else bad "$_t"; fi
+}
+setup() { # tag cmd... : setup-leg assert; harness-error (exit 2) naming the leg (CL-28)
+  _t=$1; shift
+  "$@" 2>/dev/null || { _rc=$?; echo "HARNESS-ERROR setup $_t failed rc=$_rc" >&2; exit 2; }
+}
+creds_for() { # profile style(ora|pro) -> decrypt creds string (CL-6)
+  case "$1:$2" in
+    1:ora) echo "-key $WORK/key32.bin";;
+    1:pro) echo "--key $WORK/key32.bin";;
+    2:ora) echo "-key $WORK/key32.bin -sign-pub $WORK/ec-pub.pem";;
+    2:pro) echo "--key $WORK/key32.bin --sign-pub $WORK/ec-pub.pem";;
+    3:ora) echo "-recipient-priv $WORK/ec-priv.pem";;
+    3:pro) echo "--recipient-priv $WORK/ec-priv.pem";;
+    4:ora) echo "-recipient-priv $WORK/ec-priv.pem -sign-pub $WORK/ec-pub.pem";;
+    4:pro) echo "--recipient-priv $WORK/ec-priv.pem --sign-pub $WORK/ec-pub.pem";;
+    *) echo "creds_for: unknown $1:$2" >&2; return 1;;
+  esac
 }
 
 (cd "$REPO/vectors/selfgen" && shasum -c SHA256SUMS >/dev/null 2>&1) || { echo "HARD FAIL pins"; exit 1; }
@@ -43,12 +85,12 @@ openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/ec-priv.pem" 2>/dev/
 openssl ec -in "$WORK/ec-priv.pem" -pubout -out "$WORK/ec-pub.pem" 2>/dev/null
 head -c 32 /dev/urandom > "$WORK/key32.bin"
 PW='testpw32....................................'
-aea encrypt -profile 0 -sign-priv "$WORK/ec-priv.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p0.aea" 2>/dev/null
-aea encrypt -profile 1 -key "$WORK/key32.bin" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p1.aea" 2>/dev/null
-aea encrypt -profile 2 -key "$WORK/key32.bin" -sign-priv "$WORK/ec-priv.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p2.aea" 2>/dev/null
-aea encrypt -profile 3 -recipient-pub "$WORK/ec-pub.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p3.aea" 2>/dev/null
-aea encrypt -profile 4 -recipient-pub "$WORK/ec-pub.pem" -sign-priv "$WORK/ec-priv.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p4.aea" 2>/dev/null
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p5.aea" 2>/dev/null
+setup "p0" aea encrypt -profile 0 -sign-priv "$WORK/ec-priv.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p0.aea"
+setup "p1" aea encrypt -profile 1 -key "$WORK/key32.bin" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p1.aea"
+setup "p2" aea encrypt -profile 2 -key "$WORK/key32.bin" -sign-priv "$WORK/ec-priv.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p2.aea"
+setup "p3" aea encrypt -profile 3 -recipient-pub "$WORK/ec-pub.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p3.aea"
+setup "p4" aea encrypt -profile 4 -recipient-pub "$WORK/ec-pub.pem" -sign-priv "$WORK/ec-priv.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p4.aea"
+setup "p5" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p5.aea"
 EXP=$WORK/msg.txt
 cell sg-p0 --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0.aea"
 cell sg-p1 --key "$WORK/key32.bin" -i "$WORK/p1.aea"
@@ -60,24 +102,24 @@ cell sg-p5 --password "$PW" -i "$WORK/p5.aea"
 # 4. codecs (900KB text, p5)
 python3 -c "open('$WORK/bigtext.bin','wb').write(b'The quick brown fox jumps over the lazy dog. '*20000)"
 for a in none zlib lzma lz4 lzfse lzbitmap; do
-  aea encrypt -profile 5 -password-value "$PW" -a $a -padding none -i "$WORK/bigtext.bin" -o "$WORK/c-$a.aea" 2>/dev/null
+  setup "c-$a" aea encrypt -profile 5 -password-value "$PW" -a $a -padding none -i "$WORK/bigtext.bin" -o "$WORK/c-$a.aea"
   EXP=$WORK/bigtext.bin
   cell codec-$a --password "$PW" -i "$WORK/c-$a.aea"
 done
-aea encrypt -profile 5 -password-value "$PW" -a lzraven -padding none -i "$WORK/bigtext.bin" -o "$WORK/c-lzraven.aea" 2>/dev/null
+setup "c-lzraven" aea encrypt -profile 5 -password-value "$PW" -a lzraven -padding none -i "$WORK/bigtext.bin" -o "$WORK/c-lzraven.aea"
 EXP=$WORK/bigtext.bin
 cell codec-lzraven --password "$PW" -i "$WORK/c-lzraven.aea"
 cp "$LZR_BIN" "$WORK/macho.bin"
-aea encrypt -profile 5 -password-value "$PW" -a lzraven -padding none -i "$WORK/macho.bin" -o "$WORK/c-lzraven-macho.aea" 2>/dev/null
+setup "c-lzraven-macho" aea encrypt -profile 5 -password-value "$PW" -a lzraven -padding none -i "$WORK/macho.bin" -o "$WORK/c-lzraven-macho.aea"
 EXP=$WORK/macho.bin
 cell codec-lzraven-macho --password "$PW" -i "$WORK/c-lzraven-macho.aea"
 # 4b. mixed-content lzraven (fires in-stream raw bit0 blocks, APROBE-01)
 python3 -c "import random;open('$WORK/mixrt.bin','wb').write(random.Random(7).randbytes(524288)+b'Mixed tail text. '*40000)"
-aea encrypt -profile 5 -password-value "$PW" -a lzraven -padding none -i "$WORK/mixrt.bin" -o "$WORK/c-lzraven-mixrt.aea" 2>/dev/null
+setup "c-lzraven-mixrt" aea encrypt -profile 5 -password-value "$PW" -a lzraven -padding none -i "$WORK/mixrt.bin" -o "$WORK/c-lzraven-mixrt.aea"
 EXP=$WORK/mixrt.bin
 cell codec-lzraven-mixrt --password "$PW" -i "$WORK/c-lzraven-mixrt.aea"
 python3 -c "import random;open('$WORK/mixtr.bin','wb').write(b'Mixed head text. '*40000+random.Random(9).randbytes(524288))"
-aea encrypt -profile 5 -password-value "$PW" -a lzraven -padding none -i "$WORK/mixtr.bin" -o "$WORK/c-lzraven-mixtr.aea" 2>/dev/null
+setup "c-lzraven-mixtr" aea encrypt -profile 5 -password-value "$PW" -a lzraven -padding none -i "$WORK/mixtr.bin" -o "$WORK/c-lzraven-mixtr.aea"
 EXP=$WORK/mixtr.bin
 cell codec-lzraven-mixtr --password "$PW" -i "$WORK/c-lzraven-mixtr.aea"
 # 4b2. A-014 AEA-transfer: raw bit0 blocks present + verbatim in AEA segs;
@@ -122,54 +164,54 @@ assert (n_tr, raw_tr) == (1, 0), (n_tr, raw_tr)
 EOF
 
 # 4c. padding modes (proto strips implicitly via segment structure; sizes APROBE-01)
-aea encrypt -profile 5 -password-value "$PW" -a none -i "$WORK/msg.txt" -o "$WORK/pad-def.aea" 2>/dev/null
+setup "pad-def" aea encrypt -profile 5 -password-value "$PW" -a none -i "$WORK/msg.txt" -o "$WORK/pad-def.aea"
 EXP=$WORK/msg.txt
 cell pad-default --password "$PW" -i "$WORK/pad-def.aea"
 for p in adaptive 16 4096 65536; do
-  aea encrypt -profile 5 -password-value "$PW" -a none -padding $p -i "$WORK/msg.txt" -o "$WORK/pad-$p.aea" 2>/dev/null
+  setup "pad-$p" aea encrypt -profile 5 -password-value "$PW" -a none -padding $p -i "$WORK/msg.txt" -o "$WORK/pad-$p.aea"
   EXP=$WORK/msg.txt
   cell pad-$p --password "$PW" -i "$WORK/pad-$p.aea"
 done
-aea encrypt -profile 1 -key "$WORK/key32.bin" -a zlib -i "$WORK/bigtext.bin" -o "$WORK/pad-big.aea" 2>/dev/null
+setup "pad-big" aea encrypt -profile 1 -key "$WORK/key32.bin" -a zlib -i "$WORK/bigtext.bin" -o "$WORK/pad-big.aea"
 EXP=$WORK/bigtext.bin
 cell pad-big-def --key "$WORK/key32.bin" -i "$WORK/pad-big.aea"
-aea encrypt -profile 1 -key "$WORK/key32.bin" -a zlib -padding 4096 -checksum murmur64 -i "$WORK/bigtext.bin" -o "$WORK/pad-ck.aea" 2>/dev/null
+setup "pad-ck" aea encrypt -profile 1 -key "$WORK/key32.bin" -a zlib -padding 4096 -checksum murmur64 -i "$WORK/bigtext.bin" -o "$WORK/pad-ck.aea"
 EXP=$WORK/bigtext.bin
 cell pad-cksum-combo --key "$WORK/key32.bin" -i "$WORK/pad-ck.aea"
 
 # 5. checksums
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum none -i "$WORK/msg.txt" -o "$WORK/k-none.aea" 2>/dev/null
+setup "k-none" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum none -i "$WORK/msg.txt" -o "$WORK/k-none.aea"
 EXP=$WORK/msg.txt
 cell cksum-none --password "$PW" -i "$WORK/k-none.aea"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum murmur64 -i "$WORK/msg.txt" -o "$WORK/k-mur.aea" 2>/dev/null
+setup "k-mur" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum murmur64 -i "$WORK/msg.txt" -o "$WORK/k-mur.aea"
 EXP=$WORK/msg.txt
 cell cksum-murmur --password "$PW" -i "$WORK/k-mur.aea"
 python3 -c "open('$WORK/bigtext2.bin','wb').write(b'Murmur over many segments: the quick brown fox. '*30000)"
-aea encrypt -profile 1 -key "$WORK/key32.bin" -a zlib -padding none -checksum murmur64 -i "$WORK/bigtext2.bin" -o "$WORK/k-mur-big.aea" 2>/dev/null
+setup "k-mur-big" aea encrypt -profile 1 -key "$WORK/key32.bin" -a zlib -padding none -checksum murmur64 -i "$WORK/bigtext2.bin" -o "$WORK/k-mur-big.aea"
 EXP=$WORK/bigtext2.bin
 cell cksum-murmur-big --key "$WORK/key32.bin" -i "$WORK/k-mur-big.aea"
 
-# 5c. checksum x codec matrix (oracle fixtures, every codec under murmur64+sha256)
+# 5b. checksum x codec matrix (oracle fixtures, every codec under murmur64+sha256)
 for a in none zlib lzma lz4 lzfse lzbitmap lzraven; do
-  aea encrypt -profile 1 -key "$WORK/key32.bin" -a $a -padding none -checksum murmur64 -i "$WORK/bigtext2.bin" -o "$WORK/k-mur-$a.aea" 2>/dev/null
+  setup "k-mur-$a" aea encrypt -profile 1 -key "$WORK/key32.bin" -a $a -padding none -checksum murmur64 -i "$WORK/bigtext2.bin" -o "$WORK/k-mur-$a.aea"
   EXP=$WORK/bigtext2.bin
   cell cksum-mur-$a --key "$WORK/key32.bin" -i "$WORK/k-mur-$a.aea"
 done
 for a in none zlib lzma lz4 lzfse lzbitmap lzraven; do
-  aea encrypt -profile 1 -key "$WORK/key32.bin" -a $a -padding none -checksum sha256 -i "$WORK/bigtext2.bin" -o "$WORK/k-sha-$a.aea" 2>/dev/null
+  setup "k-sha-$a" aea encrypt -profile 1 -key "$WORK/key32.bin" -a $a -padding none -checksum sha256 -i "$WORK/bigtext2.bin" -o "$WORK/k-sha-$a.aea"
   EXP=$WORK/bigtext2.bin
   cell cksum-sha-$a --key "$WORK/key32.bin" -i "$WORK/k-sha-$a.aea"
 done
-# 5d. murmur tail boundaries: len-0 (no tail) + len-1 (1-byte tail)
+# 5c. murmur tail boundaries: len-0 (no tail) + len-1 (1-byte tail)
 : > "$WORK/kempty.bin"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum murmur64 -i "$WORK/kempty.bin" -o "$WORK/k-mur-empty.aea" 2>/dev/null
+setup "k-mur-empty" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum murmur64 -i "$WORK/kempty.bin" -o "$WORK/k-mur-empty.aea"
 EXP=$WORK/kempty.bin
 cell cksum-murmur-empty --password "$PW" -i "$WORK/k-mur-empty.aea"
 printf 'A' > "$WORK/one.bin"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum murmur64 -i "$WORK/one.bin" -o "$WORK/k-mur-one.aea" 2>/dev/null
+setup "k-mur-one" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum murmur64 -i "$WORK/one.bin" -o "$WORK/k-mur-one.aea"
 EXP=$WORK/one.bin
 cell cksum-murmur-one --password "$PW" -i "$WORK/k-mur-one.aea"
-# 5e. checksum-enforced probe: sabotaged cksum() must FAIL (proves stored
+# 5d. checksum-enforced probe: sabotaged cksum() must FAIL (proves stored
 # checksums verified, not skipped); intact cksum() must pass
 if "$AEAD_PY" - "$REPO/proto" "$WORK/k-mur-big.aea" "$WORK/k-sha-none.aea" "$WORK/key32.bin" "$WORK/bigtext2.bin" <<'EOF' 2>/dev/null; then ok "cksum-enforced"; else bad "cksum-enforced"; fi
 import sys
@@ -197,34 +239,34 @@ assert aead.decrypt_aea(mur_blob, symkey=key) == want
 assert aead.decrypt_aea(sha_blob, symkey=key) == want
 EOF
 
-# 5b. auth-data forms
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -auth-data-value hex:deadbeef -auth-data-value hex:0102030405060708 -i "$WORK/msg.txt" -o "$WORK/auth2.aea" 2>/dev/null
+# 5e. auth-data forms
+setup "auth2" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -auth-data-value hex:deadbeef -auth-data-value hex:0102030405060708 -i "$WORK/msg.txt" -o "$WORK/auth2.aea"
 EXP=$WORK/msg.txt
 cell auth-raw2 --password "$PW" -i "$WORK/auth2.aea"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -auth-data-key mykey -auth-data-value hex:deadbeef -i "$WORK/msg.txt" -o "$WORK/authkv.aea" 2>/dev/null
+setup "authkv" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -auth-data-key mykey -auth-data-value hex:deadbeef -i "$WORK/msg.txt" -o "$WORK/authkv.aea"
 cell auth-kv --password "$PW" -i "$WORK/authkv.aea"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -auth-data-value hex:aa -auth-data-value hex:bbcc -auth-data-value hex:dd -i "$WORK/msg.txt" -o "$WORK/auth3.aea" 2>/dev/null
+setup "auth3" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -auth-data-value hex:aa -auth-data-value hex:bbcc -auth-data-value hex:dd -i "$WORK/msg.txt" -o "$WORK/auth3.aea"
 cell auth-raw3 --password "$PW" -i "$WORK/auth3.aea"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -auth-data-key k1 -auth-data-value hex:aa -auth-data-key k2 -auth-data-value hex:bb -i "$WORK/msg.txt" -o "$WORK/authkv2.aea" 2>/dev/null
+setup "authkv2" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -auth-data-key k1 -auth-data-value hex:aa -auth-data-key k2 -auth-data-value hex:bb -i "$WORK/msg.txt" -o "$WORK/authkv2.aea"
 cell auth-kv2 --password "$PW" -i "$WORK/authkv2.aea"
 
 # 6. empty
 : > "$WORK/empty.bin"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -i "$WORK/empty.bin" -o "$WORK/empty.aea" 2>/dev/null
+setup "empty" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -i "$WORK/empty.bin" -o "$WORK/empty.aea"
 EXP=$WORK/empty.bin
 cell empty --password "$PW" -i "$WORK/empty.aea"
 
 # 7. range + 8. id
-aea decrypt -password-value "$PW" -range-offset 0 -range-size 5 -i "$WORK/p5.aea" -o "$WORK/rg-ora.bin" 2>/dev/null
+setup "rg-ora" aea decrypt -password-value "$PW" -range-offset 0 -range-size 5 -i "$WORK/p5.aea" -o "$WORK/rg-ora.bin"
 EXP=$WORK/rg-ora.bin
 cell range-0-5 --password "$PW" --range-offset 0 --range-size 5 -i "$WORK/p5.aea"
-aea decrypt -password-value "$PW" -range-offset 6 -i "$WORK/p5.aea" -o "$WORK/rg-ora2.bin" 2>/dev/null
+setup "rg-ora2" aea decrypt -password-value "$PW" -range-offset 6 -i "$WORK/p5.aea" -o "$WORK/rg-ora2.bin"
 EXP=$WORK/rg-ora2.bin
 cell range-off-only --password "$PW" --range-offset 6 -i "$WORK/p5.aea"
-aea decrypt -password-value "$PW" -range-offset 6 -range-size 0 -i "$WORK/p5.aea" -o "$WORK/rg-ora0.bin" 2>/dev/null
+setup "rg-ora0" aea decrypt -password-value "$PW" -range-offset 6 -range-size 0 -i "$WORK/p5.aea" -o "$WORK/rg-ora0.bin"
 EXP=$WORK/rg-ora0.bin
 cell range-size0 --password "$PW" --range-offset 6 --range-size 0 -i "$WORK/p5.aea"
-aea decrypt -password-value "$PW" -range-offset 6 -range-size 5 -i "$WORK/pad-def.aea" -o "$WORK/rg-padora.bin" 2>/dev/null
+setup "rg-padora" aea decrypt -password-value "$PW" -range-offset 6 -range-size 5 -i "$WORK/pad-def.aea" -o "$WORK/rg-padora.bin"
 EXP=$WORK/rg-padora.bin
 cell range-pad --password "$PW" --range-offset 6 --range-size 5 -i "$WORK/pad-def.aea"
 OID=$(aea id -i "$WORK/p5.aea" 2>/dev/null)
@@ -234,13 +276,9 @@ OIDP=$(aea id -i "$WORK/pad-def.aea" 2>/dev/null)
 PIDP=$("$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/pad-def.aea" 2>/dev/null)
 if [ "$OIDP" = "$PIDP" ] && [ -n "$OIDP" ]; then ok "id-pad"; else bad "id-pad"; fi
 head -c 100 "$WORK/p5.aea" > "$WORK/id-tr100.aea"
-if aea id -i "$WORK/id-tr100.aea" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/id-tr100.aea" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-id-trunc100"; else bad "err-id-trunc100"; fi
+errpair "err-id-trunc100" aea id -i "$WORK/id-tr100.aea" -- "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/id-tr100.aea"
 head -c 155 "$WORK/p5.aea" > "$WORK/id-tr155.aea"
-if aea id -i "$WORK/id-tr155.aea" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/id-tr155.aea" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-id-trunc155"; else bad "err-id-trunc155"; fi
+errpair "err-id-trunc155" aea id -i "$WORK/id-tr155.aea" -- "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/id-tr155.aea"
 head -c 156 "$WORK/p5.aea" > "$WORK/id-tr156.aea"
 OIDT=$(aea id -i "$WORK/id-tr156.aea" 2>/dev/null)
 PIDT=$("$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/id-tr156.aea" 2>/dev/null)
@@ -253,61 +291,41 @@ if (cd "$WORK" && rm -f ./- && "$AEAD_PY" "$REPO/proto/aead.py" decrypt --passwo
 if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-iminus"; else bad "err-iminus"; fi
 
 # 8b. thread-count indifference (oracle -t 1 vs default; proto single-threaded)
-aea encrypt -profile 5 -password-value "$PW" -a lzma -t 1 -padding none -i "$WORK/bigtext.bin" -o "$WORK/thr1.aea" 2>/dev/null
+setup "thr1" aea encrypt -profile 5 -password-value "$PW" -a lzma -t 1 -padding none -i "$WORK/bigtext.bin" -o "$WORK/thr1.aea"
 EXP=$WORK/bigtext.bin
 cell threads-t1 --password "$PW" -i "$WORK/thr1.aea"
 oracmp threads-t1 -password-value "$PW" -i "$WORK/thr1.aea"
 
 # 9. error-class parity (exit codes; both sides must reject)
-if aea decrypt -password-value WRONG -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password WRONG -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-wrongpw"; else bad "err-wrongpw"; fi
+errpair "err-wrongpw" aea decrypt -password-value WRONG -i "$WORK/p5.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password WRONG -i "$WORK/p5.aea" -o "$WORK/out.bin"
 head -c 8 "$WORK/p5.aea" > "$WORK/tr8.aea"
-if aea decrypt -password-value "$PW" -i "$WORK/tr8.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/tr8.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-trunc8"; else bad "err-trunc8"; fi
+errpair "err-trunc8" aea decrypt -password-value "$PW" -i "$WORK/tr8.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/tr8.aea" -o "$WORK/out.bin"
 cp "$WORK/p5.aea" "$WORK/mg.aea" && printf 'Q' | dd of="$WORK/mg.aea" bs=1 seek=0 conv=notrunc 2>/dev/null
-if aea decrypt -password-value "$PW" -i "$WORK/mg.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/mg.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-magic"; else bad "err-magic"; fi
+errpair "err-magic" aea decrypt -password-value "$PW" -i "$WORK/mg.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/mg.aea" -o "$WORK/out.bin"
 # 9a. profile-byte @4 parity (oracle: 7->`Invalid profile: 7`, 1->`-key required`; APROBE-01)
 cp "$WORK/p5.aea" "$WORK/pf7.aea" && printf '\007' | dd of="$WORK/pf7.aea" bs=1 seek=4 conv=notrunc 2>/dev/null
-if aea decrypt -password-value "$PW" -i "$WORK/pf7.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pf7.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-profile7"; else bad "err-profile7"; fi
+errpair "err-profile7" aea decrypt -password-value "$PW" -i "$WORK/pf7.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pf7.aea" -o "$WORK/out.bin"
 cp "$WORK/p5.aea" "$WORK/pf1.aea" && printf '\001' | dd of="$WORK/pf1.aea" bs=1 seek=4 conv=notrunc 2>/dev/null
-if aea decrypt -password-value "$PW" -i "$WORK/pf1.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pf1.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-profile1"; else bad "err-profile1"; fi
+errpair "err-profile1" aea decrypt -password-value "$PW" -i "$WORK/pf1.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pf1.aea" -o "$WORK/out.bin"
 openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/ec2-priv.pem" 2>/dev/null
 openssl ec -in "$WORK/ec2-priv.pem" -pubout -out "$WORK/ec2-pub.pem" 2>/dev/null
-if aea decrypt -key "$WORK/key32.bin" -sign-pub "$WORK/ec2-pub.pem" -i "$WORK/p2.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$WORK/key32.bin" --sign-pub "$WORK/ec2-pub.pem" -i "$WORK/p2.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-wrongsign"; else bad "err-wrongsign"; fi
-if aea decrypt -recipient-priv "$WORK/ec-priv.pem" -sign-pub "$WORK/ec2-pub.pem" -i "$WORK/p4.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --recipient-priv "$WORK/ec-priv.pem" --sign-pub "$WORK/ec2-pub.pem" -i "$WORK/p4.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-p4wrongsign"; else bad "err-p4wrongsign"; fi
+errpair "err-wrongsign" aea decrypt -key "$WORK/key32.bin" -sign-pub "$WORK/ec2-pub.pem" -i "$WORK/p2.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$WORK/key32.bin" --sign-pub "$WORK/ec2-pub.pem" -i "$WORK/p2.aea" -o "$WORK/out.bin"
+errpair "err-p4wrongsign" aea decrypt -recipient-priv "$WORK/ec-priv.pem" -sign-pub "$WORK/ec2-pub.pem" -i "$WORK/p4.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --recipient-priv "$WORK/ec-priv.pem" --sign-pub "$WORK/ec2-pub.pem" -i "$WORK/p4.aea" -o "$WORK/out.bin"
 # 9b. EC-curve parity: oracle P-256-only (encrypt rejects 384/521 pubs,
 # decrypt exits 1 on 384/521 creds); proto exits 1 too. APROBE-01.
 for spec in 384:secp384r1 521:secp521r1; do
   tag=${spec%%:*}; curve=${spec##*:}
   openssl ecparam -name $curve -genkey -noout -out "$WORK/ec-$tag-priv.pem" 2>/dev/null
   openssl ec -in "$WORK/ec-$tag-priv.pem" -pubout -out "$WORK/ec-$tag-pub.pem" 2>/dev/null
-  if aea decrypt -recipient-priv "$WORK/ec-$tag-priv.pem" -i "$WORK/p3.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-  if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --recipient-priv "$WORK/ec-$tag-priv.pem" -i "$WORK/p3.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-  if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-rec-$tag"; else bad "err-rec-$tag"; fi
-  if aea decrypt -sign-pub "$WORK/ec-$tag-pub.pem" -i "$WORK/p0.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-  if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-$tag-pub.pem" -i "$WORK/p0.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-  if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-sign-$tag"; else bad "err-sign-$tag"; fi
+  errpair "err-rec-$tag" aea decrypt -recipient-priv "$WORK/ec-$tag-priv.pem" -i "$WORK/p3.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --recipient-priv "$WORK/ec-$tag-priv.pem" -i "$WORK/p3.aea" -o "$WORK/out.bin"
+  errpair "err-sign-$tag" aea decrypt -sign-pub "$WORK/ec-$tag-pub.pem" -i "$WORK/p0.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-$tag-pub.pem" -i "$WORK/p0.aea" -o "$WORK/out.bin"
 done
-aea encrypt -profile 0 -sign-pub "$WORK/ec-pub.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p0u.aea" 2>/dev/null
-if aea decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-unsigned"; else bad "err-unsigned"; fi
+setup "p0u" aea encrypt -profile 0 -sign-pub "$WORK/ec-pub.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p0u.aea"
+errpair "err-unsigned" aea decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/out.bin"
 OIDU=$(aea id -i "$WORK/p0u.aea" 2>/dev/null)
 PIDU=$("$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/p0u.aea" 2>/dev/null)
 if [ "$OIDU" = "$PIDU" ] && [ -n "$OIDU" ]; then ok "id-unsigned"; else bad "id-unsigned"; fi
-aea decrypt -password-value "$PW" -range-offset 0 -range-size 5 -i "$WORK/auth2.aea" -o "$WORK/rg-auth.bin" 2>/dev/null
+setup "rg-auth" aea decrypt -password-value "$PW" -range-offset 0 -range-size 5 -i "$WORK/auth2.aea" -o "$WORK/rg-auth.bin"
 EXP=$WORK/rg-auth.bin
 cell range-auth --password "$PW" --range-offset 0 --range-size 5 -i "$WORK/auth2.aea"
 cp "$WORK/p0u.aea" "$WORK/p0s.aea" && aea sign -sign-priv "$WORK/ec-priv.pem" -o "$WORK/p0s.aea" 2>/dev/null
@@ -315,31 +333,19 @@ EXP=$WORK/msg.txt
 cell sign-later --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0s.aea"
 oracmp sign-later -sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0s.aea"
 head -c 31 /dev/urandom > "$WORK/key31.bin"; head -c 33 /dev/urandom > "$WORK/key33.bin"
-if aea decrypt -key "$WORK/key31.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$WORK/key31.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-key31"; else bad "err-key31"; fi
+errpair "err-key31" aea decrypt -key "$WORK/key31.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$WORK/key31.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin"
 EXP=$WORK/msg.txt
 cell mixed-p1-pwextra --key "$WORK/key32.bin" --password "$PW" -i "$WORK/p1.aea"
 cell mixed-p5-keyextra --password "$PW" --key "$WORK/key32.bin" -i "$WORK/p5.aea"
-if aea decrypt -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-no-creds"; else bad "err-no-creds"; fi
-if aea decrypt -password-value "$PW" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-wrong-credtype"; else bad "err-wrong-credtype"; fi
-if aea decrypt -key "$WORK/key33.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$WORK/key33.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-key33"; else bad "err-key33"; fi
+errpair "err-no-creds" aea decrypt -i "$WORK/p5.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt -i "$WORK/p5.aea" -o "$WORK/out.bin"
+errpair "err-wrong-credtype" aea decrypt -password-value "$PW" -i "$WORK/p1.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/p1.aea" -o "$WORK/out.bin"
+errpair "err-key33" aea decrypt -key "$WORK/key33.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$WORK/key33.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin"
 # NOTE: seek=7 is the profile-u32 HIGH byte, not a strength field (APROBE-01
 # byte map); err-strength* names kept for history. Oracle: exit 1 unlock-class.
 cp "$WORK/p5.aea" "$WORK/ss3.aea" && printf '\003' | dd of="$WORK/ss3.aea" bs=1 seek=7 conv=notrunc 2>/dev/null
-if aea decrypt -password-value "$PW" -i "$WORK/ss3.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/ss3.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-strength3"; else bad "err-strength3"; fi
+errpair "err-strength3" aea decrypt -password-value "$PW" -i "$WORK/ss3.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/ss3.aea" -o "$WORK/out.bin"
 cp "$WORK/p5.aea" "$WORK/ss9.aea" && printf '\011' | dd of="$WORK/ss9.aea" bs=1 seek=7 conv=notrunc 2>/dev/null
-if aea decrypt -password-value "$PW" -i "$WORK/ss9.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/ss9.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-strength9"; else bad "err-strength9"; fi
+errpair "err-strength9" aea decrypt -password-value "$PW" -i "$WORK/ss9.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/ss9.aea" -o "$WORK/out.bin"
 printf '%s' "$PW" > "$WORK/pw-exact.txt"; printf '%s\n' "$PW" > "$WORK/pw-nl.txt"
 EXP=$WORK/msg.txt
 cell pwfile-exact --password-file "$WORK/pw-exact.txt" -i "$WORK/p5.aea"
@@ -356,9 +362,7 @@ oracmp pwfile-2nl -password "$WORK/pw-2nl.txt" -i "$WORK/p5.aea"
 for coff in 50 200 1000; do
   cp "$WORK/pad-def.aea" "$WORK/padc-$coff.aea"
   python3 -c "import sys;p=sys.argv[1];o=int(sys.argv[2]);b=bytearray(open(p,'rb').read());b[o]^=0xFF;open(p,'wb').write(bytes(b))" "$WORK/padc-$coff.aea" "$coff"
-  if aea decrypt -password-value "$PW" -i "$WORK/padc-$coff.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-  if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/padc-$coff.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-  if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-padcorr-$coff"; else bad "err-padcorr-$coff"; fi
+  errpair "err-padcorr-$coff" aea decrypt -password-value "$PW" -i "$WORK/padc-$coff.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/padc-$coff.aea" -o "$WORK/out.bin"
 done
 # 9c. pad edges: verified range [padstart,arc); trailing bytes ignored; short pad rejected
 cp "$WORK/pad-def.aea" "$WORK/pad-plus1.aea" && printf 'Z' >> "$WORK/pad-plus1.aea"
@@ -366,61 +370,41 @@ EXP=$WORK/msg.txt
 cell pad-plus1 --password "$PW" -i "$WORK/pad-plus1.aea"
 oracmp pad-plus1 -password-value "$PW" -i "$WORK/pad-plus1.aea"
 head -c $(($(wc -c < "$WORK/pad-def.aea")-100)) "$WORK/pad-def.aea" > "$WORK/pad-short.aea"
-if aea decrypt -password-value "$PW" -i "$WORK/pad-short.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pad-short.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-pad-short"; else bad "err-pad-short"; fi
+errpair "err-pad-short" aea decrypt -password-value "$PW" -i "$WORK/pad-short.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pad-short.aea" -o "$WORK/out.bin"
 : > "$WORK/empty.bin"
-aea encrypt -profile 5 -password-value "$PW" -a none -i "$WORK/empty.bin" -o "$WORK/e-pad.aea" 2>/dev/null
+setup "e-pad" aea encrypt -profile 5 -password-value "$PW" -a none -i "$WORK/empty.bin" -o "$WORK/e-pad.aea"
 head -c $(($(wc -c < "$WORK/e-pad.aea")-2)) "$WORK/e-pad.aea" > "$WORK/e-short2.aea"
-if aea decrypt -password-value "$PW" -i "$WORK/e-short2.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/e-short2.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-pad-short-empty"; else bad "err-pad-short-empty"; fi
-# 9e. pad-CONTENT flips (A-016B verify-or-reject; both must reject, fail-closed)
+errpair "err-pad-short-empty" aea decrypt -password-value "$PW" -i "$WORK/e-short2.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/e-short2.aea" -o "$WORK/out.bin"
+# 9d. pad-CONTENT flips (A-016B verify-or-reject; both must reject, fail-closed)
 PSTART=$(($(wc -c < "$WORK/msg.txt")+18620))
 cp "$WORK/pad-def.aea" "$WORK/pad-flip.aea"
 python3 -c "import sys;p=sys.argv[1];o=int(sys.argv[2]);b=bytearray(open(p,'rb').read());b[o]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/pad-flip.aea" "$PSTART"
-if aea decrypt -password-value "$PW" -i "$WORK/pad-flip.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pad-flip.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-pad-flip"; else bad "err-pad-flip"; fi
+errpair "err-pad-flip" aea decrypt -password-value "$PW" -i "$WORK/pad-flip.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pad-flip.aea" -o "$WORK/out.bin"
 cp "$WORK/e-pad.aea" "$WORK/e-flip.aea"
 python3 -c "import sys;p=sys.argv[1];b=bytearray(open(p,'rb').read());b[158]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/e-flip.aea"
-if aea decrypt -password-value "$PW" -i "$WORK/e-flip.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/e-flip.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-pad-flipe"; else bad "err-pad-flipe"; fi
-# 9f. pad-verify across profiles (p0 default emits padlen 0 -> vacuous skip; explicit pad works)
-aea encrypt -profile 0 -sign-priv "$WORK/ec-priv.pem" -a none -padding 4096 -i "$WORK/msg.txt" -o "$WORK/pp0.aea" 2>/dev/null
+errpair "err-pad-flipe" aea decrypt -password-value "$PW" -i "$WORK/e-flip.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/e-flip.aea" -o "$WORK/out.bin"
+# 9e. pad-verify across profiles (p0 default emits padlen 0 -> vacuous skip; explicit pad works)
+setup "pp0" aea encrypt -profile 0 -sign-priv "$WORK/ec-priv.pem" -a none -padding 4096 -i "$WORK/msg.txt" -o "$WORK/pp0.aea"
 cp "$WORK/pp0.aea" "$WORK/ppf0.aea"
 python3 -c "import sys;p=sys.argv[1];b=bytearray(open(p,'rb').read());b[-1]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/ppf0.aea"
-if aea decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/ppf0.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/ppf0.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-padflip-p0"; else bad "err-padflip-p0"; fi
-aea encrypt -profile 1 -key "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/pp1.aea" 2>/dev/null
-aea encrypt -profile 2 -key "$WORK/key32.bin" -sign-priv "$WORK/ec-priv.pem" -a none -i "$WORK/msg.txt" -o "$WORK/pp2.aea" 2>/dev/null
-aea encrypt -profile 3 -recipient-pub "$WORK/ec-pub.pem" -a none -i "$WORK/msg.txt" -o "$WORK/pp3.aea" 2>/dev/null
-aea encrypt -profile 4 -recipient-pub "$WORK/ec-pub.pem" -sign-priv "$WORK/ec-priv.pem" -a none -i "$WORK/msg.txt" -o "$WORK/pp4.aea" 2>/dev/null
+errpair "err-padflip-p0" aea decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/ppf0.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/ppf0.aea" -o "$WORK/out.bin"
+setup "pp1" aea encrypt -profile 1 -key "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/pp1.aea"
+setup "pp2" aea encrypt -profile 2 -key "$WORK/key32.bin" -sign-priv "$WORK/ec-priv.pem" -a none -i "$WORK/msg.txt" -o "$WORK/pp2.aea"
+setup "pp3" aea encrypt -profile 3 -recipient-pub "$WORK/ec-pub.pem" -a none -i "$WORK/msg.txt" -o "$WORK/pp3.aea"
+setup "pp4" aea encrypt -profile 4 -recipient-pub "$WORK/ec-pub.pem" -sign-priv "$WORK/ec-priv.pem" -a none -i "$WORK/msg.txt" -o "$WORK/pp4.aea"
 for p in 1 2 3 4; do
-  case $p in
-    1) OC="-key $WORK/key32.bin"; PC="--key $WORK/key32.bin";;
-    2) OC="-key $WORK/key32.bin -sign-pub $WORK/ec-pub.pem"; PC="--key $WORK/key32.bin --sign-pub $WORK/ec-pub.pem";;
-    3) OC="-recipient-priv $WORK/ec-priv.pem"; PC="--recipient-priv $WORK/ec-priv.pem";;
-    4) OC="-recipient-priv $WORK/ec-priv.pem -sign-pub $WORK/ec-pub.pem"; PC="--recipient-priv $WORK/ec-priv.pem --sign-pub $WORK/ec-pub.pem";;
-  esac
+  OC=$(creds_for "$p" ora); PC=$(creds_for "$p" pro)
   cp "$WORK/pp$p.aea" "$WORK/ppf$p.aea"
   python3 -c "import sys;p=sys.argv[1];b=bytearray(open(p,'rb').read());b[-1]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/ppf$p.aea"
   # shellcheck disable=SC2086
-  if aea decrypt $OC -i "$WORK/ppf$p.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-  # shellcheck disable=SC2086
-  if "$AEAD_PY" "$REPO/proto/aead.py" decrypt $PC -i "$WORK/ppf$p.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-  if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-padflip-p$p"; else bad "err-padflip-p$p"; fi
+  errpair "err-padflip-p$p" aea decrypt $OC -i "$WORK/ppf$p.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt $PC -i "$WORK/ppf$p.aea" -o "$WORK/out.bin"
 done
-# 9d. A-017 R1/R2 regression bed (8 tag/data flips; both sides reject via real HMAC checks)
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum sha256 -i "$WORK/msg.txt" -o "$WORK/a17.aea" 2>/dev/null
+# 9f. A-017 R1/R2 regression bed (8 tag/data flips; both sides reject via real HMAC checks)
+setup "a17" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum sha256 -i "$WORK/msg.txt" -o "$WORK/a17.aea"
 for off in 50 80 130 200 10396 10428 10460 18620; do
   cp "$WORK/a17.aea" "$WORK/a17f.aea"
   python3 -c "import sys;p=sys.argv[1];o=int(sys.argv[2]);b=bytearray(open(p,'rb').read());b[o]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/a17f.aea" "$off"
-  if aea decrypt -password-value "$PW" -i "$WORK/a17f.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-  if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/a17f.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-  if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-a17-$off"; else bad "err-a17-$off"; fi
+  errpair "err-a17-$off" aea decrypt -password-value "$PW" -i "$WORK/a17f.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/a17f.aea" -o "$WORK/out.bin"
 done
 KHEX=$(python3 -c "import sys;print(sys.stdin.buffer.read().hex())" < "$WORK/key32.bin")
 KB64=$(python3 -c "import sys,base64;print(base64.b64encode(sys.stdin.buffer.read()).decode())" < "$WORK/key32.bin")
@@ -429,14 +413,10 @@ cell keyval-hex --key-value "hex:$KHEX" -i "$WORK/p1.aea"
 cell keyval-b64 --key-value "base64:$KB64" -i "$WORK/p1.aea"
 oracmp keyval-hex -key-value "hex:$KHEX" -i "$WORK/p1.aea"
 oracmp keyval-b64 -key-value "base64:$KB64" -i "$WORK/p1.aea"
-if aea decrypt -key-value "$KHEX" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key-value "$KHEX" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-kv-bare"; else bad "err-kv-bare"; fi
-if aea decrypt -key-value "0x$KHEX" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key-value "0x$KHEX" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-kv-0x"; else bad "err-kv-0x"; fi
+errpair "err-kv-bare" aea decrypt -key-value "$KHEX" -i "$WORK/p1.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key-value "$KHEX" -i "$WORK/p1.aea" -o "$WORK/out.bin"
+errpair "err-kv-0x" aea decrypt -key-value "0x$KHEX" -i "$WORK/p1.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key-value "0x$KHEX" -i "$WORK/p1.aea" -o "$WORK/out.bin"
 SPW='  spaced-battery-password-32ch-abcd  '
-aea encrypt -profile 5 -password-value "$SPW" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/sp.aea" 2>/dev/null
+setup "sp" aea encrypt -profile 5 -password-value "$SPW" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/sp.aea"
 printf '%s' "$SPW" > "$WORK/sp-exact.txt"; printf '%s\n' "$SPW" > "$WORK/sp-nl.txt"; printf 'spaced-battery-password-32ch-abcd' > "$WORK/sp-strip.txt"
 cell pwspace-value --password "$SPW" -i "$WORK/sp.aea"
 cell pwspace-file --password-file "$WORK/sp-exact.txt" -i "$WORK/sp.aea"
@@ -444,21 +424,17 @@ cell pwspace-nl --password-file "$WORK/sp-nl.txt" -i "$WORK/sp.aea"
 oracmp pwspace-value -password-value "$SPW" -i "$WORK/sp.aea"
 oracmp pwspace-file -password "$WORK/sp-exact.txt" -i "$WORK/sp.aea"
 oracmp pwspace-nl -password "$WORK/sp-nl.txt" -i "$WORK/sp.aea"
-if aea decrypt -password "$WORK/sp-strip.txt" -i "$WORK/sp.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password-file "$WORK/sp-strip.txt" -i "$WORK/sp.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-pwspace-strip"; else bad "err-pwspace-strip"; fi
+errpair "err-pwspace-strip" aea decrypt -password "$WORK/sp-strip.txt" -i "$WORK/sp.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password-file "$WORK/sp-strip.txt" -i "$WORK/sp.aea" -o "$WORK/out.bin"
 cp "$WORK/key32.bin" "$WORK/key32nl.bin" && printf '\n' >> "$WORK/key32nl.bin"
-if aea decrypt -key "$WORK/key32nl.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$WORK/key32nl.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-key32nl"; else bad "err-key32nl"; fi
-aea encrypt -profile 1 -key "$WORK/genkey.txt" -key-gen -a none -padding none -i "$WORK/msg.txt" -o "$WORK/gen.aea" 2>/dev/null
+errpair "err-key32nl" aea decrypt -key "$WORK/key32nl.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$WORK/key32nl.bin" -i "$WORK/p1.aea" -o "$WORK/out.bin"
+setup "gen" aea encrypt -profile 1 -key "$WORK/genkey.txt" -key-gen -a none -padding none -i "$WORK/msg.txt" -o "$WORK/gen.aea"
 cell keygen-file --key "$WORK/genkey.txt" -i "$WORK/gen.aea"
 if [ "$(wc -c < "$WORK/genkey.txt")" -eq 69 ] && head -c 4 "$WORK/genkey.txt" | grep -q "hex:"; then ok "keygen-format"; else bad "keygen-format"; fi
 if aea decrypt -key "$WORK/genkey.txt" -i "$WORK/gen.aea" -o "$WORK/out.bin" 2>/dev/null && cmp -s "$WORK/out.bin" "$WORK/msg.txt"; then ok "keygen-oracle"; else bad "keygen-oracle"; fi
 
-# 9b. block-size flag indifference (same bytes as default @small input)
+# 9g. block-size flag indifference (same bytes as default @small input)
 for b in 64k 1m; do
-  aea encrypt -profile 5 -password-value "$PW" -a zlib -b $b -padding none -i "$WORK/msg.txt" -o "$WORK/blk-$b.aea" 2>/dev/null
+  setup "blk-$b" aea encrypt -profile 5 -password-value "$PW" -a zlib -b $b -padding none -i "$WORK/msg.txt" -o "$WORK/blk-$b.aea"
   EXP=$WORK/msg.txt
   cell block-$b --password "$PW" -i "$WORK/blk-$b.aea"
 done
@@ -474,7 +450,7 @@ oracmp append -password-value "$PW" -i "$WORK/app.aea"
 
 # 10b. raw concat: oracle decrypts FIRST archive only (unlike append); proto agrees
 printf 'second message\n' > "$WORK/msg2.txt"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -i "$WORK/msg2.txt" -o "$WORK/b.aea" 2>/dev/null
+setup "b" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -i "$WORK/msg2.txt" -o "$WORK/b.aea"
 cat "$WORK/p5.aea" "$WORK/b.aea" > "$WORK/cat.aea"
 EXP=$WORK/msg.txt
 cell concat-first-only --password "$PW" -i "$WORK/cat.aea"
@@ -498,7 +474,7 @@ rm -f "$WORK/-"
 
 # 11. A-019 G1: multi-cluster cells (p5/-a none/sha256/pad-none; own APROBE-103 walk)
 head -c 268435457 /dev/zero > "$WORK/z2.bin"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum sha256 -i "$WORK/z2.bin" -o "$WORK/mc2.aea" 2>/dev/null
+setup "mc2" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum sha256 -i "$WORK/z2.bin" -o "$WORK/mc2.aea"
 if [ "$(wc -c < "$WORK/mc2.aea" | tr -d ' ')" -eq 268472541 ]; then ok "mc2-size"; else bad "mc2-size"; fi
 EXP=$WORK/z2.bin
 cell mc2-happy --password "$PW" -i "$WORK/mc2.aea"
@@ -506,19 +482,13 @@ oracmp mc2-happy -password-value "$PW" -i "$WORK/mc2.aea"
 # C1 = [0,268454076): prologue 156 + table 18464 + 256MiB payload; C2 hdr follows
 cp "$WORK/mc2.aea" "$WORK/mc2f-hdr.aea"
 python3 -c "import sys;p=sys.argv[1];b=bytearray(open(p,'rb').read());b[5000]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/mc2f-hdr.aea"
-if aea decrypt -password-value "$PW" -i "$WORK/mc2f-hdr.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/mc2f-hdr.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-mc2-c1hdr"; else bad "err-mc2-c1hdr"; fi
+errpair "err-mc2-c1hdr" aea decrypt -password-value "$PW" -i "$WORK/mc2f-hdr.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/mc2f-hdr.aea" -o "$WORK/out.bin"
 cp "$WORK/mc2.aea" "$WORK/mc2f-seg.aea"
 python3 -c "import sys;p=sys.argv[1];b=bytearray(open(p,'rb').read());b[1067195]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/mc2f-seg.aea"
-if aea decrypt -password-value "$PW" -i "$WORK/mc2f-seg.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/mc2f-seg.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-mc2-c1seg"; else bad "err-mc2-c1seg"; fi
+errpair "err-mc2-c1seg" aea decrypt -password-value "$PW" -i "$WORK/mc2f-seg.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/mc2f-seg.aea" -o "$WORK/out.bin"
 cp "$WORK/mc2.aea" "$WORK/mc2f-end.aea"
 python3 -c "import sys;p=sys.argv[1];b=bytearray(open(p,'rb').read());b[268454075]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/mc2f-end.aea"
-if aea decrypt -password-value "$PW" -i "$WORK/mc2f-end.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/mc2f-end.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-mc2-c1end"; else bad "err-mc2-c1end"; fi
+errpair "err-mc2-c1end" aea decrypt -password-value "$PW" -i "$WORK/mc2f-end.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/mc2f-end.aea" -o "$WORK/out.bin"
 # MT thread-shape: default-threads MT stanza (0x9e05 family) vs -t1 single-thread (0xde108400); exits agree.
 # OS-pinned oracle bytes: macOS 27.0.1 def=0x9e05cc00; macOS 27.2 def=0x9e059000 (low-16 sub-code
 # version-variable, verified identical across default/-t2/-t4/-t8 on 27.2 hw.ncpu=18); -t1=0xde108400
@@ -529,7 +499,7 @@ if [ $edef -eq 1 ] && [ $et1 -eq 1 ] \
    && grep -q '0x9e05' "$WORK/mt-def.err" && grep -q '0xde108400' "$WORK/mt-t1.err" \
    && ! cmp -s "$WORK/mt-def.err" "$WORK/mt-t1.err"; then ok "ora-mt-threadshape"; else bad "ora-mt-threadshape"; fi
 head -c 536870913 /dev/zero > "$WORK/z3.bin"
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum sha256 -i "$WORK/z3.bin" -o "$WORK/mc3.aea" 2>/dev/null
+setup "mc3" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -checksum sha256 -i "$WORK/z3.bin" -o "$WORK/mc3.aea"
 if [ "$(wc -c < "$WORK/mc3.aea" | tr -d ' ')" -eq 536926461 ]; then ok "mc3-size"; else bad "mc3-size"; fi
 EXP=$WORK/z3.bin
 cell mc3-happy --password "$PW" -i "$WORK/mc3.aea"
@@ -537,9 +507,7 @@ oracmp mc3-happy -password-value "$PW" -i "$WORK/mc3.aea"
 
 # 12. A-019 G2: conforming-but-unpinned shapes
 cp "$WORK/p5.aea" "$WORK/pf6.aea" && printf '\006' | dd of="$WORK/pf6.aea" bs=1 seek=4 conv=notrunc 2>/dev/null
-if aea decrypt -password-value "$PW" -i "$WORK/pf6.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pf6.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-profile6"; else bad "err-profile6"; fi
+errpair "err-profile6" aea decrypt -password-value "$PW" -i "$WORK/pf6.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pf6.aea" -o "$WORK/out.bin"
 cp "$WORK/p5.aea" "$WORK/pad-plus1u.aea" && printf 'Z' >> "$WORK/pad-plus1u.aea"
 EXP=$WORK/msg.txt
 cell pad-plus1-unpadded --password "$PW" -i "$WORK/pad-plus1u.aea"
@@ -554,26 +522,20 @@ if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/p5.aea" -
 if aea decrypt -password-value "$PW" -i "$WORK/p5.aea" -o /dev/null 2>/dev/null; then ok "ora-devnull"; else bad "ora-devnull"; fi
 cp "$WORK/p5.aea" "$WORK/segf-null.aea"
 python3 -c "import sys;p=sys.argv[1];b=bytearray(open(p,'rb').read());b[200]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/segf-null.aea"
-if aea decrypt -password-value "$PW" -i "$WORK/segf-null.aea" -o /dev/null 2>/dev/null; then ora=0; else ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/segf-null.aea" -o /dev/null 2>/dev/null; then pro=0; else pro=1; fi
-if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-devnull-segf"; else bad "err-devnull-segf"; fi
-aea encrypt -profile 5 -password-value "$PW" -a none -padding none -auth-data-value hex:deadbeef -i "$WORK/empty.bin" -o "$WORK/eauth.aea" 2>/dev/null
+errpair "err-devnull-segf" aea decrypt -password-value "$PW" -i "$WORK/segf-null.aea" -o /dev/null -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/segf-null.aea" -o /dev/null
+setup "eauth" aea encrypt -profile 5 -password-value "$PW" -a none -padding none -auth-data-value hex:deadbeef -i "$WORK/empty.bin" -o "$WORK/eauth.aea"
 EXP=$WORK/empty.bin
 cell empty-auth --password "$PW" -i "$WORK/eauth.aea"
 oracmp empty-auth -password-value "$PW" -i "$WORK/eauth.aea"
 for aoff in 20 100 150; do
   cp "$WORK/auth2.aea" "$WORK/authf.aea"
   python3 -c "import sys;p=sys.argv[1];o=int(sys.argv[2]);b=bytearray(open(p,'rb').read());b[o]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/authf.aea" "$aoff"
-  if aea decrypt -password-value "$PW" -i "$WORK/authf.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-  if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/authf.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-  if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-authflip-$aoff"; else bad "err-authflip-$aoff"; fi
+  errpair "err-authflip-$aoff" aea decrypt -password-value "$PW" -i "$WORK/authf.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/authf.aea" -o "$WORK/out.bin"
 done
 for soff in 1000 5000; do
   cp "$WORK/p0.aea" "$WORK/p0f.aea"
   python3 -c "import sys;p=sys.argv[1];o=int(sys.argv[2]);b=bytearray(open(p,'rb').read());b[o]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/p0f.aea" "$soff"
-  if aea decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0f.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
-  if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0f.aea" -o "$WORK/out.bin" 2>/dev/null; then pro=0; else pro=1; fi
-  if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-p0sig-$soff"; else bad "err-p0sig-$soff"; fi
+  errpair "err-p0sig-$soff" aea decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0f.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0f.aea" -o "$WORK/out.bin"
 done
 cp "$WORK/p0.aea" "$WORK/p0sp.aea"
 python3 -c "import sys;p=sys.argv[1];b=bytearray(open(p,'rb').read());b[100]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/p0sp.aea"

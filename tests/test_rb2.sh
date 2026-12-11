@@ -23,19 +23,7 @@ CT=${CT:-/usr/bin/compression_tool}
 RB2=$ROOT/src/rb2.py
 command -v python3 >/dev/null || { echo "need python3" >&2; exit 2; }
 mkdir -p "$WORK" "$ROOT/vectors"
-pin_get() { grep "^$1," "$PINS" | head -1 | cut -d, -f3; }
-chk() { # name check val [bytes]
-  if [ -n "${RECORD:-}" ]; then
-    echo "$1,$2,$3,${4:-0},$GEN,$OS,$BE" >> "$PINS.new"
-    echo "REC $1=$3"
-  else
-    [ -f "$PINS" ] || { echo "missing $PINS (RECORD=1 first)" >&2; exit 2; }
-    exp=$(pin_get "$1")
-    if [ "$3" = "$exp" ]; then echo "PASS $1"; else echo "FAIL $1: got $3 want $exp"; FAIL=1; fi
-  fi
-}
-sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
-sz() { wc -c < "$1" | tr -d ' '; }
+. "$HERE/lib-pins.sh"
 echo "== probe =="
 sh "$ADAPTER" probe || exit 2
 [ -x "$CT" ] || { echo "need $CT" >&2; exit 2; }
@@ -70,13 +58,13 @@ mk1file() { # dir nbytes z|seedN
   rm -rf "$IN/$1"; mkdir -p "$IN/$1"
   case "$3" in
     z) head -c "$2" /dev/zero > "$IN/$1/f.bin";;
-    seed*) python3 -c "import random; open('$IN/$1/f.bin','wb').write(random.Random(${3#seed}).randbytes($2))";;
+    seed*) python3 -c "import random,sys;open(sys.argv[1],'wb').write(random.Random(int(sys.argv[2][4:])).randbytes(int(sys.argv[3])))" "$IN/$1/f.bin" "$3" "$2";;
   esac
   touch -t 202001010000 "$IN/$1/f.bin" "$IN/$1"
 }
 mkmix() { # dir (50k zeros + 50k seed11 random)
   rm -rf "$IN/$1"; mkdir -p "$IN/$1"
-  python3 -c "import random; open('$IN/$1/f.bin','wb').write(bytes(50000)+random.Random(11).randbytes(50000))"
+  python3 -c "import random,sys;open(sys.argv[1],'wb').write(bytes(50000)+random.Random(11).randbytes(50000))" "$IN/$1/f.bin"
   touch -t 202001010000 "$IN/$1/f.bin" "$IN/$1"
 }
 RB() { # tag srcdir alg block : rb2-vs-oracle EQ + sha pins
@@ -85,11 +73,10 @@ RB() { # tag srcdir alg block : rb2-vs-oracle EQ + sha pins
   sh "$ADAPTER" aar-encode --alg raw --threads 1 "$IN/$src" "$WORK/$tag/raw.aar" 2>/dev/null
   # shellcheck disable=SC2086
   sh "$ADAPTER" aar-encode --alg "$alg" --threads 1 ${blk:+--block "$blk"} "$IN/$src" "$WORK/$tag/o.aar" 2>/dev/null
-  python3 -c "
+  n=$(python3 -c "
 import sys
-raw = open('$WORK/$tag/raw.aar','rb').read()
-bs = 0
-s = '$blk'.strip().lower()
+raw = open(sys.argv[1],'rb').read()
+s = sys.argv[2].strip().lower()
 if s == '': bs = 4*1024*1024
 else:
     m = 1
@@ -97,21 +84,12 @@ else:
     bs = int(s)*m
 n = (len(raw)+bs-1)//bs
 for i in range(n):
-    open('$WORK/$tag/raw/blk%04d.bin' % i,'wb').write(raw[i*bs:(i+1)*bs])
-print(n)"
-  n=$(python3 -c "
-raw = open('$WORK/$tag/raw.aar','rb').read()
-s = '$blk'.strip().lower()
-bs = 4*1024*1024
-if s != '':
-    m = 1
-    if s[-1] in 'bkmg': m = {'b':1,'k':1024,'m':1024**2,'g':1024**3}[s[-1]]; s = s[:-1]
-    bs = int(s)*m
-print((len(raw)+bs-1)//bs)")
+    open(sys.argv[3] + ('/blk%04d.bin' % i),'wb').write(raw[i*bs:(i+1)*bs])
+print(n)" "$WORK/$tag/raw.aar" "$blk" "$WORK/$tag/raw")
   i=0
   while [ "$i" -lt "$n" ]; do
-    b=$(printf "$WORK/$tag/raw/blk%04d.bin" "$i")
-    p=$(printf "$WORK/$tag/pay/blk%04d.bin" "$i")
+    b=$(printf '%s%04d%s' "$WORK/$tag/raw/blk" "$i" ".bin")
+    p=$(printf '%s%04d%s' "$WORK/$tag/pay/blk" "$i" ".bin")
     if [ "$alg" = lzraven ]; then
       "$CT" -encode -a lzraven -i "$b" -o "$p" 2>/dev/null || { echo "FAIL $tag payload $i"; FAIL=1; return; }
     else

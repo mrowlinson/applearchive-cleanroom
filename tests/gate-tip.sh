@@ -6,7 +6,7 @@
 # CONTAM (vendor/disasm grep + Mach-O scan + PARENT-009 depload scan) / OSS (PARENT-003 new-dep scan; A-20 liblzma recognized)
 # / ADOPT (A-1 harness pins vs lanes/harness-oracle, best-effort).
 # exit 0 GATE-PASS / 1 GATE-FAIL. all work under /Volumes/NVME only.
-# v2: PIN-STALE-NAME + UNPINNED-AAR, SMOKE-IMPL/IMPL2, committed-.aea WARN,
+# v2: PIN-STALE-NAME + UNPINNED-AAR, SMOKE-IMPL, committed-.aea WARN,
 # OUTER2 battery + PINS-OUTER2 setdiff leg, dual-suffix (.got.aar/.got.aea) pin legs,
 # C-BUILD + RAWENC-C/PBZE-C + PINS-*-C (ENC_BIN parity), HYGIENE tmp/scratch- (PARENT-005),
 # RUN_BIG rawenc legs + PIN-ATTESTED log cross-check, LIBCOMPRESSION deny (PARENT-007),
@@ -16,12 +16,16 @@
 set -u
 REV=${1:?usage: gate-tip.sh <rev> <ws-outdir>}
 OUT=${2:?usage: gate-tip.sh <rev> <ws-outdir>}
-case "$OUT" in /Volumes/NVME/*) ;; *) echo "GATE-FAIL $REV outdir-not-nvme"; exit 1;; esac
+OUT_R=$(python3 -c "import os,sys;print(os.path.realpath(sys.argv[1]))" "$OUT" 2>/dev/null) || { echo "GATE-FAIL $REV outdir-unresolvable"; exit 1; }
 SELFDIR=$(cd "$(dirname "$0")" && pwd)
 REPO=$(git -C "$SELFDIR" rev-parse --show-toplevel 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null || true)
 [ -n "$REPO" ] || { echo "GATE-FAIL $REV no-repo-resolved"; exit 1; }
 git -C "$REPO" cat-file -e "$REV^{commit}" 2>/dev/null || { echo "GATE-FAIL $REV no-such-rev"; exit 1; }
-rm -rf "$OUT"; mkdir -p "$OUT/tree" "$OUT/work"
+case "$OUT_R" in /Volumes/NVME/*/*) ;; *) echo "GATE-FAIL $REV outdir-not-nvme-deep"; exit 1;; esac
+if [ -e "$OUT_R" ] && [ ! -d "$OUT_R" ]; then echo "GATE-FAIL $REV outdir-not-dir"; exit 1; fi
+if [ -d "$OUT_R" ] && [ -n "$(ls -A "$OUT_R" 2>/dev/null)" ] && [ ! -e "$OUT_R/.gate-tip-marker" ]; then echo "GATE-FAIL $REV outdir-nonempty-unmarked"; exit 1; fi
+OUT=$OUT_R
+rm -rf "$OUT"; mkdir -p "$OUT/tree" "$OUT/work"; : > "$OUT/.gate-tip-marker"
 # child batteries require TMPDIR (never /tmp, never repo tmp/); point it
 # at this gate's own NVME workdir so `: "${TMPDIR:?...}"` legs pass.
 # (AFTER the rm -rf: the wipe above would delete an earlier mkdir.)
@@ -29,7 +33,7 @@ export TMPDIR="$OUT/work/gate-tmp"
 mkdir -p "$TMPDIR"
 # the gate-built C binary dlopens lzfse at encode time; point it at the
 # pinned OSS dylib (same default as src/pbze.py; override via env).
-export LZFSE_DYLIB="${LZFSE_DYLIB:-/Volumes/NVME/applearchive-cleanroom-ws/tools/lzfse/build/bin/liblzfse.dylib}"
+if [ -z "${LZFSE_DYLIB:-}" ] && [ -f "/Volumes/NVME/applearchive-cleanroom-ws/tools/lzfse/build/bin/liblzfse.dylib" ]; then LZFSE_DYLIB=/Volumes/NVME/applearchive-cleanroom-ws/tools/lzfse/build/bin/liblzfse.dylib; export LZFSE_DYLIB; fi
 git -C "$REPO" archive "$REV" >"$OUT/tree.tar" || { echo "GATE-FAIL $REV archive"; exit 1; }
 tar -x -C "$OUT/tree" -f "$OUT/tree.tar" || { echo "GATE-FAIL $REV extract"; exit 1; }
 [ -n "$(ls -A "$OUT/tree")" ] || { echo "GATE-FAIL $REV empty-tree"; exit 1; }
@@ -61,7 +65,7 @@ if [ -n "$AEAS" ]; then say AEA-BIN "WARN committed-aea:"; echo "$AEAS" | sed 's
 # 2. CONTAM: vendor/disasm markers in tip text + Mach-O scan of extract
 CPAT='ghidra|binary ninja|hopper|ida pro|\.framework/|PrivateFrameworks|LC_SEGMENT|__TEXT,|decompile|disassembl'
 CHIT=$(grep -rniE -I "$CPAT" "$OUT/tree" 2>/dev/null | grep -v '^Binary' | grep -v 'CPAT=' || true)
-MHIT=$(find "$OUT/tree" -type f -exec sh -c 'file -b "$1" | grep -q "Mach-O" && echo "$1"' _ {} \; 2>/dev/null || true)
+MHIT=$(find "$OUT/tree" -type f -exec file {} + 2>/dev/null | grep 'Mach-O' | sed 's/: Mach-O.*//' || true)
 # PARENT-009: bare dep-loader refs (catches wrapped `libzbm<nl>dylib` class).
 # excluded: tests/ (beds-OK exec per PARENT-007(1)), docs/ + *FINDINGS*
 # (dep records PARENT-008 REQUIRES named), system libc, nominated files.
@@ -79,7 +83,7 @@ else say CONTAM "PASS 0-hits"; fi
 # 3. BATTERIES (each present script, own WS workdir, grepped oks)
 runb() { # $1=leg $2=script-path-in-tree $3=invoke...
   leg=$1; sp=$2; shift 2
-  [ -e "$OUT/tree/$sp" ] || { say "$leg" "SKIP absent"; return; }
+  [ -e "$OUT/tree/$sp" ] || { if [ -d "$OUT/tree/tests" ]; then fail=1; say "$leg" "FAIL absent (tree has tests/)"; else say "$leg" "SKIP absent"; fi; return; }
   log="$OUT/work-$leg.log"
   if "$@" >"$log" 2>&1; then
     npass=$(grep -c '^PASS' "$log"); say "$leg" "PASS n=$npass"
@@ -94,7 +98,7 @@ if [ -e "$OUT/tree/Makefile" ]; then
     # aae-cli aar-encode --flags SRCDIR OUT (same ae_main path)
     { echo '#!/bin/sh'; echo "src=\$1; dst=\$2; shift 2"; echo "exec \"$OUT/build/aae-cli\" aar-encode \"\$@\" \"\$src\" \"\$dst\""; } > "$OUT/build/aae" && chmod +x "$OUT/build/aae"
   else fail=1; say C-BUILD "FAIL (see work-C-BUILD.log)"; tail -20 "$OUT/work-C-BUILD.log" | sed 's/^/  /'; fi
-else say C-BUILD "SKIP no-c-port"; fi
+else if [ -d "$OUT/tree/tests" ]; then fail=1; say C-BUILD "FAIL no-c-port (tree has tests/)"; else say C-BUILD "SKIP no-c-port"; fi; fi
 runb RAWENC tests/test_rawenc.sh env RUN_BIG=1 sh "$OUT/tree/tests/test_rawenc.sh" "$OUT/work/rawenc"
 runb PBZE tests/test_pbze.sh sh "$OUT/tree/tests/test_pbze.sh" "$OUT/work/pbze"
 runb LZMA tests/test_lzma.sh sh "$OUT/tree/tests/test_lzma.sh" "$OUT/work/lzma"
@@ -103,15 +107,6 @@ runb OUTER2 tests/test_outer2.sh sh "$OUT/tree/tests/test_outer2.sh" "$OUT/work/
 runb RB2 tests/test_rb2.sh sh "$OUT/tree/tests/test_rb2.sh" "$OUT/work/rb2"
 runb RAVFRAME tests/test_ravframe.sh sh "$OUT/tree/tests/test_ravframe.sh" "$OUT/work/ravframe"
 runb SMOKE-IMPL harness/impl-adapter.sh env BACKEND="$OUT/tree/harness/impl-adapter.sh" sh "$OUT/tree/tests/smoke.sh" "$OUT/work/smoke-impl"
-# IMPL2 is DOCUMENTED-PENDING, not merely skipped: no impl2 backend exists
-# (single impl adapter only; no second implementation lane has landed).
-# Kept as an explicit leg (not resurrected, not silently dropped) so the
-# gate records the pending state every run.
-if [ -e "$OUT/tree/harness/impl2-adapter.sh" ]; then
-  runb SMOKE-IMPL2 harness/impl2-adapter.sh env BACKEND="$OUT/tree/harness/impl2-adapter.sh" sh "$OUT/tree/tests/smoke.sh" "$OUT/work/smoke-impl2"
-else
-  say SMOKE-IMPL2 "PENDING no-impl2-backend (documented; single impl adapter only)"
-fi
 runb UNITS tests/test_units.py python3 "$OUT/tree/tests/test_units.py"
 # 3b. C parity batteries (ENC_BIN override; c11/c13 bypass _IMP -> manual supplements at verdict)
 if [ -e "$OUT/tree/src/c/aae.c" ]; then
@@ -119,8 +114,9 @@ if [ -e "$OUT/tree/src/c/aae.c" ]; then
     runb RAWENC-C tests/test_rawenc.sh env RUN_BIG=1 ENC_BIN="$OUT/build/aae" sh "$OUT/tree/tests/test_rawenc.sh" "$OUT/work/rawenc-c"
     runb PBZE-C tests/test_pbze.sh env ENC_BIN="$OUT/build/aae" sh "$OUT/tree/tests/test_pbze.sh" "$OUT/work/pbze-c"
     runb LZMA-C tests/test_lzma.sh env ENC_BIN="$OUT/build/aae" sh "$OUT/tree/tests/test_lzma.sh" "$OUT/work/lzma-c"
-  else fail=1; say RAWENC-C "FAIL no-c-binary"; say PBZE-C "FAIL no-c-binary"; fi
-else say RAWENC-C "SKIP no-c-port"; say PBZE-C "SKIP no-c-port"; fi
+  else fail=1; say RAWENC-C "FAIL no-c-binary"; say PBZE-C "FAIL no-c-binary"; say LZMA-C "FAIL no-c-binary"; fi
+else if [ -d "$OUT/tree/tests" ]; then fail=1; say RAWENC-C "FAIL no-c-port (tree has tests/)"; say PBZE-C "FAIL no-c-port (tree has tests/)"; say LZMA-C "FAIL no-c-port (tree has tests/)";
+else say RAWENC-C "SKIP no-c-port"; say PBZE-C "SKIP no-c-port"; say LZMA-C "SKIP no-c-port"; fi; fi
 
 # 4. PINS: each csv row vs fresh got.aar (full sha256 + bytes)
 # $4 (optional): battery log for attestation — rows whose artifacts the
@@ -128,7 +124,7 @@ else say RAWENC-C "SKIP no-c-port"; say PBZE-C "SKIP no-c-port"; fi
 # bytes + sha-prefix match. trust basis: batteries read first-hand (honest
 # cmp+shasum in code); attestation values must match the pin EXACTLY.
 pinleg() { # $1=csv-in-tree $2=workdir $3=leg [$4=battery-log]
-  [ -f "$OUT/tree/$1" ] || { say "$3" "SKIP no-csv"; return; }
+  [ -f "$OUT/tree/$1" ] || { if [ -d "$OUT/tree/tests" ]; then fail=1; say "$3" "FAIL no-csv (tree has tests/)"; else say "$3" "SKIP no-csv"; fi; return; }
   n=0; bad=0
   while IFS=, read -r name sha bytes rest; do
     case "$name" in ''|'#'*) continue;; esac
@@ -151,6 +147,7 @@ pinleg() { # $1=csv-in-tree $2=workdir $3=leg [$4=battery-log]
       fi
     fi
   done < "$OUT/tree/$1"
+  if [ "$n" -eq 0 ]; then fail=1; say "$3" "FAIL empty-csv"; return; fi
   for af in "$2"/*.got.aar "$2"/*.got.aea; do
     [ -e "$af" ] || continue
     base=$(basename "$af" .got.aar); hit=0
@@ -159,7 +156,12 @@ pinleg() { # $1=csv-in-tree $2=workdir $3=leg [$4=battery-log]
       pname=$(printf '%s' "$pname" | tr -d '\r')
       case "$base" in "$pname"|"$pname".*) hit=1; break;; esac
     done < "$OUT/tree/$1"
-    [ "$hit" -eq 1 ] || echo "  UNPINNED-AAR $base (no csv row; ok iff live compare-only)"
+    if [ "$hit" -eq 0 ]; then
+      case "$base" in
+        c7|c11) echo "  UNPINNED-AAR $base (compare-only cell: no csv row by design)";;
+        *) bad=$((bad+1)); echo "  UNPINNED-AAR $base (no csv row)";;
+      esac
+    fi
   done
   [ "$bad" -eq 0 ] && say "$3" "PASS $n/$n" || { fail=1; say "$3" "FAIL bad=$bad/$n"; }
 }
@@ -168,19 +170,20 @@ pinleg vectors/pbze-PINS.csv "$OUT/work/pbze" PINS-PBZE "$OUT/work-PBZE.log"
 if [ -x "$OUT/build/aae" ]; then
   pinleg vectors/rawenc-PINS.csv "$OUT/work/rawenc-c" PINS-RAWENC-C "$OUT/work-RAWENC-C.log"
   pinleg vectors/pbze-PINS.csv "$OUT/work/pbze-c" PINS-PBZE-C "$OUT/work-PBZE-C.log"
-else say PINS-RAWENC-C "SKIP no-c-binary"; say PINS-PBZE-C "SKIP no-c-binary"; fi
+else if [ -d "$OUT/tree/tests" ]; then fail=1; say PINS-RAWENC-C "FAIL no-c-binary (tree has tests/)"; say PINS-PBZE-C "FAIL no-c-binary (tree has tests/)"; else say PINS-RAWENC-C "SKIP no-c-binary"; say PINS-PBZE-C "SKIP no-c-binary"; fi; fi
 # 4b. PINSET: schema-agnostic pin coverage — battery-reported PASS set must
 # equal the csv row set exactly (catches skipped/renamed/unpinned cells
 # without duplicating the battery's name->artifact map). for outer2 the
 # battery is self-checking (fresh-measured vs committed, read first-hand).
 pinsetleg() { # $1=csv-in-tree $2=battery-log $3=leg
-  [ -f "$OUT/tree/$1" ] || { say "$3" "SKIP no-csv"; return; }
+  [ -f "$OUT/tree/$1" ] || { if [ -d "$OUT/tree/tests" ]; then fail=1; say "$3" "FAIL no-csv (tree has tests/)"; else say "$3" "SKIP no-csv"; fi; return; }
   [ -f "$2" ] || { fail=1; say "$3" "FAIL no-battery-log"; return; }
   grep -vE '^(#|$)' "$OUT/tree/$1" | cut -d, -f1 | tr -d '\r' | sort -u > "$OUT/work-$3.rows"
   grep -oE '^PASS [^ ]+' "$2" | cut -d' ' -f2 | sort -u > "$OUT/work-$3.pass"
   miss=$(comm -23 "$OUT/work-$3.rows" "$OUT/work-$3.pass" | tr '\n' ' ')
   extra=$(comm -13 "$OUT/work-$3.rows" "$OUT/work-$3.pass" | tr '\n' ' ')
   n=$(wc -l < "$OUT/work-$3.rows" | tr -d ' ')
+  if [ "$n" -eq 0 ]; then fail=1; say "$3" "FAIL empty-csv"; return; fi
   if [ -n "$miss$extra" ]; then fail=1; say "$3" "FAIL rows=$n";
     [ -n "$miss" ] && echo "  PINSET-NEVER-PASS:$miss";
     [ -n "$extra" ] && echo "  PINSET-UNPINNED:$extra";

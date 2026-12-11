@@ -31,19 +31,8 @@ AAE_RUN() {
 }
 command -v python3 >/dev/null || { echo "need python3" >&2; exit 2; }
 mkdir -p "$WORK" "$ROOT/vectors"
-pin_get() { grep "^$1," "$PINS" | head -1 | cut -d, -f3; }
-chk() { # name check val [bytes]
-  if [ -n "${RECORD:-}" ]; then
-    echo "$1,$2,$3,${4:-0},$GEN,$OS,ct-lzraven" >> "$PINS.new"
-    echo "REC $1=$3"
-  else
-    [ -f "$PINS" ] || { echo "missing $PINS (RECORD=1 first)" >&2; exit 2; }
-    exp=$(pin_get "$1")
-    if [ "$3" = "$exp" ]; then echo "PASS $1"; else echo "FAIL $1: got $3 want $exp"; FAIL=1; fi
-  fi
-}
-sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
-sz() { wc -c < "$1" | tr -d ' '; }
+BE=ct-lzraven
+. "$HERE/lib-pins.sh"
 echo "== probe =="
 [ -x "$CT" ] || { echo "need $CT" >&2; exit 2; }
 [ -x "$AA" ] || { echo "need $AA" >&2; exit 2; }
@@ -80,7 +69,7 @@ for s in 821 1077 1500 524288; do
 done
 echo "== real-file cells (stored paths, byte-compare) =="
 RCELL() { # tag size seed
-  python3 -c "import random; open('$WORK/$1.bin','wb').write(random.Random($3).randbytes($2))"
+  python3 -c "import random,sys;open(sys.argv[1],'wb').write(random.Random(int(sys.argv[2])).randbytes(int(sys.argv[3])))" "$WORK/$1.bin" "$3" "$2"
   "$CT" -encode -a lzraven -i "$WORK/$1.bin" -o "$WORK/$1.ora.rav" 2>/dev/null || { echo "FAIL $1 oracle rc"; FAIL=1; return; }
   python3 "$LZ" --raw "$WORK/$1.bin" "$WORK/$1.got.rav" 2>"$WORK/$1.err" || { echo "FAIL $1 impl rc"; FAIL=1; return; }
   if cmp -s "$WORK/$1.got.rav" "$WORK/$1.ora.rav"; then
@@ -109,12 +98,12 @@ else
   else echo "FAIL rep: impl output not even frame-valid"; FAIL=1; fi
 fi
 echo "== end to end (encode.py --alg lzraven vs aa) =="
-fix() { find "$1" -exec touch -d '2001-02-03 04:05:06' {} + 2>/dev/null; links=$(find "$1" -type l); if [ -n "$links" ]; then touch -h -d '2001-02-03 04:05:06' $links 2>/dev/null; fi; return 0; }
+. "$HERE/lib-cell.sh"
+. "$HERE/builders-lzbitmap.sh"
 E2E() { # tag [block]
   tag=$1; blk=${2:-}
   mkdir -p "$WORK/in-$tag"
-  python3 -c "import random;random.seed(7);open('$WORK/in-$tag/p','wb').write(bytes(random.randrange(256) for _ in range(3000)))"
-  python3 -c "import random;random.seed(8);open('$WORK/in-$tag/q','wb').write(bytes(random.randrange(256) for _ in range(100000)))"
+  build_lzraven_e2e_pair "$WORK/in-$tag"
   fix "$WORK/in-$tag"
   "$AA" archive -a lzraven -t 1 ${blk:+-b "$blk"} -d "$WORK/in-$tag" -o "$WORK/$tag.expect.aar" 2>"$WORK/$tag.err" || { echo "FAIL $tag oracle rc"; FAIL=1; return; }
   AAE_RUN "$ENC" "$WORK/in-$tag" "$WORK/$tag.got.aar" --alg lzraven ${blk:+--block "$blk"} 2>>"$WORK/$tag.err" || { echo "FAIL $tag impl rc"; FAIL=1; return; }

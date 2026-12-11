@@ -8,11 +8,14 @@ ROOT=$(cd "$HERE/.." && pwd)
 : "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
 WORK=${1:-$(mktemp -d "$TMPDIR/rawtrunc.XXXXXX")}
 die() { echo "HARNESS-ERROR $*" >&2; exit 2; }
-make -C "$ROOT" OUTDIR="$WORK/build" "$WORK/build/aad" >/dev/null 2>&1 || die "make failed"
+mkdir -p "$WORK"
+make -C "$ROOT" OUTDIR="$WORK/build" "$WORK/build/aad" >"$WORK/build.log" 2>&1 || { tail -20 "$WORK/build.log" | sed 's/^/  /' >&2; die "make failed"; }
 AAD=$WORK/build/aad
 V=$ROOT/vectors/selfgen/aar
-PASS=0; FAILN=0
+PASS=0; FAILN=0; N=0
 for f in "$V"/*.aar; do
+  [ -e "$f" ] || continue
+  N=$((N+1))
   base=$(basename "$f")
   size=$(stat -f%z "$f")
   # happy path first: full-size decode must exit 0 (never covered before),
@@ -47,5 +50,6 @@ for f in "$V"/*.aar; do
     else echo "PASS trunc-$base@$k rc=$rc"; PASS=$((PASS+1)); fi
   done
 done
+[ "$N" -gt 0 ] || die "no .aar fixtures in $V"
 echo "raw-trunc: $PASS pass $FAILN fail"
 [ "$FAILN" -eq 0 ]
