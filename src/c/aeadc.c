@@ -3068,6 +3068,110 @@ static int parse_int_arg(const char *v, const char *flag, long *out) {
     *out = x; return 0;
 }
 
+/* Windowed segment pipeline (P4): a bounded ring of slots. The
+ * submitter (main thread) performs all ordered IO (reads into slot
+ * buffers, writes results strictly in segment-index order) while
+ * worker threads run the pure per-segment compute on submitted
+ * slots. Consumption in index order means the lowest-index compute
+ * error wins with the exact serial message; the winning message is
+ * re-set on the main thread after all workers have joined (TLS error
+ * capture everywhere else, same pattern as seg_run). Slot buffers
+ * are sized by the caller to a fixed memory budget, so RSS stays
+ * bounded regardless of input size. */
+typedef int (*segwin_fn)(void *ctx, size_t slot);
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int *state; /* 0 free, 1 queued, 2 running, 3 done, 4 error */
+    size_t nslots, nworkers;
+    pthread_t *tids;
+    segwin_fn fn;
+    void *ctx;
+    int shutdown;
+} segwin;
+static void *segwin_worker(void *arg) {
+    segwin *w = arg;
+    for (;;) {
+        pthread_mutex_lock(&w->mu);
+        size_t pick = (size_t)-1;
+        while (!w->shutdown) {
+            for (size_t i = 0; i < w->nslots; i++)
+                if (w->state[i] == 1) { pick = i; break; }
+            if (pick != (size_t)-1) break;
+            pthread_cond_wait(&w->cv, &w->mu);
+        }
+        if (w->shutdown) { pthread_mutex_unlock(&w->mu); return NULL; }
+        w->state[pick] = 2;
+        pthread_mutex_unlock(&w->mu);
+        int rc = w->fn(w->ctx, pick);
+        pthread_mutex_lock(&w->mu);
+        w->state[pick] = rc ? 4 : 3;
+        pthread_cond_broadcast(&w->cv);
+        pthread_mutex_unlock(&w->mu);
+    }
+}
+static segwin *segwin_new(size_t nslots, size_t nworkers, segwin_fn fn,
+                          void *ctx) {
+    if (!nslots || !nworkers) return NULL;
+    segwin *w = calloc(1, sizeof *w);
+    if (!w) return NULL;
+    w->state = calloc(nslots, sizeof(int));
+    w->tids = calloc(nworkers, sizeof(pthread_t));
+    if (!w->state || !w->tids) { free(w->state); free(w->tids); free(w); return NULL; }
+    pthread_mutex_init(&w->mu, NULL);
+    pthread_cond_init(&w->cv, NULL);
+    w->nslots = nslots; w->fn = fn; w->ctx = ctx;
+    size_t created = 0;
+    for (size_t t = 0; t < nworkers; t++) {
+        if (pthread_create(&w->tids[created], NULL, segwin_worker, w) != 0)
+            break;
+        created++;
+    }
+    w->nworkers = created;
+    if (!created) { free(w->state); free(w->tids); free(w); return NULL; }
+    return w;
+}
+static void segwin_free(segwin *w) {
+    if (!w) return;
+    pthread_mutex_lock(&w->mu);
+    w->shutdown = 1;
+    pthread_cond_broadcast(&w->cv);
+    pthread_mutex_unlock(&w->mu);
+    for (size_t t = 0; t < w->nworkers; t++) pthread_join(w->tids[t], NULL);
+    pthread_mutex_destroy(&w->mu);
+    pthread_cond_destroy(&w->cv);
+    free(w->state); free(w->tids); free(w);
+}
+static void segwin_submit(segwin *w, size_t i) {
+    pthread_mutex_lock(&w->mu);
+    w->state[i] = 1;
+    pthread_cond_broadcast(&w->cv);
+    pthread_mutex_unlock(&w->mu);
+}
+static int segwin_wait(segwin *w, size_t i) { /* 0 done, -1 error */
+    pthread_mutex_lock(&w->mu);
+    while (w->state[i] == 1 || w->state[i] == 2)
+        pthread_cond_wait(&w->cv, &w->mu);
+    int rc = w->state[i] == 4 ? -1 : 0;
+    pthread_mutex_unlock(&w->mu);
+    return rc;
+}
+static void segwin_release(segwin *w, size_t i) {
+    pthread_mutex_lock(&w->mu);
+    w->state[i] = 0;
+    pthread_mutex_unlock(&w->mu);
+}
+/* Slot count for a memory budget of slotbytes bytes/slot (plain+stored
+ * buffers), at least 2 when budget allows, never above nworkers. */
+static size_t segwin_slots_for(size_t bs, int nnt, size_t *slotbytes) {
+    size_t per = 2 * bs;
+    *slotbytes = per;
+    if (nnt <= 1 || per == 0 || per > (4u << 20) / 2) return 0;
+    size_t w = (4u << 20) / per;
+    if (w > (size_t)nnt) w = (size_t)nnt;
+    return w < 2 ? 0 : w;
+}
+
 /* ================= streaming pipeline (AE-10) =================
  * CLI-layer file->file fast paths only; the library whole-buffer API
  * above is unchanged (selftest/other callers). Encrypt spools
@@ -3080,8 +3184,10 @@ static int parse_int_arg(const char *v, const char *flag, long *out) {
  * as when write_all ran only after a whole-buffer success (an
  * existing output file is untouched on failure). Stdin input is
  * spooled to a $TMPDIR temp file (unlinked after use); regular-file
- * input streams in place and never touches $TMPDIR. Segment work is
- * serial in this path (thread-pool library path unchanged).
+ * input streams in place and never touches $TMPDIR. Segment work
+ * runs on the P4 windowed pool above when --threads resolves >1
+ * (bounded slot memory, ordered spool writes, reverse pass serial);
+ * threads=1 keeps the exact serial loops below.
  * Eligibility: output must be a path (stdout falls back), not a
  * symlink, and not the input file itself; non-regular input falls
  * back to the whole-buffer path so its messages stay identical. */
@@ -3239,6 +3345,69 @@ static void range_bounds(uint64_t fl, int has_off, long off,
     *rs = (uint64_t)start; *re = (uint64_t)end;
 }
 
+/* Streaming-encrypt window job (P4): per-segment comp+cksum+enc_ver
+ * in workers; main reads plain into slot buffers and writes encd to
+ * the segment spool in order. prkck/tab/sms are set by main per
+ * cluster behind a full-drain barrier, so workers never race a
+ * cluster switch. comp_enc/cksum/enc_ver are per-call state (whole-
+ * buffer prec/enc seg tasks already run them in parallel). */
+typedef struct {
+    uint8_t *plain; size_t pl; uint32_t idx; size_t gi;
+    size_t stdl;
+    uint8_t *cd, *encd; size_t el;
+    int fcode; char err[256];
+} senc_slot;
+typedef struct {
+    senc_slot *slots;
+    char comp; int ckalg; size_t ks, shsz;
+    uint8_t prkck[32];
+    uint8_t *tab, *sms;
+    const uint8_t *smacs; size_t smacs_len;
+} senc_job;
+static int senc_compute(void *ctx, size_t slotidx) {
+    senc_job *j = ctx;
+    senc_slot *s = &j->slots[slotidx];
+    const uint8_t *plain = s->plain;
+    size_t pl = s->pl;
+    const uint8_t *stdp = plain;
+    size_t stdl = pl;
+    uint8_t *cd = NULL;
+    if (j->comp != '-') {
+        size_t cdl = 0;
+        int crc = comp_enc(j->comp, plain, pl, &cd, &cdl);
+        if (crc == 2) { stdp = plain; stdl = pl; }
+        else if (crc) {
+            snprintf(s->err, sizeof s->err, "%s", tls_err);
+            s->fcode = 1; free(cd); return -1;
+        } else if (cdl < pl) { stdp = cd; stdl = cdl; }
+        else { free(cd); cd = NULL; }
+    }
+    uint8_t sk[80];
+    kd_segkey_prk(j->prkck, s->idx, j->ks, sk);
+    uint8_t ckout[32];
+    size_t cklen = 0;
+    uint8_t *encd = NULL;
+    size_t el = 0;
+    uint8_t tag[32];
+    int erc = cksum(j->ckalg, plain, pl, ckout, &cklen) ||
+              enc_ver(sk, j->ks, stdp, stdl, NULL, 0, &encd, &el, tag);
+    memset(sk, 0, 80);
+    if (erc) {
+        snprintf(s->err, sizeof s->err, "%s", tls_err);
+        s->fcode = 1; free(cd); return -1;
+    }
+    uint8_t *e = j->tab + j->shsz * s->idx;
+    put32le(e, (uint32_t)pl);
+    put32le(e + 4, (uint32_t)stdl);
+    memcpy(e + 8, ckout, cklen);
+    if (j->smacs && 32 * (s->gi + 1) <= j->smacs_len)
+        memcpy(j->sms + 32 * s->idx, j->smacs + 32 * s->gi, 32);
+    else
+        memcpy(j->sms + 32 * s->idx, tag, 32);
+    s->cd = cd; s->encd = encd; s->el = el; s->stdl = stdl;
+    return 0;
+}
+
 /* Streaming encrypt: mirrors aead_encrypt step-for-step (same
  * validation order/messages, clamped segment size, fixed
  * salt/nmacs/smacs semantics) with FILE input and spool outputs.
@@ -3382,6 +3551,41 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
         temp_close_unlink(metasp, metapath);
         free(odir); return fail("out of memory");
     }
+    /* P4: windowed segment pool for the forward pass when threads>1;
+     * threads==1 (and pool-alloc failure) keeps the serial loop. */
+    int nnt = thr_resolve(o->threads);
+    segwin *win = NULL;
+    senc_job *wjob = NULL;
+    size_t nw_slots = 0;
+    {
+        size_t slotbytes = 0;
+        size_t w = segwin_slots_for(bs, nnt, &slotbytes);
+        if (w && nseg) {
+            wjob = calloc(1, sizeof *wjob);
+            if (wjob) {
+                wjob->slots = calloc(w, sizeof(senc_slot));
+                size_t okall = wjob->slots != NULL;
+                for (size_t i = 0; okall && i < w; i++) {
+                    wjob->slots[i].plain = malloc(bs);
+                    if (!wjob->slots[i].plain) okall = 0;
+                }
+                if (okall) {
+                    nw_slots = w;
+                    wjob->comp = comp; wjob->ckalg = ckalg; wjob->ks = ks;
+                    wjob->shsz = shsz; wjob->smacs = o->smacs;
+                    wjob->smacs_len = o->smacs_len;
+                    size_t nwk = (size_t)nnt - 1 < w ? (size_t)nnt - 1 : w;
+                    win = segwin_new(w, nwk ? nwk : 1, senc_compute, wjob);
+                    if (!win) nw_slots = 0;
+                }
+                if (!wjob->slots) { free(wjob); wjob = NULL; }
+                else if (!win || !nw_slots) {
+                    for (size_t i = 0; i < w; i++) free(wjob->slots[i].plain);
+                    free(wjob->slots); free(wjob); wjob = NULL;
+                }
+            }
+        }
+    }
     size_t metarec = 32 + shsz * segper + 32 * segper;
     uint64_t segsum = 0;
     int failed = 0;
@@ -3395,7 +3599,62 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
         size_t base_seg = cix * segper;
         size_t nsegc = nseg - base_seg < segper ? nseg - base_seg : segper;
         uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
-        for (size_t i = 0; i < nsegc && !failed; i++) {
+        if (win) {
+            /* P4 window: main reads in order into ring slots, workers
+             * compute, main writes spool strictly in index order.
+             * On any failure all submitted slots are waited+cleaned
+             * before the winning (lowest-index) message is re-set. */
+            wjob->tab = tab; wjob->sms = sms;
+            memcpy(wjob->prkck, prkck, 32);
+            size_t i_r = 0, i_w = 0;
+            char winerr[256]; winerr[0] = 0;
+            while (i_w < nsegc && !failed) {
+                while (i_r < nsegc && i_r - i_w < nw_slots && !failed) {
+                    size_t gi = base_seg + i_r;
+                    uint64_t off = (uint64_t)gi * bs;
+                    size_t pl = data_len - off < bs ? (size_t)(data_len - off) : bs;
+                    senc_slot *s = &wjob->slots[i_r % nw_slots];
+                    if (!fread_exact(inf, s->plain, pl)) {
+                        for (size_t k = i_w; k < i_r; k++) {
+                            senc_slot *sk = &wjob->slots[k % nw_slots];
+                            (void)segwin_wait(win, k % nw_slots);
+                            if (sk->fcode) { memcpy(winerr, sk->err, 256); break; }
+                        }
+                        if (!winerr[0])
+                            snprintf(winerr, sizeof winerr, "cannot read %s", inname);
+                        failed = 1; break;
+                    }
+                    s->pl = pl; s->idx = (uint32_t)i_r; s->gi = gi;
+                    s->cd = NULL; s->encd = NULL; s->fcode = 0; s->err[0] = 0;
+                    segwin_submit(win, i_r % nw_slots);
+                    i_r++;
+                }
+                if (failed || i_w >= nsegc) break;
+                senc_slot *s = &wjob->slots[i_w % nw_slots];
+                if (segwin_wait(win, i_w % nw_slots)) {
+                    memcpy(winerr, s->err, 256);
+                    failed = 1; break;
+                }
+                if (!write_exact(segsp, s->encd, s->el)) {
+                    snprintf(winerr, sizeof winerr, "cannot write %s", outp);
+                    failed = 1; break;
+                }
+                segsum += s->stdl;
+                free(s->cd); free(s->encd); s->cd = NULL; s->encd = NULL;
+                segwin_release(win, i_w % nw_slots);
+                i_w++;
+            }
+            if (failed) {
+                for (size_t k = i_w; k < i_r; k++) {
+                    senc_slot *sk = &wjob->slots[k % nw_slots];
+                    (void)segwin_wait(win, k % nw_slots);
+                    free(sk->cd); free(sk->encd); sk->cd = NULL; sk->encd = NULL;
+                    segwin_release(win, k % nw_slots);
+                }
+                if (winerr[0]) err_set_tls(winerr);
+                else fail("internal error");
+            }
+        } else for (size_t i = 0; i < nsegc && !failed; i++) {
             size_t gi = base_seg + i;
             uint64_t off = (uint64_t)gi * bs;
             size_t pl = data_len - off < bs ? (size_t)(data_len - off) : bs;
@@ -3641,6 +3900,14 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
     free(outpath_t); outpath_t = NULL;
     senc_rc = 0;
 senc_out:
+    segwin_free(win);
+    if (wjob) {
+        if (wjob->slots) {
+            for (size_t i = 0; i < nw_slots; i++) free(wjob->slots[i].plain);
+            free(wjob->slots);
+        }
+        free(wjob);
+    }
     temp_close_unlink(segsp, segpath);
     temp_close_unlink(metasp, metapath);
     temp_close_unlink(shsp, shpath);
@@ -3649,6 +3916,67 @@ senc_out:
     free(pad); free(plainbuf); free(tabbuf); free(smsbuf); free(shbuf);
     free(rdata_stored); free(odir);
     return senc_rc;
+}
+
+/* Streaming-decrypt window job (P4): cluster header tag verifies
+ * serially first (dec_ver on shs, unchanged); only then per-segment
+ * dec_ver+decomp+cksum run in workers on slot cdata buffers that
+ * main read in order. Main writes range slices strictly in index
+ * order; fcodes mirror dec_seg_task so the lowest-index failure
+ * reproduces the exact serial message. */
+typedef struct {
+    uint8_t *cdata; size_t csz;
+    uint32_t idx, osz;
+    const uint8_t *want_ck, *smsi;
+    uint8_t *plain; size_t plainl;
+    int fcode; char err[256];
+} sdec_slot;
+typedef struct {
+    sdec_slot *slots;
+    uint8_t prkck[32];
+    size_t ks, shsz;
+    char comp;
+    int ckalg;
+} sdec_job;
+static int sdec_compute(void *ctx, size_t slotidx) {
+    sdec_job *j = ctx;
+    sdec_slot *s = &j->slots[slotidx];
+    uint8_t sk[80];
+    kd_segkey_prk(j->prkck, s->idx, j->ks, sk);
+    uint8_t *seg = NULL;
+    size_t segl = 0;
+    int rc = dec_ver(sk, j->ks, s->cdata, s->csz, NULL, 0, s->smsi,
+                     &seg, &segl);
+    memset(sk, 0, 80);
+    if (rc) {
+        snprintf(s->err, sizeof s->err, "%s", tls_err);
+        s->fcode = 2; return -1;
+    }
+    uint8_t *plain = NULL;
+    size_t plainl = 0;
+    if (j->comp == '-' || s->osz > s->csz) {
+        if (decomp_owned(j->comp, seg, segl, s->osz, &plain, &plainl)) {
+            snprintf(s->err, sizeof s->err, "%s", tls_err);
+            s->fcode = 3; return -1;
+        }
+    } else { plain = seg; plainl = segl; }
+    if (plainl != s->osz) { free(plain); s->fcode = 4; return -1; }
+    uint8_t ckout[32];
+    size_t cklen = 0;
+    if (cksum(j->ckalg, plain, plainl, ckout, &cklen)) {
+        snprintf(s->err, sizeof s->err, "%s", tls_err);
+        free(plain); s->fcode = 5; return -1;
+    }
+    uint32_t dfr = 0;
+    for (size_t k = 0; k < cklen; k++) dfr |= ckout[k] ^ s->want_ck[k];
+    if (dfr) { free(plain); s->fcode = 6; return -1; }
+    s->plain = plain; s->plainl = plainl;
+    return 0;
+}
+static void sdec_fmsg(const sdec_slot *s, char out[256]) {
+    if (s->fcode == 4) snprintf(out, 256, "segment size wrong");
+    else if (s->fcode == 6) snprintf(out, 256, "checksum wrong");
+    else snprintf(out, 256, "%s", s->err);
 }
 
 /* Streaming decrypt: mirrors aead_decrypt step-for-step (same
@@ -3663,6 +3991,10 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
     char *odir = NULL, *outpath_t = NULL;
     FILE *outf = NULL;
     uint8_t *auth = NULL;
+    segwin *win = NULL;
+    sdec_job *wjob = NULL;
+    size_t nw_slots = 0;
+    uint32_t bs_dec = 0;
     (void)setvbuf(blobf, NULL, _IOFBF, 1 << 20);
     p256_init();
     struct stat bst;
@@ -3796,6 +4128,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
                    ((uint64_t)rh[12] << 32) | ((uint64_t)rh[13] << 40) |
                    ((uint64_t)rh[14] << 48) | ((uint64_t)rh[15] << 56);
     uint32_t segper = get32le(rh + 20);
+    bs_dec = get32le(rh + 16); /* segment size, for P4 slot sizing */
     char comp = (char)rh[24]; int ckalg = rh[25];
     free(rh);
     if (ckalg < 0 || ckalg > 2) { fail("bad checksum alg"); goto sdec_out; }
@@ -3832,6 +4165,38 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
                  o->has_range_size, o->range_size, &rstart, &rend);
     outf = mk_temp(odir, ".aae-out-", &outpath_t, 1);
     if (!outf) { fail("cannot open %s", outp); goto sdec_out; }
+    /* P4: windowed pool for per-segment decrypt when threads>1.
+     * Slot cdata buffers are bs_dec-sized; clusters whose needed
+     * segments exceed that (or truncate) fall back to serial. */
+    {
+        int nnt = thr_resolve(o->threads);
+        size_t slotbytes = 0;
+        size_t w = bs_dec ? segwin_slots_for(bs_dec, nnt, &slotbytes) : 0;
+        if (w) {
+            wjob = calloc(1, sizeof *wjob);
+            if (wjob) {
+                wjob->slots = calloc(w, sizeof(sdec_slot));
+                size_t okall = wjob->slots != NULL;
+                for (size_t i = 0; okall && i < w; i++) {
+                    wjob->slots[i].cdata = malloc(bs_dec);
+                    if (!wjob->slots[i].cdata) okall = 0;
+                }
+                if (okall) {
+                    nw_slots = w;
+                    wjob->ks = kd.ks; wjob->comp = comp;
+                    wjob->ckalg = ckalg; wjob->shsz = 8 + CSZ[ckalg];
+                    size_t nwk = (size_t)nnt - 1 < w ? (size_t)nnt - 1 : w;
+                    win = segwin_new(w, nwk ? nwk : 1, sdec_compute, wjob);
+                    if (!win) nw_slots = 0;
+                }
+                if (!wjob->slots) { free(wjob); wjob = NULL; }
+                else if (!win || !nw_slots) {
+                    for (size_t i = 0; i < w; i++) free(wjob->slots[i].cdata);
+                    free(wjob->slots); free(wjob); wjob = NULL;
+                }
+            }
+        }
+    }
     {
         size_t shsz = 8 + CSZ[ckalg];
         size_t shs_len = shsz * (size_t)segper;
@@ -3877,7 +4242,98 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
             if (dvr) { free(sms); free(sh); goto sdec_out; }
             uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
             int done = 0;
-            for (uint32_t i = 0; i < segper; i++) {
+            /* P4 eligibility scan: segments actually needed (up to
+             * the one reaching orig) must fit slot buffers and not
+             * truncate; otherwise this cluster stays serial. */
+            size_t need = segper;
+            int par_ok = win != NULL;
+            if (par_ok) {
+                uint64_t cumo = 0, sp = segpos;
+                for (uint32_t i = 0; i < segper; i++) {
+                    const uint8_t *e = sh + shsz * i;
+                    uint32_t osz_i = get32le(e), csz_i = get32le(e + 4);
+                    uint64_t avail = sp <= blen ? blen - sp : 0;
+                    if (need == segper && (uint64_t)csz_i > avail) need = i;
+                    if (need == segper && total_plain + cumo + osz_i >= orig)
+                        need = (size_t)i + 1;
+                    if ((uint64_t)csz_i > avail) { sp += csz_i; cumo += osz_i; continue; }
+                    sp += csz_i; cumo += osz_i;
+                }
+                /* need==segper also when orig reached at last seg or
+                 * not reached (cluster continues); recompute cap
+                 * check over i<need with fresh accumulators. */
+                uint64_t sp2 = segpos;
+                for (size_t i = 0; i < need; i++) {
+                    const uint8_t *e = sh + shsz * i;
+                    uint32_t osz_i = get32le(e), csz_i = get32le(e + 4);
+                    uint64_t avail = sp2 <= blen ? blen - sp2 : 0;
+                    if ((uint64_t)csz_i > avail || csz_i > bs_dec ||
+                        osz_i > bs_dec) { par_ok = 0; break; }
+                    sp2 += csz_i;
+                }
+                if (need == 0 && segper > 0) par_ok = 0; /* trunc at 0: serial msg path */
+            }
+            if (par_ok) {
+                memcpy(wjob->prkck, prkck, 32);
+                size_t i_r = 0, i_w = 0;
+                uint64_t segpos_w = segpos;
+                int lfail = 0;
+                char winerr[256]; winerr[0] = 0;
+                while (i_w < need && !lfail) {
+                    while (i_r < need && i_r - i_w < nw_slots && !lfail) {
+                        const uint8_t *e = sh + shsz * i_r;
+                        uint32_t osz = get32le(e), csz = get32le(e + 4);
+                        sdec_slot *s = &wjob->slots[i_r % nw_slots];
+                        if (!fread_exact(blobf, s->cdata, csz)) {
+                            for (size_t k = i_w; k < i_r; k++) {
+                                sdec_slot *sk = &wjob->slots[k % nw_slots];
+                                (void)segwin_wait(win, k % nw_slots);
+                                if (sk->fcode) { sdec_fmsg(sk, winerr); break; }
+                            }
+                            if (!winerr[0]) snprintf(winerr, sizeof winerr, "truncated segment");
+                            lfail = 1; break;
+                        }
+                        s->csz = csz; s->idx = (uint32_t)i_r; s->osz = osz;
+                        s->want_ck = e + 8; s->smsi = sms + 32ull * i_r;
+                        s->plain = NULL; s->plainl = 0; s->fcode = 0; s->err[0] = 0;
+                        segwin_submit(win, i_r % nw_slots);
+                        i_r++;
+                    }
+                    if (lfail || i_w >= need) break;
+                    sdec_slot *s = &wjob->slots[i_w % nw_slots];
+                    if (segwin_wait(win, i_w % nw_slots)) {
+                        sdec_fmsg(s, winerr);
+                        lfail = 1; break;
+                    }
+                    uint64_t ss = total_plain, se = total_plain + s->plainl;
+                    uint64_t lo = ss < rstart ? rstart : ss;
+                    uint64_t hi = se > rend ? rend : se;
+                    if (hi > lo &&
+                        !write_exact(outf, s->plain + (lo - ss), (size_t)(hi - lo))) {
+                        snprintf(winerr, sizeof winerr, "cannot write %s", outp);
+                        lfail = 1; break;
+                    }
+                    free(s->plain); s->plain = NULL;
+                    total_plain = se;
+                    segpos_w += s->csz;
+                    segwin_release(win, i_w % nw_slots);
+                    i_w++;
+                }
+                if (lfail) {
+                    for (size_t k = i_w; k < i_r; k++) {
+                        sdec_slot *sk = &wjob->slots[k % nw_slots];
+                        (void)segwin_wait(win, k % nw_slots);
+                        free(sk->plain); sk->plain = NULL;
+                        segwin_release(win, k % nw_slots);
+                    }
+                    free(sh); free(sms);
+                    if (winerr[0]) err_set_tls(winerr);
+                    else fail("internal error");
+                    goto sdec_out;
+                }
+                segpos = segpos_w;
+                done = total_plain >= orig;
+            } else for (uint32_t i = 0; i < segper; i++) {
                 const uint8_t *e = sh + shsz * i;
                 uint32_t osz = get32le(e), csz = get32le(e + 4);
                 const uint8_t *want_ck = e + 8;
@@ -3966,6 +4422,14 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
         }
     }
 sdec_out:
+    segwin_free(win);
+    if (wjob) {
+        if (wjob->slots) {
+            for (size_t i = 0; i < nw_slots; i++) free(wjob->slots[i].cdata);
+            free(wjob->slots);
+        }
+        free(wjob);
+    }
     if (outf) temp_close_unlink(outf, outpath_t);
     else if (outpath_t) { unlink(outpath_t); free(outpath_t); }
     free(auth); free(odir);
