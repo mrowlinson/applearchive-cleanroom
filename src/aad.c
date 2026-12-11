@@ -132,7 +132,9 @@ static int read_file(const char *path, Buf *out) {
  * not count toward phys_footprint, and temp+append doubles the
  * touched peak on valid blocks), so direct decode stays.
  * Tri-state: 0 ok (acc.len += unc); 1 size-mismatch (*got = actual,
- * acc unchanged); -1 undecodable (*got = 0 unless over-decode). */
+ * acc unchanged); -1 undecodable (*got = 0 unless over-decode);
+ * -2 allocation/reserve failure (OOM: internal fail path in
+ * callers, never the oracle decfail stanza 0x94039800). */
 #define ACC_UPFRONT_CAP (8u * 1024u * 1024u)
 static int acc_reserve(Buf *acc, size_t *cap, size_t extra) {
     if (extra > (size_t)-1 - acc->len) return -1;
@@ -171,14 +173,14 @@ static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
                            void **scr_p, size_t *got) {
     *got = 0;
     if (comp == unc) { /* stored: single tail copy, no temp */
-        if (acc_reserve(acc, cap, comp)) return -1;
+        if (acc_reserve(acc, cap, comp)) return -2;
         if (comp) memcpy(acc->data + acc->len, pay, comp);
         acc->len += comp;
         *got = comp;
         return 0;
     }
     if (kind == PBZ_ZLIB) {
-        if (acc_reserve(acc, cap, unc)) return -1;
+        if (acc_reserve(acc, cap, unc)) return -2;
         unsigned char dummy = 0;
         unsigned char *d = acc->data ? acc->data + acc->len : &dummy;
         uLongf dl = unc;
@@ -190,8 +192,11 @@ static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
         /* oracle decodes adler-broken streams (case188): raw fallback */
         if (comp > 2) {
             z_stream zs;
+            int ir;
             memset(&zs, 0, sizeof zs);
-            if (inflateInit2(&zs, -MAX_WBITS) == Z_OK) {
+            ir = inflateInit2(&zs, -MAX_WBITS);
+            if (ir == Z_MEM_ERROR) return -2;
+            if (ir == Z_OK) {
                 zs.next_in = (Bytef *)(pay + 2);
                 zs.avail_in = (uInt)(comp - 2);
                 zs.next_out = d;
@@ -223,11 +228,11 @@ static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
      * at dst_size, so unc+1 returns unc+1 iff true output
      * exceeds unc. -t-1 oracle hard-fails unclo (94039800,
      * no extraction); silent truncation was default-t-only. */
-    if (acc_reserve(acc, cap, (size_t)unc + 1)) return -1;
+    if (acc_reserve(acc, cap, (size_t)unc + 1)) return -2;
     if (!*scr_p) {
         size_t ssz = compression_decode_scratch_buffer_size(alg);
         *scr_p = malloc(ssz ? ssz : 1);
-        if (!*scr_p) return -1;
+        if (!*scr_p) return -2;
     }
     size_t g = compression_decode_buffer(acc->data + acc->len,
                                          (size_t)unc + 1, pay, comp,
@@ -333,7 +338,8 @@ static int pbz_kind(uint32_t m) {
  * the serial loop's checks in the serial order (truncated header,
  * bad values, truncated payload, decode result), so the first
  * failure in order decides hard vs soft (blob) exactly as serial,
- * including MidFail fields. Workers never emit anything. */
+ * including MidFail fields. Workers never emit anything: dr=-2
+ * (OOM) is stored verbatim and the assembly loop FAILs it. */
 static int g_threads = 1;
 
 static int dec_threads_default(void) {
@@ -563,7 +569,11 @@ static int parse_chain_par(const Buf *file, Buf *inner, MidFail *mf,
             par_free(blks, res, nb);
             return 1;
         }
-        if (res[i].dr != 0 || acc_reserve(&acc, &acc_cap, res[i].len) != 0) {
+        if (res[i].dr == -2) { /* worker OOM: internal, no stanza */
+            FAIL("out of memory\n");
+            goto err;
+        }
+        if (res[i].dr != 0) {
             if (!blob) {
                 emit_decfail(0);
                 fails = 1;
@@ -575,6 +585,10 @@ static int parse_chain_par(const Buf *file, Buf *inner, MidFail *mf,
             *inner = acc;
             par_free(blks, res, nb);
             return 1;
+        }
+        if (acc_reserve(&acc, &acc_cap, res[i].len) != 0) {
+            FAIL("out of memory\n");
+            goto err;
         }
         if (res[i].len)
             memcpy(acc.data + acc.len, res[i].data, res[i].len);
@@ -683,6 +697,10 @@ static int parse_chain(const Buf *file, Buf *inner, MidFail *mf,
         size_t got = 0;
         int dr = decode_into_acc(kind, d + off + 16, comp, unc, &acc,
                                  &acc_cap, &scr, &got);
+        if (dr == -2) { /* OOM: internal fail, no oracle stanza */
+            FAIL("out of memory\n");
+            goto err;
+        }
         if (dr) {
             if (!blob) {
                 emit_decfail(0);
@@ -1133,6 +1151,7 @@ typedef struct Src {
     size_t paycap;
     unsigned char *validated;
     int decfailed;
+    int oom; /* a decode failed with -2 (OOM) vs undecodable/read */
 } Src;
 
 static int pread_exact(int fd, unsigned char *buf, size_t n, size_t off) {
@@ -1159,6 +1178,8 @@ static long src_find_block(const Src *s, size_t off) {
     return lo < s->nblocks ? (long)lo : -1;
 }
 
+/* 0 ok; -1 undecodable/read failure; -2 OOM (paybuf realloc or
+ * decode_into_acc reserve/alloc failure). */
 static int decode_one_block(int fd, const SBlock *b, int kind,
                             unsigned char **pay, size_t *paycap,
                             Buf *cache, size_t *cap, void **scr) {
@@ -1166,24 +1187,31 @@ static int decode_one_block(int fd, const SBlock *b, int kind,
     int dr;
     if (b->comp > *paycap) {
         unsigned char *nb = realloc(*pay, b->comp);
-        if (!nb) return -1;
+        if (!nb) return -2;
         *pay = nb;
         *paycap = b->comp;
     }
     if (pread_exact(fd, *pay, b->comp, b->file_off) != 0) return -1;
     cache->len = 0;
     dr = decode_into_acc(kind, *pay, b->comp, b->unc, cache, cap, scr, &got);
-    return dr ? -1 : 0;
+    return dr == -2 ? -2 : dr ? -1 : 0;
 }
 
+/* 0 ok; -1 undecodable/read; -2 OOM (s->oom set). Callers on the
+ * range paths collapse either failure to -1; try_streaming falls
+ * back to legacy, whose serial loop is the reporting authority. */
 static int src_block_decode(Src *s, size_t idx) {
     const SBlock *b = &s->blocks[idx];
+    int rc;
     if (s->cache_idx == (long)idx)
         return 0;
-    if (decode_one_block(s->fd, b, s->kind, &s->paybuf, &s->paycap,
-                         &s->cache, &s->cache_cap, &s->scr) != 0) {
+    rc = decode_one_block(s->fd, b, s->kind, &s->paybuf, &s->paycap,
+                          &s->cache, &s->cache_cap, &s->scr);
+    if (rc != 0) {
         s->decfailed = 1;
-        return -1;
+        if (rc == -2)
+            s->oom = 1;
+        return rc == -2 ? -2 : -1;
     }
     s->cache_idx = (long)idx;
     s->validated[idx] = 1;
@@ -1281,12 +1309,13 @@ static int src_write_range(Src *s, size_t off, size_t len, FILE *f) {
 
 /* Validate every block not already decoded-and-validated during the
  * header/write sweeps. Stored blocks cannot fail (identity decode in
- * decode_into_acc). -1 on first failure (order-free: the legacy
- * rerun replays the exact first-failure semantics). */
+ * decode_into_acc). -1 on first undecodable/read failure, -2 on OOM
+ * (order-free: the legacy rerun replays the exact first-failure
+ * semantics and reports OOM without the oracle stanza). */
 typedef struct {
     Src *s;
     size_t lo, hi;
-    int fail;
+    int fail; /* 0 ok, 1 undecodable/read, -2 OOM */
 } VWork;
 
 static void *vwork_ctx(void *base, int t) { return &((VWork *)base)[t]; }
@@ -1313,9 +1342,10 @@ static void *val_worker(void *argp) {
             s->validated[i] = 1;
             continue;
         }
-        if (decode_one_block(s->fd, b, s->kind, &pay, &paycap, &cache,
-                             &cap, &scr) != 0) {
-            w->fail = 1;
+        int rc = decode_one_block(s->fd, b, s->kind, &pay, &paycap,
+                                  &cache, &cap, &scr);
+        if (rc != 0) { /* -2 OOM kept distinct from 1 undecodable */
+            w->fail = rc == -2 ? -2 : 1;
             break;
         }
         s->validated[i] = 1;
@@ -1339,12 +1369,18 @@ static int src_validate_rest(Src *s) {
                 works[t].s = s;
         if (works && run_parts(nthr, val_worker, works, vwork_ctx,
                                vwork_range, s->nblocks) == 0) {
-            for (t = 0; t < nthr; t++)
-                anyfail |= works[t].fail;
+            int anyoom = 0;
+            for (t = 0; t < nthr; t++) {
+                anyfail |= works[t].fail != 0;
+                if (works[t].fail == -2)
+                    anyoom = 1;
+            }
             free(works);
             if (anyfail) {
                 s->decfailed = 1;
-                return -1;
+                if (anyoom)
+                    s->oom = 1;
+                return anyoom ? -2 : -1;
             }
             return 0;
         }
@@ -1358,7 +1394,7 @@ static int src_validate_rest(Src *s) {
             continue;
         }
         if (src_block_decode(s, i) != 0)
-            return -1;
+            return s->oom ? -2 : -1;
     }
     return 0;
 }
@@ -2756,6 +2792,9 @@ static int try_streaming(const char *path, const char *root) {
     bad = s.decfailed;
     if (!bad && src_validate_rest(&s) != 0)
         bad = 1;
+    /* bad covers undecodable and OOM (s.oom) alike: both fall back
+     * to legacy below, whose serial loop reports undecodable with
+     * the oracle stanza and OOM internally (FAIL, no stanza). */
     if (bad) {
         cap_restore(saved);
         fclose(cap);
