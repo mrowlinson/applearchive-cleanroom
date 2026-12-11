@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -59,6 +60,41 @@ static int thr_resolve(int given) {
     if (n < 1) n = 1;
     if (n > 8) n = 8;
     return (int)n;
+}
+/* RAM-minimization (P5): per-job thread budget. Effective threads
+ * T = min(resolve(given), floor((budget-fixed)/per_job)) with
+ * budget = min(512MiB, hw.memsize/4), fixed = 64MiB (runtime,
+ * tables, scrypt V allowance). per_job = codec working set +
+ * 2*seg buffers. LZMA preset-6 touched set measured on the lane
+ * host (64MiB text, 1MiB segs: streaming FP t1 29.30MiB vs t8
+ * 55.91MiB over 2 windowed workers, ~13MiB/worker) and scaled
+ * with segment size toward the ~48MiB/job at 4MiB segments;
+ * zlib/lz4/none jobs are a few MiB. Bytes are invariant for any
+ * T (index-ordered pools), so capping only trades wall for RAM. */
+static size_t ram_budget_bytes(void) {
+    uint64_t phys = 0; size_t len = sizeof phys;
+    if (sysctlbyname("hw.memsize", &phys, &len, NULL, 0) != 0 || phys == 0)
+        phys = 2ull << 30; /* fallback: budget hits the 512MiB cap */
+    size_t b = (size_t)(phys / 4);
+    const size_t cap = 512u << 20;
+    return b > cap ? cap : b;
+}
+static size_t seg_per_job_bytes(char comp, size_t bs) {
+    switch (comp) {
+    case 'x': return (8u << 20) + 10 * bs;  /* lzma preset 6 */
+    case 'e': return (4u << 20) + 2 * bs;   /* lzfse */
+    default:  return (1u << 20) + 2 * bs;   /* zlib/lz4/none/other */
+    }
+}
+static int thr_budget_resolve(int given, char comp, size_t bs) {
+    int want = thr_resolve(given);
+    if (want <= 1) return 1;
+    const size_t fixed = 64u << 20;
+    size_t budget = ram_budget_bytes();
+    size_t pj = seg_per_job_bytes(comp, bs);
+    size_t afford = budget > fixed ? (budget - fixed) / pj : 1;
+    if (afford < 1) afford = 1;
+    return (size_t)want < afford ? want : (int)afford;
 }
 
 /* Index-dispatched segment pool: tasks write only their own index
@@ -1430,6 +1466,10 @@ static const uint32_t SCRYPT_N[4] = {0x4000, 0x10000, 0x40000, 0x100000};
  * encrypt segmenting to 16384 (probe: oracle -b 1 emits 16384 segments;
  * ours -b 16383 oracle-rejected, 16384 accepted). Encrypt clamps UP. */
 static const uint64_t AEAD_MIN_SEG_SIZE = 16384;
+/* P4: format/profile segment sizes max out at 16MiB; decrypt
+ * validates the authenticated header seg size against this before
+ * any allocation sizing trusts it. */
+static const uint32_t AEAD_MAX_SEG_SIZE = 16u << 20;
 
 typedef struct { const uint8_t *p; size_t n, pos; } cur;
 static int cread(cur *c, size_t n, const uint8_t **o) {
@@ -1568,7 +1608,6 @@ static void dec_seg_task(void *ctx, size_t idx) {
 int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                  uint8_t **out, size_t *out_len) {
     p256_init();
-    int nnt = thr_resolve(o->threads);
     cur c = {blob, blen, 0};
     const uint8_t *hdr, *auth, *sig, *pub, *salt, *rmac, *rdata, *cmac;
     if (cread(&c, 12, &hdr) || memcmp(hdr, "AEA1", 4))
@@ -1684,9 +1723,11 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
           ((uint64_t)rh[13] << 40) | ((uint64_t)rh[14] << 48) |
           ((uint64_t)rh[15] << 56);
     segper = get32le(rh + 20);
+    uint32_t segbs = get32le(rh + 16);
     char comp = (char)rh[24]; int ckalg = rh[25];
     free(rh);
     if (ckalg < 0 || ckalg > 2) return fail("bad checksum alg");
+    if (segbs > AEAD_MAX_SEG_SIZE) return fail("segment size wrong"); /* P4 */
     if (blen < arc) return fail("truncated archive");
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
@@ -1782,7 +1823,8 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
             job.plainls = plainls;
             job.fcodes = fcodes;
             job.errs = errs;
-            seg_run(dec_seg_task, &job, need, nnt);
+            seg_run(dec_seg_task, &job, need,
+                    thr_budget_resolve(o->threads, comp, segbs)); /* P5 */
             for (size_t i = 0; i < need; i++) {
                 if (!fcodes[i]) continue;
                 if (fcodes[i] == 1)
@@ -1949,16 +1991,19 @@ static void enc_seg_task(void *ctx, size_t idx) {
 int aead_encrypt(const uint8_t *data, size_t data_len,
                  const aead_enc_opt *o, uint8_t **out, size_t *out_len) {
     p256_init();
-    int nnt = thr_resolve(o->threads);
     int profile = o->profile;
     if (profile < 0 || profile > 5) return fail("bad profile");
-    if (o->block_size == 0) return fail("bad block size");
+    /* P3: block sizes are u32 in the format; >u32 cannot be
+     * represented (was silently truncated into the header). */
+    if (o->block_size == 0 || o->block_size > 0xFFFFFFFFull)
+        return fail("bad block size");
     char comp = o->comp;
     if (comp != '-' && comp != 'z' && comp != 'x' && comp != '4' && comp != 'e')
         return fail("bad algorithm");
     int ckalg = o->ckalg;
     if (ckalg < 0 || ckalg > 2) return fail("bad checksum");
-    if (o->block_size == 0) return fail("bad block size");
+    if (o->block_size == 0 || o->block_size > 0xFFFFFFFFull)
+        return fail("bad block size");
     uint64_t padq = o->padq;
     if (padq != 0 && padq < 16) return fail("bad padding (must be 0/none or >= 16)");
     int sstr = 0; /* pinned (proto v1/v2: scrypt strength 0 on encrypt) */
@@ -2087,7 +2132,8 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
             pj.storedl = storedl;
             pj.fcodes = pfcodes;
             pj.errs = perrs;
-            seg_run(prec_task, &pj, nseg, nnt);
+            seg_run(prec_task, &pj, nseg,
+                    thr_budget_resolve(o->threads, comp, bs)); /* P5 */
             size_t pfail = nseg;
             for (size_t gi = 0; gi < nseg; gi++) {
                 if (pfcodes[gi]) { pfail = gi; break; }
@@ -2194,7 +2240,8 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
             ej.segn = segn;
             ej.fcodes = fcodes;
             ej.errs = errs;
-            seg_run(enc_seg_task, &ej, nblobs, nnt);
+            seg_run(enc_seg_task, &ej, nblobs,
+                    thr_budget_resolve(o->threads, comp, bs)); /* P5 */
         }
         for (size_t i = 0; i < nblobs; i++) {
             if (fcodes[i]) {
@@ -3174,11 +3221,13 @@ static size_t segwin_slots_for(size_t bs, int nnt, size_t *slotbytes) {
 
 /* ================= streaming pipeline (AE-10) =================
  * CLI-layer file->file fast paths only; the library whole-buffer API
- * above is unchanged (selftest/other callers). Encrypt spools
- * encrypted segments and per-cluster header material (ck+tab+sms)
- * to temp files in the OUTPUT directory, runs the reverse nmac pass
- * by seeking the meta spool backwards, then streams final assembly
- * into an output-dir temp and renames on success. Decrypt streams
+ * above is unchanged (selftest/other callers). Encrypt (P2
+ * spool-free) pwrites encrypted segments directly into the output
+ * temp at final archive offsets during the forward pass, spools
+ * only per-cluster meta (ck+tab+sms) in the OUTPUT directory, runs
+ * the reverse nmac pass by seeking the meta spool backwards and
+ * pwrites cluster headers, then pwrites prologue/pad and renames
+ * on success. Decrypt streams
  * cluster by cluster into the same temp+rename shape. The output
  * file therefore appears/replaces only on the success path, exactly
  * as when write_all ran only after a whole-buffer success (an
@@ -3251,26 +3300,77 @@ static void temp_close_unlink(FILE *f, char *p) {
     if (f) fclose(f);
     if (p) { unlink(p); free(p); }
 }
-static FILE *spool_stdin(char **path_out) {
+/* RAM-minimization (P1): stdin acquisition. Seekable redirected
+ * stdin (S_ISREG fd 0) is treated as a regular file input via a
+ * dup'ed fd FILE* (chosen over /dev/fd/0 reopen: same seekable
+ * description, no path lookup; /dev/fd/0 fopen kept as dup
+ * fallback). Non-seekable stdin is probed up to 8MiB in RAM;
+ * beyond that the probe plus the rest spills to an mkstemp spool
+ * in $TMPDIR unlinked right after open, and callers switch to the
+ * streaming path on the spool fd. Read errors on stdin keep the
+ * legacy EOF semantics of read_stdin_all (partial bytes are the
+ * input); only allocation/spool failures report cannot-read-stdin. */
+#define AEAD_RAM_THRESH (8u << 20)
+static const char *tmpdir_env(void) {
     const char *td = getenv("TMPDIR");
-    if (!td || !*td) td = "/tmp";
-    FILE *f = mk_temp(td, ".aae-stdin-", path_out, 0);
-    if (!f) return NULL;
+    return (td && *td) ? td : "/tmp";
+}
+static FILE *mkstemp_unlinked(void) {
+    const char *td = tmpdir_env();
+    size_t n = strlen(td) + 32;
+    char *p = malloc(n);
+    if (!p) return NULL;
+    snprintf(p, n, "%s/.aae-stdin-XXXXXX", td);
+    int fd = mkstemp(p);
+    if (fd < 0) { free(p); return NULL; }
+    unlink(p); free(p);
+    FILE *f = fdopen(fd, "w+b");
+    if (!f) { close(fd); return NULL; }
+    (void)setvbuf(f, NULL, _IOFBF, 1 << 20);
+    return f;
+}
+static int stdin_is_reg(void) {
+    struct stat st;
+    return fstat(0, &st) == 0 && S_ISREG(st.st_mode);
+}
+static FILE *open_stdin_reg(void) {
+    int fd = dup(0);
+    if (fd >= 0) {
+        FILE *f = fdopen(fd, "rb");
+        if (f) return f;
+        close(fd);
+    }
+    return fopen("/dev/fd/0", "rb");
+}
+/* 0: RAM buffer (buf and len set, <=8MiB); 1: spool FILE* rewound (sp set);
+ * -1: allocation or spool failure (caller prints cannot read stdin). */
+static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp) {
+    *buf = NULL; *sp = NULL; *len = 0;
+    size_t cap = (size_t)AEAD_RAM_THRESH + 1;
+    uint8_t *probe = malloc(cap);
+    if (!probe) return -1;
+    size_t got = 0;
+    while (got < cap) {
+        size_t r = fread(probe + got, 1, cap - got, stdin);
+        if (r == 0) break;
+        got += r;
+    }
+    if (got <= AEAD_RAM_THRESH) { *buf = probe; *len = got; return 0; }
+    FILE *f = mkstemp_unlinked();
+    if (!f) { free(probe); return -1; }
+    if (fwrite(probe, 1, got, f) != got) { fclose(f); free(probe); return -1; }
+    free(probe);
     uint8_t tmp[65536]; size_t r;
     while ((r = fread(tmp, 1, sizeof tmp, stdin)) > 0) {
-        if (fwrite(tmp, 1, r, f) != r) {
-            temp_close_unlink(f, *path_out); *path_out = NULL; return NULL;
-        }
+        if (fwrite(tmp, 1, r, f) != r) { fclose(f); return -1; }
     }
-    if (fflush(f) || fseek(f, 0, SEEK_SET)) {
-        temp_close_unlink(f, *path_out); *path_out = NULL; return NULL;
-    }
-    return f;
+    if (fflush(f) || fseeko(f, 0, SEEK_SET)) { fclose(f); return -1; }
+    *sp = f; return 1;
 }
 static FILE *open_input_stream(const char *in, char **spool_out) {
     *spool_out = NULL;
     if (in) return fopen(in, "rb");
-    return spool_stdin(spool_out);
+    return NULL; /* stdin handled by stdin_acquire/open_stdin_reg */
 }
 static void close_input_stream(FILE *f, char *spool) {
     if (f) fclose(f);
@@ -3291,19 +3391,15 @@ static int fread_exact(FILE *f, uint8_t *d, size_t n) {
 static int write_exact(FILE *f, const uint8_t *d, size_t n) {
     return n == 0 || fwrite(d, 1, n, f) == n;
 }
-static int wr_count(FILE *f, const void *p, size_t n, uint64_t *total) {
-    if (!write_exact(f, p, n)) return -1;
-    *total += n; return 0;
-}
-/* 0 ok, -1 short read, -2 short write. */
-static int copy_n(FILE *in, FILE *out, uint64_t n) {
-    uint8_t tmp[65536];
-    while (n) {
-        size_t want = n < sizeof tmp ? (size_t)n : sizeof tmp;
-        size_t got = fread(tmp, 1, want, in);
-        if (got != want) return -1;
-        if (fwrite(tmp, 1, got, out) != got) return -2;
-        n -= got;
+/* Positioned write for the spool-free encrypt assembly (P2): segment
+ * and header bytes land directly in the output temp at their final
+ * archive offsets. 0 ok, -1 short/failed write. */
+static int pwrite_exact(FILE *f, const uint8_t *d, size_t n, uint64_t off) {
+    size_t done = 0;
+    while (done < n) {
+        ssize_t w = pwrite(fileno(f), d + done, n - done, (off_t)(off + done));
+        if (w <= 0) return -1;
+        done += (size_t)w;
     }
     return 0;
 }
@@ -3422,7 +3518,8 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
     p256_init();
     int profile = o->profile;
     if (profile < 0 || profile > 5) return fail("bad profile");
-    if (o->block_size == 0) return fail("bad block size");
+    if (o->block_size == 0 || o->block_size > 0xFFFFFFFFull)
+        return fail("bad block size"); /* P3: u32 format field */
     char comp = o->comp;
     if (comp != '-' && comp != 'z' && comp != 'x' && comp != '4' &&
         comp != 'e')
@@ -3537,23 +3634,34 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
     size_t siglen = SSZ[profile];
     char *odir = dir_of(outp);
     if (!odir) return fail("out of memory");
-    char *segpath = NULL, *metapath = NULL, *shpath = NULL;
-    FILE *segsp = mk_temp(odir, ".aae-seg-", &segpath, 0);
+    /* P2 spool-free layout: pass 1 pwrites encrypted segments into
+     * the output temp at final offsets (prologue + per-cluster
+     * headers interleaved); only the small per-cluster meta spool
+     * (ck/tab/sms, read backwards in the nmac pass) remains. */
+    size_t prologue_end0 = 12 + asz + siglen + publen + 32 + 32 + 48 + 32;
+    size_t hdrlen0 = shsz * segper + 32 + 32 * segper;
+    char *metapath = NULL, *outpath_t = NULL;
     FILE *metasp = mk_temp(odir, ".aae-meta-", &metapath, 0);
-    if (!segsp || !metasp) {
-        temp_close_unlink(segsp, segpath);
+    FILE *outf = mk_temp(odir, ".aae-out-", &outpath_t, 1);
+    if (!metasp || !outf) {
         temp_close_unlink(metasp, metapath);
+        if (outf) temp_close_unlink(outf, outpath_t);
+        else if (outpath_t) { unlink(outpath_t); free(outpath_t); }
         free(odir); return fail("cannot open %s", outp);
     }
+    uint64_t *cl_bytes = calloc(ncl ? ncl : 1, sizeof *cl_bytes);
+    uint64_t *cl_off = calloc(ncl ? ncl : 1, sizeof *cl_off);
     uint8_t *plainbuf = malloc(bs);
-    if (!plainbuf) {
-        temp_close_unlink(segsp, segpath);
+    if (!plainbuf || !cl_bytes || !cl_off) {
+        free(cl_bytes); free(cl_off); free(plainbuf);
         temp_close_unlink(metasp, metapath);
+        temp_close_unlink(outf, outpath_t);
         free(odir); return fail("out of memory");
     }
+    uint64_t outseg_off = prologue_end0;
     /* P4: windowed segment pool for the forward pass when threads>1;
      * threads==1 (and pool-alloc failure) keeps the serial loop. */
-    int nnt = thr_resolve(o->threads);
+    int nnt = thr_budget_resolve(o->threads, comp, bs); /* P5 */
     segwin *win = NULL;
     senc_job *wjob = NULL;
     size_t nw_slots = 0;
@@ -3599,6 +3707,8 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
         size_t base_seg = cix * segper;
         size_t nsegc = nseg - base_seg < segper ? nseg - base_seg : segper;
         uint8_t prkck[32]; hkdf_prk(ck, 32, NULL, 0, prkck);
+        outseg_off += hdrlen0; /* skip this cluster's header hole */
+        uint64_t cl_segsum0 = segsum;
         if (win) {
             /* P4 window: main reads in order into ring slots, workers
              * compute, main writes spool strictly in index order.
@@ -3635,11 +3745,11 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
                     memcpy(winerr, s->err, 256);
                     failed = 1; break;
                 }
-                if (!write_exact(segsp, s->encd, s->el)) {
+                if (pwrite_exact(outf, s->encd, s->el, outseg_off)) {
                     snprintf(winerr, sizeof winerr, "cannot write %s", outp);
                     failed = 1; break;
                 }
-                segsum += s->stdl;
+                segsum += s->stdl; outseg_off += s->stdl;
                 free(s->cd); free(s->encd); s->cd = NULL; s->encd = NULL;
                 segwin_release(win, i_w % nw_slots);
                 i_w++;
@@ -3686,13 +3796,14 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
                 memcpy(sms + 32 * i, o->smacs + 32 * gi, 32);
             else
                 memcpy(sms + 32 * i, tag, 32);
-            if (!write_exact(segsp, encd, el)) {
+            if (pwrite_exact(outf, encd, el, outseg_off)) {
                 free(cd); free(encd);
                 fail("cannot write %s", outp); failed = 1; break;
             }
             free(cd); free(encd);
-            segsum += stdl;
+            segsum += stdl; outseg_off += stdl;
         }
+        cl_bytes[cix] = segsum - cl_segsum0;
         if (failed) { free(tab); free(sms); break; }
         for (size_t i = nsegc; i < segper; i++) {
             uint8_t *e = tab + shsz * i;
@@ -3712,10 +3823,8 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
         if (werr) { fail("cannot write %s", outp); failed = 1; }
     }
     int senc_rc = -1;
-    FILE *shsp = NULL;
-    uint8_t *pad = NULL, *tabbuf = NULL, *smsbuf = NULL, *shbuf = NULL;
+    uint8_t *pad = NULL, *tabbuf = NULL, *smsbuf = NULL;
     uint8_t *rdata_stored = NULL;
-    FILE *outf = NULL; char *outpath_t = NULL;
     if (!failed && o->smacs && o->smacs_len < 32 * segper * ncl) {
         fail("smacs too short"); failed = 1;
     }
@@ -3723,6 +3832,20 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
         fail("nmacs too short"); failed = 1;
     }
     if (failed) goto senc_out;
+    /* TOCTOU recheck (P2): the input must still match the size/mtime
+     * snapshot taken before pass 1; a changed file fails with the
+     * existing cannot-read class instead of mixing snapshot and live
+     * bytes. Divergence from legacy whole-buffer snapshot semantics
+     * is documented in the lane summary. */
+    {
+        struct stat ist3;
+        if (fstat(fileno(inf), &ist3) != 0 ||
+            (uint64_t)ist3.st_size != data_len ||
+            ist3.st_mtimespec.tv_sec != ist.st_mtimespec.tv_sec ||
+            ist3.st_mtimespec.tv_nsec != ist.st_mtimespec.tv_nsec) {
+            fail("cannot read %s", inname); goto senc_out;
+        }
+    }
     size_t prologue_end = 12 + asz + siglen + publen + 32 + 32 + 48 + 32;
     size_t hdrlen = shsz * segper + 32 + 32 * segper;
     uint64_t padstart = (uint64_t)prologue_end +
@@ -3736,12 +3859,13 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
         if (!pad) { fail("out of memory"); goto senc_out; }
         randbytes(pad, padlen);
     }
-    shsp = mk_temp(odir, ".aae-sh-", &shpath, 0);
-    if (!shsp) { fail("cannot open %s", outp); goto senc_out; }
+    { /* per-cluster header offsets in the output temp layout */
+        uint64_t o_ = prologue_end;
+        for (size_t k = 0; k < ncl; k++) { cl_off[k] = o_; o_ += hdrlen + cl_bytes[k]; }
+    }
     tabbuf = malloc(shsz * segper);
     smsbuf = malloc(32 * segper);
-    shbuf = malloc(shsz * segper);
-    if (!tabbuf || !smsbuf || !shbuf) { fail("out of memory"); goto senc_out; }
+    if (!tabbuf || !smsbuf) { fail("out of memory"); goto senc_out; }
     uint8_t cmacA[32]; int have_cmac = 0;
     if (ncl) {
         uint8_t next[32];
@@ -3774,8 +3898,10 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
                               32 + 32 * segper, &shs, &shsl, want);
             free(nss); memset(chk, 0, 80);
             if (evr) { free(shs); goto senc_out; }
-            int werr = !write_exact(shsp, shs, shsz * segper) ||
-                       !write_exact(shsp, nmac, 32);
+            int werr = pwrite_exact(outf, shs, shsz * segper, cl_off[r]) ||
+                       pwrite_exact(outf, nmac, 32, cl_off[r] + shsz * segper) ||
+                       pwrite_exact(outf, smsbuf, 32 * segper,
+                                    cl_off[r] + shsz * segper + 32);
             free(shs);
             if (werr) { fail("cannot write %s", outp); goto senc_out; }
             if (r == 0) { memcpy(cmacA, want, 32); have_cmac = 1; }
@@ -3842,53 +3968,37 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
             sigBlen = el2 + 32; free(encs);
         }
     }
-    outf = mk_temp(odir, ".aae-out-", &outpath_t, 1);
-    if (!outf) { fail("cannot open %s", outp); goto senc_out; }
+    /* Prologue and pad land at their final offsets; segments and
+     * cluster headers are already in place from pass 1 and the
+     * reverse nmac pass. Verify total size, then rename. */
     {
         uint8_t ph2[12];
         memcpy(ph2, "AEA1", 4);
         ph2[4] = profile & 0xFF; ph2[5] = (profile >> 8) & 0xFF;
         ph2[6] = (profile >> 16) & 0xFF; ph2[7] = (uint8_t)sstr;
         put32le(ph2 + 8, asz);
-        uint64_t written = 0;
+        uint64_t woff = 0;
         int awr = 0;
-        size_t shrec = shsz * segper + 32;
-        if (fseeko(segsp, 0, SEEK_SET)) awr = 1;
-        awr |= wr_count(outf, ph2, 12, &written);
-        awr |= wr_count(outf, o->auth ? o->auth : (uint8_t *)"", o->auth_len, &written);
-        awr |= wr_count(outf, sigB, sigBlen, &written);
-        awr |= wr_count(outf, pub, publen, &written);
-        awr |= wr_count(outf, salt, 32, &written);
-        awr |= wr_count(outf, rmac, 32, &written);
-        awr |= wr_count(outf, rdata_stored, 48, &written);
-        awr |= wr_count(outf, cmacA, 32, &written);
-        for (size_t k = 0; k < ncl && !awr; k++) {
-            uint8_t nmacb[32], ckbuf[32];
-            if (fseeko(shsp, (off_t)((ncl - 1 - k) * shrec), SEEK_SET) ||
-                !fread_exact(shsp, shbuf, shsz * segper) ||
-                !fread_exact(shsp, nmacb, 32) ||
-                fseeko(metasp, (off_t)(k * metarec), SEEK_SET) ||
-                !fread_exact(metasp, ckbuf, 32) ||
-                !fread_exact(metasp, tabbuf, shsz * segper) ||
-                !fread_exact(metasp, smsbuf, 32 * segper)) {
-                awr = 1; break;
-            }
-            awr |= wr_count(outf, shbuf, shsz * segper, &written);
-            awr |= wr_count(outf, nmacb, 32, &written);
-            awr |= wr_count(outf, smsbuf, 32 * segper, &written);
-            size_t base_seg = k * segper;
-            size_t nsegc = nseg - base_seg < segper ? nseg - base_seg : segper;
-            for (size_t i = 0; i < nsegc && !awr; i++) {
-                uint64_t csz = get32le(tabbuf + shsz * i + 4);
-                if (copy_n(segsp, outf, csz) != 0) awr = 1;
-                else written += csz;
-            }
-        }
+        awr |= pwrite_exact(outf, ph2, 12, woff); woff += 12;
+        awr |= pwrite_exact(outf, o->auth ? o->auth : (uint8_t *)"",
+                            o->auth_len, woff); woff += o->auth_len;
+        awr |= pwrite_exact(outf, sigB, sigBlen, woff); woff += sigBlen;
+        awr |= pwrite_exact(outf, pub, publen, woff); woff += publen;
+        awr |= pwrite_exact(outf, salt, 32, woff); woff += 32;
+        awr |= pwrite_exact(outf, rmac, 32, woff); woff += 32;
+        awr |= pwrite_exact(outf, rdata_stored, 48, woff); woff += 48;
+        awr |= pwrite_exact(outf, cmacA, 32, woff); woff += 32;
         if (padlen && !awr)
-            awr |= wr_count(outf, pad, padlen, &written);
+            awr |= pwrite_exact(outf, pad, padlen, padstart);
         free(rdata_stored); rdata_stored = NULL;
         if (awr) { fail("cannot write %s", outp); goto senc_out; }
-        if (written != arc) { fail("internal error"); goto senc_out; }
+        {
+            struct stat ost;
+            if (fstat(fileno(outf), &ost) != 0 ||
+                (uint64_t)ost.st_size != arc) {
+                fail("internal error"); goto senc_out;
+            }
+        }
     }
     if (fflush(outf) || fclose(outf)) {
         outf = NULL; fail("cannot write %s", outp); goto senc_out;
@@ -3908,12 +4018,11 @@ senc_out:
         }
         free(wjob);
     }
-    temp_close_unlink(segsp, segpath);
     temp_close_unlink(metasp, metapath);
-    temp_close_unlink(shsp, shpath);
     if (outf) temp_close_unlink(outf, outpath_t);
     else if (outpath_t) { unlink(outpath_t); free(outpath_t); }
-    free(pad); free(plainbuf); free(tabbuf); free(smsbuf); free(shbuf);
+    free(cl_bytes); free(cl_off);
+    free(pad); free(plainbuf); free(tabbuf); free(smsbuf);
     free(rdata_stored); free(odir);
     return senc_rc;
 }
@@ -4132,6 +4241,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
     char comp = (char)rh[24]; int ckalg = rh[25];
     free(rh);
     if (ckalg < 0 || ckalg > 2) { fail("bad checksum alg"); goto sdec_out; }
+    if (bs_dec > AEAD_MAX_SEG_SIZE) { fail("segment size wrong"); goto sdec_out; } /* P4 */
     if (blen < arc) { fail("truncated archive"); goto sdec_out; }
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
@@ -4169,7 +4279,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
      * Slot cdata buffers are bs_dec-sized; clusters whose needed
      * segments exceed that (or truncate) fall back to serial. */
     {
-        int nnt = thr_resolve(o->threads);
+        int nnt = thr_budget_resolve(o->threads, comp, bs_dec); /* P5 */
         size_t slotbytes = 0;
         size_t w = bs_dec ? segwin_slots_for(bs_dec, nnt, &slotbytes) : 0;
         if (w) {
@@ -4436,6 +4546,50 @@ sdec_out:
     return sdec_rc;
 }
 
+/* Streaming to stdout (P1): the s_* paths need an output path for
+ * temp+rename; for stdout output stream into a $TMPDIR temp first
+ * (success-only, so a failure still emits nothing on stdout, as the
+ * legacy whole-buffer write did), then cat it to stdout chunked.
+ * Returns 0 ok, -1 failure (aead_err set), -2 temp creation failed
+ * (caller falls back to the legacy whole-buffer path, inf unread). */
+static int cat_file_stdout(FILE *f) {
+    uint8_t tmp[65536]; size_t r;
+    while ((r = fread(tmp, 1, sizeof tmp, f)) > 0) {
+        if (fwrite(tmp, 1, r, stdout) != r) return fail("cannot write stdout");
+    }
+    if (ferror(f)) return fail("cannot read stdin");
+    if (fflush(stdout)) return fail("cannot write stdout");
+    return 0;
+}
+static int sdec_stdout(FILE *inf, const char *inname, const aead_dec_opt *o) {
+    char *tp = NULL;
+    FILE *tf = mk_temp(tmpdir_env(), ".aae-out-", &tp, 0);
+    if (!tf) return -2;
+    fclose(tf);
+    if (s_decrypt(inf, inname, tp, o)) { unlink(tp); free(tp); return -1; }
+    FILE *f = fopen(tp, "rb");
+    if (!f) { unlink(tp); free(tp); return fail("internal error"); }
+    unlink(tp); free(tp);
+    int rc = cat_file_stdout(f);
+    fclose(f);
+    return rc;
+}
+static int senc_stdout(FILE *inf, const char *inname, const char *outp_dummy,
+                       const aead_enc_opt *o) {
+    (void)outp_dummy;
+    char *tp = NULL;
+    FILE *tf = mk_temp(tmpdir_env(), ".aae-out-", &tp, 0);
+    if (!tf) return -2;
+    fclose(tf);
+    if (s_encrypt(inf, inname, tp, o)) { unlink(tp); free(tp); return -1; }
+    FILE *f = fopen(tp, "rb");
+    if (!f) { unlink(tp); free(tp); return fail("internal error"); }
+    unlink(tp); free(tp);
+    int rc = cat_file_stdout(f);
+    fclose(f);
+    return rc;
+}
+
 static int do_decrypt(int argc, char **argv) {
     const char *in = NULL, *outp = NULL;
     const char *key = NULL, *keyval = NULL, *pw = NULL, *pwfile = NULL;
@@ -4458,17 +4612,43 @@ static int do_decrypt(int argc, char **argv) {
     }
     uint8_t *blob = NULL; size_t bl = 0;
     FILE *inf = NULL; char *inspool = NULL;
-    int want_stream = stream_eligible(in, outp);
-    if (want_stream) {
-        inf = open_input_stream(in, &inspool);
-        if (!inf) {
-            if (!in) fprintf(stderr, "aead: cannot read stdin\n");
-            else fprintf(stderr, "aead: cannot open %s\n", in);
-            return 1;
+    const char *inname = in;
+    int force_stream = 0;
+    if (in) {
+        if (stream_eligible(in, outp)) {
+            inf = open_input_stream(in, &inspool);
+            if (!inf) { fprintf(stderr, "aead: cannot open %s\n", in); return 1; }
+        } else if (!outp) {
+            /* stdout output: probe (by stat, no open) for a large
+             * regular file so it can stream via a $TMPDIR temp. */
+            struct stat sti;
+            if (stat(in, &sti) == 0 && S_ISREG(sti.st_mode) &&
+                sti.st_size >= AEAD_RAM_THRESH) {
+                inf = fopen(in, "rb");
+                if (!inf) { fprintf(stderr, "aead: cannot open %s\n", in); return 1; }
+                force_stream = 1;
+            } else if (read_all(in, &blob, &bl)) { fprintf(stderr, "aead: %s\n", aead_err); return 1; }
         }
+        else if (read_all(in, &blob, &bl)) { fprintf(stderr, "aead: %s\n", aead_err); return 1; }
+    } else if (stdin_is_reg()) {
+        struct stat st0;
+        if (fstat(0, &st0) == 0 && st0.st_size >= AEAD_RAM_THRESH) {
+            inf = open_stdin_reg();
+            if (inf) { force_stream = 1; inname = "/dev/fd/0"; }
+        }
+        if (!inf) { blob = read_stdin_all(&bl); if (!blob) { fprintf(stderr, "aead: cannot read stdin\n"); return 1; } }
+    } else {
+        int arc2 = stdin_acquire(&blob, &bl, &inf);
+        if (arc2 < 0) { fprintf(stderr, "aead: cannot read stdin\n"); return 1; }
+        if (arc2 == 1) { force_stream = 1; inname = "stdin"; }
     }
-    else if (!in) { blob = read_stdin_all(&bl); if (!blob) { fprintf(stderr, "aead: cannot read stdin\n"); return 1; } }
-    else if (read_all(in, &blob, &bl)) { fprintf(stderr, "aead: %s\n", aead_err); return 1; }
+    /* P2: decrypt streams whenever the input is seekable/spooled
+     * (inf set). The brief's 8MiB decrypt alignment was measured
+     * against an archive-size gate and regressed small-archive /
+     * large-decoded cells (4MiB FP 6.53->13.69MiB, zlib 16MiB
+     * decoded 2.67->33.83MiB), so decrypt keeps its base always-
+     * stream engage; encrypt engages at 8MiB. See lane summary. */
+    (void)force_stream; /* inf presence is the stream signal here */
     aead_dec_opt o; memset(&o, 0, sizeof o);
     uint8_t *sk = NULL; size_t skl = 0;
     uint8_t *rpl = NULL; size_t rpln = 0;
@@ -4502,11 +4682,19 @@ static int do_decrypt(int argc, char **argv) {
     if (ro) { long x; if (parse_int_arg(ro, "--range-offset", &x)) goto derr2; o.has_range_off = 1; o.range_off = x; }
     if (rs) { long x; if (parse_int_arg(rs, "--range-size", &x)) goto derr2; o.has_range_size = 1; o.range_size = x; }
     if (thr) o.threads = thr_sanitize(thr);
-    if (inf) {
-        if (s_decrypt(inf, in ? in : inspool, outp, &o)) {
-            fprintf(stderr, "aead: %s\n", aead_err); goto derr;
+    int done_stream = 0;
+    if (inf) { /* seekable/spooled input: always stream (above) */
+        int v = outp ? (s_decrypt(inf, inname, outp, &o) ? -1 : 0)
+                     : sdec_stdout(inf, inname, &o);
+        if (v == -1) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+        done_stream = (v == 0);
+        if (v == -2) { /* stdout temp failed before reading: legacy */
+            blob = read_stream_all(inf, &bl);
+            close_input_stream(inf, inspool); inf = NULL; inspool = NULL;
+            if (!blob) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
         }
-    } else {
+    }
+    if (!done_stream) {
         uint8_t *p = NULL; size_t pl = 0;
         if (aead_decrypt(blob, bl, &o, &p, &pl)) {
             fprintf(stderr, "aead: %s\n", aead_err); goto derr;
@@ -4570,18 +4758,42 @@ static int do_encrypt(int argc, char **argv) {
     { char *e = NULL; profl = strtol(prof, &e, 10); if (e == prof || *e) { free(adF); free(adV); free(adK); return usage_err("argument --profile: invalid int value"); } }
     uint8_t *data = NULL; size_t dl = 0;
     FILE *inf = NULL; char *inspool = NULL;
-    int want_stream = stream_eligible(in, outp);
-    if (want_stream) {
-        inf = open_input_stream(in, &inspool);
-        if (!inf) {
-            free(adF); free(adV); free(adK);
-            if (!in) fprintf(stderr, "aead: cannot read stdin\n");
-            else fprintf(stderr, "aead: cannot open %s\n", in);
-            return 1;
+    const char *inname = in;
+    int force_stream = 0;
+    if (in) {
+        if (stream_eligible(in, outp)) {
+            inf = open_input_stream(in, &inspool);
+            if (!inf) {
+                free(adF); free(adV); free(adK);
+                fprintf(stderr, "aead: cannot open %s\n", in);
+                return 1;
+            }
+        } else if (!outp) {
+            struct stat sti;
+            if (stat(in, &sti) == 0 && S_ISREG(sti.st_mode) &&
+                sti.st_size >= AEAD_RAM_THRESH) {
+                inf = fopen(in, "rb");
+                if (!inf) {
+                    free(adF); free(adV); free(adK);
+                    fprintf(stderr, "aead: cannot open %s\n", in);
+                    return 1;
+                }
+                force_stream = 1;
+            } else if (read_all(in, &data, &dl)) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
         }
+        else if (read_all(in, &data, &dl)) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
+    } else if (stdin_is_reg()) {
+        struct stat st0;
+        if (fstat(0, &st0) == 0 && st0.st_size >= AEAD_RAM_THRESH) {
+            inf = open_stdin_reg();
+            if (inf) { force_stream = 1; inname = "/dev/fd/0"; }
+        }
+        if (!inf) { data = read_stdin_all(&dl); if (!data) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: cannot read stdin\n"); return 1; } }
+    } else {
+        int arc2 = stdin_acquire(&data, &dl, &inf);
+        if (arc2 < 0) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: cannot read stdin\n"); return 1; }
+        if (arc2 == 1) { force_stream = 1; inname = "stdin"; }
     }
-    else if (!in) { data = read_stdin_all(&dl); if (!data) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: cannot read stdin\n"); return 1; } }
-    else if (read_all(in, &data, &dl)) { free(adF); free(adV); free(adK); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
     aead_enc_opt o; memset(&o, 0, sizeof o);
     o.profile = (int)profl;
     char comp = '?';
@@ -4679,21 +4891,30 @@ static int do_encrypt(int argc, char **argv) {
     if (fnb) { o.nmacs = fnb; o.nmacs_len = fnn; }
     if (fsmacs && parse_key_value(fsmacs, &fmb, &fmn)) goto efin;
     if (fmb) { o.smacs = fmb; o.smacs_len = fmn; }
-    /* Streaming encrypt engages at >=64MiB input: below that the
-     * spool write+read passes cost more wall than the RAM they save
-     * (measured +21..41% at 10MiB), and the whole-buffer path keeps
-     * the parallel segment pool. Bytes identical either way. */
+    /* P3: oversized block_size errors here (existing bad-block class,
+     * rc 1 via efin) instead of the old whole-buffer fallback that
+     * read the whole input and truncated the u32 header field. */
+    if (o.block_size > 0xFFFFFFFFull) { fail("bad block size"); goto efin; }
+    /* Streaming encrypt engages at >=8MiB seekable input (P2; was
+     * 64MiB when pass 1 also spooled segments write+read). Legacy
+     * whole-buffer only below 8MiB. Bytes identical either way. */
     int use_stream = 0;
     if (inf && o.block_size <= 0xFFFFFFFFull) {
         struct stat ist2;
-        use_stream = fstat(fileno(inf), &ist2) == 0 &&
-                     ist2.st_size >= (64 << 20);
+        use_stream = force_stream ||
+                     (fstat(fileno(inf), &ist2) == 0 &&
+                      ist2.st_size >= AEAD_RAM_THRESH);
     }
+    int streamed = 0;
     if (use_stream) {
-        if (s_encrypt(inf, in ? in : inspool, outp, &o)) goto efin;
-    } else {
+        int v = outp ? (s_encrypt(inf, inname, outp, &o) ? -1 : 0)
+                     : senc_stdout(inf, inname, NULL, &o);
+        if (v == -1) goto efin;
+        streamed = (v == 0);
+    }
+    if (!streamed) {
         uint8_t *b = NULL; size_t bl = 0;
-        if (inf) { /* oversize block: whole-buffer fallback path */
+        if (inf) { /* below engage threshold: whole-buffer path */
             data = read_stream_all(inf, &dl);
             close_input_stream(inf, inspool); inf = NULL; inspool = NULL;
             if (!data) { fail("out of memory"); goto efin; }
