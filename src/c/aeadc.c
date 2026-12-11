@@ -403,8 +403,59 @@ static void mod_sub(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
     if (!bw) { *r = t; return; }
     uint32_t cy; u256_add_raw(r, &t, m, &cy);
 }
+static u256 P256_P, P256_N; /* moduli globals (values set by p256_init) */
+/* Montgomery REDC, standard representation in/out, R = 2^256.
+ * m' = -m^-1 mod 2^32; R2 = R^2 mod m (per modulus, derived constants).
+ * mod_mul for P/N: to_mont(x) = REDC(x*R2) = x*R mod m, then
+ * REDC(REDC(a_m*b_m)) = a*b mod m. Bit-identical to u512_mod result. */
+static const uint32_t MONT_R2_P[8] = {0x00000003u, 0x00000000u, 0xffffffffu,
+    0xfffffffbu, 0xfffffffeu, 0xffffffffu, 0xfffffffdu, 0x00000004u};
+static const uint32_t MONT_R2_N[8] = {0xbe79eea2u, 0x83244c95u, 0x49bd6fa6u,
+    0x4699799cu, 0x2b6bec59u, 0x2845b239u, 0xf3d95620u, 0x66e12d94u};
+static void mont_redc(u256 *r, const u512 *x, const u256 *m, uint32_t mprime) {
+    uint32_t t[18]; memset(t, 0, sizeof t);
+    for (int i = 0; i < 16; i++) t[i] = x->v[i];
+    for (int i = 0; i < 8; i++) {
+        uint32_t u = (uint32_t)((uint64_t)t[i] * mprime);
+        uint64_t c = 0;
+        for (int j = 0; j < 8; j++) {
+            uint64_t tt = (uint64_t)t[i+j] + (uint64_t)u * m->v[j] + c;
+            t[i+j] = (uint32_t)tt; c = tt >> 32;
+        }
+        for (int k = i + 8; c && k < 18; k++) {
+            uint64_t tt = (uint64_t)t[k] + c;
+            t[k] = (uint32_t)tt; c = tt >> 32;
+        }
+    }
+    uint32_t rr[9]; for (int i = 0; i < 9; i++) rr[i] = t[8+i];
+    int ge;
+    if (rr[8]) ge = 1;
+    else { u256 tmp; for (int i = 0; i < 8; i++) tmp.v[i] = rr[i]; ge = u256_cmp(&tmp, m) >= 0; }
+    if (ge) {
+        uint64_t c = 0;
+        for (int i = 0; i < 8; i++) {
+            uint64_t tt = (uint64_t)rr[i] - m->v[i] - c;
+            rr[i] = (uint32_t)tt; c = (tt >> 63) & 1;
+        }
+    }
+    for (int i = 0; i < 8; i++) r->v[i] = rr[i];
+}
+static void mont_tomont(u256 *r, const u256 *a, const uint32_t R2[8],
+                        const u256 *m, uint32_t mprime) {
+    u256 r2v; memcpy(r2v.v, R2, sizeof r2v);
+    u512 p; u256_mul(&p, a, &r2v); mont_redc(r, &p, m, mprime);
+}
 static void mod_mul(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
-    u512 p; u256_mul(&p, a, b); u512_mod(&p, m, r);
+    const uint32_t *R2; uint32_t mprime;
+    if (m == &P256_P) { R2 = MONT_R2_P; mprime = 1u; }
+    else if (m == &P256_N) { R2 = MONT_R2_N; mprime = 0xee00bc4fu; }
+    else { u512 p; u256_mul(&p, a, b); u512_mod(&p, m, r); return; }
+    u256 am, bm, t; u512 p;
+    mont_tomont(&am, a, R2, m, mprime);
+    if (!u256_cmp(a, b)) bm = am; else mont_tomont(&bm, b, R2, m, mprime);
+    u256_mul(&p, &am, &bm); mont_redc(&t, &p, m, mprime);
+    memset(&p, 0, sizeof p); memcpy(p.v, t.v, sizeof t);
+    mont_redc(r, &p, m, mprime);
 }
 static void mod_pow(u256 *r, const u256 *a, const u256 *e, const u256 *m) {
     u256 base = *a, one; memset(&one, 0, sizeof one); one.v[0] = 1;
@@ -416,7 +467,7 @@ static void mod_pow(u256 *r, const u256 *a, const u256 *e, const u256 *m) {
     *r = acc;
 }
 
-static u256 P256_P, P256_N, P256_GX, P256_GY, P256_B;
+static u256 P256_GX, P256_GY, P256_B;
 static void p256_init(void) {
     static int done = 0; if (done) return; done = 1;
     u256_fromhex(&P256_P, "FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF");
@@ -498,6 +549,8 @@ static void pt_mul(const jpt *p, const u256 *k, jpt *r) { /* L-to-R dbl-add */
     *r = acc;
 }
 static void pt_to_aff(const jpt *p, u256 *x, u256 *y) {
+    u256 one; memset(&one, 0, sizeof one); one.v[0] = 1;
+    if (!u256_cmp(&p->z, &one)) { *x = p->x; *y = p->y; return; } /* already affine */
     u256 zi, z2; /* z^-1 via Fermat; z^2 */
     u256 e; e = P256_P; /* e = p-2 */
     u256 two; memset(&two, 0, sizeof two); two.v[0] = 2;
@@ -1364,15 +1417,16 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
 
     uint8_t symkey[80]; size_t symlen = 0;
     u256 epriv; /* always established below (parsed or generated) */
+    u256 signd; int has_signd = 0; /* retained sign_priv scalar (AE-02) */
     jpt sender, recip, spub;
     int has_sender = 0, has_recip = 0, has_spub = 0;
     uint8_t pub[65]; size_t publen = 0;
+    uint8_t sender96[65]; /* cached sender X9.62, converted once (AE-04) */
     if (profile == 0) {
         if (!o->sign_priv) return fail("sign_priv required");
-        u256 d;
-        if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &d, &spub))
+        if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &signd, &spub))
             return -1;
-        has_spub = 1; memset(&d, 0, sizeof d);
+        has_spub = 1; has_signd = 1;
         randbytes(symkey, 32); symlen = 32;
         memcpy(pub, symkey, 32); publen = 32;
     } else if (profile == 1 || profile == 2) {
@@ -1381,10 +1435,9 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         memcpy(symkey, o->symkey, 32); symlen = 32;
         if (profile == 2) {
             if (!o->sign_priv) return fail("sign_priv required");
-            u256 d;
-            if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &d, &spub))
+            if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &signd, &spub))
                 return -1;
-            has_spub = 1; memset(&d, 0, sizeof d);
+            has_spub = 1; has_signd = 1;
         }
     } else if (profile == 3 || profile == 4) {
         if (!o->recip_pub) return fail("recipient_pub required");
@@ -1403,8 +1456,8 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
             pt_mul(&G, &epriv, &sender);
         }
         has_sender = 1;
-        uint8_t sx[65]; ec_x962(&sender, sx);
-        memcpy(pub, sx, 65); publen = 65;
+        ec_x962(&sender, sender96); /* cached for AMK info below */
+        memcpy(pub, sender96, 65); publen = 65;
         if (ecdh(&epriv, &recip, symkey)) {
             memset(&epriv, 0, sizeof epriv); return -1;
         }
@@ -1412,10 +1465,9 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         symlen = 32;
         if (profile == 4) {
             if (!o->sign_priv) return fail("sign_priv required");
-            u256 d;
-            if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &d, &spub))
+            if (ec_parse(o->sign_priv, o->sign_priv_len, "sign_priv", 1, &signd, &spub))
                 return -1;
-            has_spub = 1; memset(&d, 0, sizeof d);
+            has_spub = 1; has_signd = 1;
         }
     } else if (profile == 5) {
         if (check_password(o->password)) return -1;
@@ -1440,7 +1492,7 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     memcpy(info, "AEA_AMK", 7); il = 7;
     info[il++] = profile & 0xFF; info[il++] = (profile >> 8) & 0xFF;
     info[il++] = (profile >> 16) & 0xFF; info[il++] = sstr;
-    if (has_sender) { ec_x962(&sender, info + il); il += 65; }
+    if (has_sender) { memcpy(info + il, sender96, 65); il += 65; }
     if (has_recip) { ec_x962(&recip, info + il); il += 65; }
     if (has_spub) { ec_x962(&spub, info + il); il += 65; }
     KD kd; kd.ks = ks;
@@ -1690,9 +1742,8 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
     memset(rk, 0, 80);
     uint8_t sigB[160]; size_t sigBlen = 0;
     if (profile == 0 || profile == 2 || profile == 4) {
-        u256 d;
-        const uint8_t *sp = o->sign_priv; size_t spl = o->sign_priv_len;
-        if (!sp) {
+        /* signd retained from early parse above (AE-02; no re-parse) */
+        if (!has_signd) {
             free(rdata_stored);
             for (size_t k = 0; k < ncl; k++) {
                 free(cls[k].sh); free(cls[k].sms);
@@ -1703,20 +1754,6 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
             for (size_t k = 0; k < nseg; k++) free(stored[k]);
             free(stored); free(storedl); free(padB);
             return fail("sign_priv required");
-        }
-        /* re-parse (earlier parse validated + derived spub already) */
-        jpt dummy_pub;
-        if (ec_parse(sp, spl, "sign_priv", 1, &d, &dummy_pub)) {
-            free(rdata_stored);
-            for (size_t k = 0; k < ncl; k++) {
-                free(cls[k].sh); free(cls[k].sms);
-                for (size_t j = 0; j < cls[k].nsegc; j++) free(cls[k].segp[j]);
-                free(cls[k].segp); free(cls[k].segn);
-            }
-            free(cls);
-            for (size_t k = 0; k < nseg; k++) free(stored[k]);
-            free(stored); free(storedl); free(padB);
-            return -1;
         }
         buf pro = {0};
         uint8_t ph[12];
@@ -1737,9 +1774,9 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
         uint8_t der[160]; size_t derlen = 0;
         if (!pror) {
             uint8_t h[32]; sha256(pro.p, pro.n, h);
-            if (ecdsa_sign(&d, h, der, &derlen)) pror = 1;
+            if (ecdsa_sign(&signd, h, der, &derlen)) pror = 1;
         }
-        memset(&d, 0, sizeof d);
+        memset(&signd, 0, sizeof signd); has_signd = 0;
         bfree(&pro);
         if (pror) {
             free(rdata_stored);
