@@ -356,7 +356,11 @@ static long dp_savings_ws(const uint8_t *W, size_t m, zbm_ws *ws) {
     return (long)(m - (size_t)f[m]);
 }
 
-int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap) {
+/* refuse_impl: cancel (nullable) is checked per 32K chunk; returns
+ * 2 when cancelled (speculative parallel analysis aborted by a
+ * lower-index failure; caller discards). NULL-cancel = serial. */
+static int refuse_impl(const uint8_t *d, size_t n, char *reason,
+                       size_t rcap, const volatile int *cancel) {
     zbm_ws ws;
     int rc = 0;
     int have_ws = 0;
@@ -369,6 +373,7 @@ int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap) {
         have_ws = 1;
     }
     for (size_t s = 0; s < n; s += ZBM_CHUNK) {
+        if (cancel && *cancel) { rc = 2; break; }
         size_t clen = n - s > ZBM_CHUNK ? ZBM_CHUNK : n - s;
         const uint8_t *c = d + s;
         /* G4: sparse order-0 single-hot mass (chunk-local) */
@@ -406,6 +411,10 @@ int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap) {
     }
     if (have_ws) ws_free(&ws);
     return rc;
+}
+
+int lzbitmap_refuse(const uint8_t *d, size_t n, char *reason, size_t rcap) {
+    return refuse_impl(d, n, reason, rcap, NULL);
 }
 
 static void u16le(uint8_t *p, unsigned v) {
@@ -490,6 +499,30 @@ uint8_t *zbm_encode_literal(const uint8_t *d, size_t n, size_t *on,
                             char *err, size_t errcap) {
     char rsn[256];
     if (lzbitmap_refuse(d, n, rsn, sizeof rsn)) {
+        snprintf(err, errcap, "%s", rsn);
+        return NULL;
+    }
+    uint8_t *o = malloc(zbm_literal_size(n));
+    if (!o) {
+        fprintf(stderr, "lzbitmap: out of memory\n");
+        exit(1);
+    }
+    *on = zbm_emit_literal(d, n, o);
+    return o;
+}
+
+/* zbm_encode_literal with cooperative cancel for speculative
+ * parallel analysis: NULL + *cancel set + err empty when aborted. */
+uint8_t *zbm_encode_literal_cancel(const uint8_t *d, size_t n, size_t *on,
+                                   char *err, size_t errcap,
+                                   const volatile int *cancel) {
+    char rsn[256];
+    int rc = refuse_impl(d, n, rsn, sizeof rsn, cancel);
+    if (rc == 2) {
+        if (errcap) err[0] = 0;
+        return NULL;
+    }
+    if (rc) {
         snprintf(err, errcap, "%s", rsn);
         return NULL;
     }

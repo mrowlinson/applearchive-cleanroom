@@ -365,7 +365,7 @@ typedef struct slot {
     buf in; /* input block bytes (cap presized to blocksize) */
     uint8_t *pay; /* payload: owned malloc, or alias of in.p */
     size_t paylen, ul;
-    int own, fail;
+    int own, fail, cancelled;
     char err[256];
     int state;
 } slot;
@@ -389,6 +389,9 @@ typedef struct stream {
     size_t dispatched; /* total blocks, valid at eof */
     size_t total_in;
     int failed; /* first (lowest-index) block failure recorded */
+    size_t fail_min; /* lowest completed-failure index (skip horizon) */
+    int fail_min_set;
+    volatile int bitmap_cancel; /* set on first completed failure */
     char fail_err[256];
     int write_err; /* errno of first temp-write failure, 0 = none */
     pthread_t *tids; /* workers, cap 64 */
@@ -1001,12 +1004,13 @@ static void slot_fail_malloc(slot *sl) {
  * blocks alias the input buffer (writer holds slot until written);
  * framed blocks own their payload. Store rule unchanged:
  * kept iff cn!=0 and cn*16 <= n*15 (zlib failure stores). */
-static void encode_slot(stream *st, slot *sl, size_t idx) {
+static void encode_slot(stream *st, slot *sl, size_t idx, int use_cancel) {
     size_t n = sl->in.n;
     size_t cap = block_cap(st->ak, n);
     const uint8_t *ch = sl->in.p ? sl->in.p : (const uint8_t *)"";
     (void)idx;
     sl->ul = n;
+    sl->cancelled = 0;
     sl->pay = NULL;
     sl->paylen = 0;
     sl->own = 0;
@@ -1119,7 +1123,20 @@ static void encode_slot(stream *st, slot *sl, size_t idx) {
          * olen == literal size, same 15/16 rule as wrap. */
         char ebuf[256];
         size_t olen = 0;
-        uint8_t *o = zbm_encode_literal(ch, n, &olen, ebuf, sizeof ebuf);
+        uint8_t *o = use_cancel
+                         ? zbm_encode_literal_cancel(ch, n, &olen, ebuf,
+                                                     sizeof ebuf,
+                                                     &st->bitmap_cancel)
+                         : zbm_encode_literal(ch, n, &olen, ebuf,
+                                              sizeof ebuf);
+        if (!o && use_cancel && st->bitmap_cancel) {
+            /* speculative analysis aborted by a lower-index failure:
+             * discard (writer drops it after the failure block) */
+            sl->cancelled = 1;
+            sl->pay = NULL;
+            sl->paylen = 0;
+            break;
+        }
         if (!o) {
             sl->fail = 1;
             snprintf(sl->err, sizeof sl->err, "%s", ebuf);
@@ -1138,6 +1155,39 @@ static void encode_slot(stream *st, slot *sl, size_t idx) {
         sl->pay = sl->in.p;
         sl->paylen = n;
         break;
+    }
+}
+
+/* Encode unless a lower-index failure already completed: blocks
+ * past fail_min cannot change the message (lowest-index wins) or
+ * output (failure path writes nothing), so skip their analysis --
+ * refusal cells short-circuit like base instead of analyzing the
+ * whole stream. Producer still walks everything (walk-error
+ * precedence preserved). Skipped slots are discarded by the writer
+ * after it records the fail_min block's failure in index order. */
+static void encode_or_skip(stream *st, slot *sl, size_t idx, int use_cancel) {
+    int skip;
+    pthread_mutex_lock(&st->mu);
+    skip = st->fail_min_set && idx > st->fail_min;
+    pthread_mutex_unlock(&st->mu);
+    if (skip) {
+        sl->ul = sl->in.n;
+        sl->pay = NULL;
+        sl->paylen = 0;
+        sl->own = 0;
+        sl->fail = 0;
+        sl->err[0] = 0;
+        return;
+    }
+    encode_slot(st, sl, idx, use_cancel);
+    if (sl->fail) {
+        pthread_mutex_lock(&st->mu);
+        if (!st->fail_min_set || idx < st->fail_min) {
+            st->fail_min = idx;
+            st->fail_min_set = 1;
+            st->bitmap_cancel = 1;
+        }
+        pthread_mutex_unlock(&st->mu);
     }
 }
 
@@ -1161,6 +1211,7 @@ static int w_all(stream *st, const void *p, size_t n) {
  * wrap refusal) is preserved exactly as base. */
 static void write_one_slot(stream *st, slot *sl) {
     int stop;
+    if (sl->cancelled) return;
     if (sl->fail) {
         pthread_mutex_lock(&st->mu);
         if (!st->failed) {
@@ -1192,6 +1243,7 @@ static void finish_write_locked(stream *st, slot *sl, size_t idx) {
     sl->own = 0;
     sl->paylen = 0;
     sl->fail = 0;
+    sl->cancelled = 0;
     sl->err[0] = 0;
     sl->in.n = 0;
     sl->state = SL_EMPTY;
@@ -1205,7 +1257,17 @@ static void *stream_worker(void *arg) {
     for (;;) {
         slot *sl;
         size_t idx;
+        int use_cancel = 0;
         if (st->eof && st->ready_idx >= st->dispatched) break;
+        /* Refusal algs: speculation window depth 1 past the write
+         * frontier. Analyzing far past the frontier wastes a full
+         * scan when an early block refuses (base short-circuits);
+         * pbze/lz4 never refuse, so they speculate freely. */
+        if ((st->ak == ALG_LZRAVEN || st->ak == ALG_LZBITMAP) &&
+            !st->fail_min_set && st->ready_idx > st->write_idx + 1) {
+            pthread_cond_wait(&st->cv, &st->mu);
+            continue;
+        }
         sl = &st->slots[st->ready_idx % st->q];
         if (sl->state != SL_FILLED) {
             pthread_cond_wait(&st->cv, &st->mu);
@@ -1213,8 +1275,9 @@ static void *stream_worker(void *arg) {
         }
         sl->state = SL_ENCODING;
         idx = st->ready_idx++;
+        use_cancel = (st->ak == ALG_LZBITMAP && idx > st->write_idx);
         pthread_mutex_unlock(&st->mu);
-        encode_slot(st, sl, idx);
+        encode_or_skip(st, sl, idx, use_cancel);
         pthread_mutex_lock(&st->mu);
         sl->state = SL_DONE;
         pthread_cond_broadcast(&st->cv);
@@ -1269,6 +1332,7 @@ static slot *stream_acquire_fill(stream *st) {
             sl->paylen = 0;
             sl->own = 0;
             sl->fail = 0;
+            sl->cancelled = 0;
             sl->err[0] = 0;
             bgrow_to(&sl->in, st->blocksize);
             st->fill_idx = st->next_fill++;
@@ -1282,7 +1346,7 @@ static slot *stream_acquire_fill(stream *st) {
                 size_t idx = st->ready_idx++;
                 rs->state = SL_ENCODING;
                 pthread_mutex_unlock(&st->mu);
-                encode_slot(st, rs, idx);
+                encode_or_skip(st, rs, idx, 0);
                 pthread_mutex_lock(&st->mu);
                 rs->state = SL_DONE;
                 pthread_cond_broadcast(&st->cv);
@@ -1354,7 +1418,7 @@ static void stream_drain_and_join(stream *st) {
                     size_t idx = st->ready_idx++;
                     rs->state = SL_ENCODING;
                     pthread_mutex_unlock(&st->mu);
-                    encode_slot(st, rs, idx);
+                    encode_or_skip(st, rs, idx, 0);
                     pthread_mutex_lock(&st->mu);
                     rs->state = SL_DONE;
                     pthread_cond_broadcast(&st->cv);
