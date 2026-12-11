@@ -4,13 +4,20 @@
 #include <string.h>
 
 typedef struct {
-    uint8_t gram[4];
+    uint32_t key; /* gram bytes, LE-assembled */
     uint32_t occ; /* gpos */
 } cell;
 
+/* ring bucket: slots stored in a ring, head = physical index of the
+ * oldest (logical slot 0) entry; logical i lives at (head + i) % SLOTS
+ * (head < SLOTS and i < SLOTS, so one conditional subtract wraps).
+ * Logical order is oldest-first exactly as the old linear array, and
+ * eviction of the oldest entry on a full bucket is the ring overwrite
+ * below -- same victim, same move-to-newest on re-put. */
 typedef struct {
     cell slots[LZ4_SLOTS];
     uint8_t len;
+    uint8_t head;
 } bucket;
 
 typedef struct {
@@ -19,48 +26,60 @@ typedef struct {
     size_t ilen;
 } tab;
 
-static uint32_t tab_lookup(tab *t, uint32_t gpos) {
-    const uint8_t *g = t->inner + gpos;
-    uint32_t b = LZ4_BKT(g);
+static inline uint32_t buk_phys(const bucket *bk, uint32_t logical) {
+    uint32_t i = (uint32_t)bk->head + logical;
+    if (i >= LZ4_SLOTS) i -= LZ4_SLOTS;
+    return i;
+}
+
+/* fused find-or-insert: one hash (from the pre-loaded key), one scan.
+ * Returns the window-valid previous occ for key at gpos, or
+ * UINT32_MAX (miss, or hit whose occ is out of window -- distinct
+ * grams per bucket, so no second hit can exist, as in the old scan).
+ * If do_insert, key is recorded at gpos before returning: an existing
+ * entry moves to newest (old occ captured first), a new entry is
+ * appended or, on a full bucket, overwrites the oldest slot. */
+static uint32_t tab_fio(tab *t, uint32_t key, uint32_t gpos, int do_insert,
+                        uint32_t *bkt_out) {
+    uint32_t b = LZ4_BKT_KEY(key);
+    if (bkt_out) *bkt_out = b;
     bucket *bk = &t->tab[b];
     for (int i = 0; i < (int)bk->len; i++) {
-        /* oldest-first like py (distinct grams: at most one hit). */
-        if (!memcmp(bk->slots[i].gram, g, 4)) {
-            uint32_t occ = bk->slots[i].occ;
+        uint32_t ph = buk_phys(bk, (uint32_t)i);
+        if (bk->slots[ph].key == key) {
+            uint32_t occ = bk->slots[ph].occ;
+            if (do_insert) {
+                cell c;
+                c.key = key;
+                c.occ = gpos;
+                for (int k = i; k + 1 < (int)bk->len; k++)
+                    bk->slots[buk_phys(bk, (uint32_t)k)] =
+                        bk->slots[buk_phys(bk, (uint32_t)(k + 1))];
+                bk->slots[buk_phys(bk, (uint32_t)(bk->len - 1))] = c;
+            }
             if (occ < gpos && gpos - occ <= 65535)
                 return occ;
+            return UINT32_MAX;
+        }
+    }
+    if (do_insert) {
+        if (bk->len < LZ4_SLOTS) {
+            uint32_t ph = buk_phys(bk, bk->len);
+            bk->slots[ph].key = key;
+            bk->slots[ph].occ = gpos;
+            bk->len++;
+        } else {
+            bk->slots[bk->head].key = key;
+            bk->slots[bk->head].occ = gpos;
+            bk->head++;
+            if (bk->head >= LZ4_SLOTS) bk->head = 0;
         }
     }
     return UINT32_MAX;
 }
 
-/* raw bucket scan ignoring window (for ends-flip probe need full gram
- * equality at bucket level: same as lookup but caller checks BKT). */
-static void tab_put(tab *t, uint32_t gpos, const uint8_t *gram) {
-    uint32_t b = LZ4_BKT(gram);
-    bucket *bk = &t->tab[b];
-    for (int i = 0; i < (int)bk->len; i++) {
-        if (!memcmp(bk->slots[i].gram, gram, 4)) {
-            cell c;
-            memcpy(c.gram, gram, 4);
-            c.gram[0] = gram[0]; /* keep static analyzers calm */
-            c.occ = gpos;
-            memmove(&bk->slots[i], &bk->slots[i + 1],
-                    (size_t)((int)bk->len - 1 - i) * sizeof(cell));
-            bk->slots[bk->len - 1] = c;
-            return;
-        }
-    }
-    if (bk->len < LZ4_SLOTS) {
-        memcpy(bk->slots[bk->len].gram, gram, 4);
-        bk->slots[bk->len].occ = gpos;
-        bk->len++;
-    } else {
-        memmove(&bk->slots[0], &bk->slots[1],
-                (LZ4_SLOTS - 1) * sizeof(cell));
-        memcpy(bk->slots[LZ4_SLOTS - 1].gram, gram, 4);
-        bk->slots[LZ4_SLOTS - 1].occ = gpos;
-    }
+static void tab_put_key(tab *t, uint32_t key, uint32_t gpos) {
+    (void)tab_fio(t, key, gpos, 1, NULL);
 }
 
 typedef struct {
@@ -129,7 +148,9 @@ lz4_chunk *lz4_encode_all(const uint8_t *inner, size_t ilen, size_t blocksize, s
     if (!chs) exit(1);
     size_t ci = 0;
     for (size_t bi = 0; bi < nblk; bi++) {
-      memset(t.tab, 0, LZ4_BUCKETS * sizeof(bucket)); /* per-block reset (mb) */
+      /* EN-21: calloc already zeroed the table; only later blocks
+       * need the per-block reset memset. */
+      if (bi) memset(t.tab, 0, LZ4_BUCKETS * sizeof(bucket));
       size_t bbase = bi * blocksize;
       size_t blen = ilen - bbase > blocksize ? blocksize : ilen - bbase;
       size_t nchb = (blen + LZ4_CHUNK - 1) / LZ4_CHUNK;
@@ -149,8 +170,17 @@ lz4_chunk *lz4_encode_all(const uint8_t *inner, size_t ilen, size_t blocksize, s
             if (ip + 12 >= n) break;
             uint32_t occ = UINT32_MAX;
             int rseed = 0;
+            int put_done = 0;
             if (gpos >= 16 && gpos + 4 <= BBOUND && base + anchor + 4 <= FBOUND) {
-                occ = tab_lookup(&t, gpos);
+                /* fused find-or-insert: insert eligibility is the old
+                 * hit-path put condition (miss path adds gpos != 0,
+                 * already implied by gpos >= 16 here). The old put ran
+                 * after extension/emit, which never touch the table,
+                 * so inserting now leaves identical table state for
+                 * every later put. */
+                int elig = (gpos < ilim && gpos + 4 <= ilen);
+                occ = tab_fio(&t, LZ4_KEY(inner + gpos), gpos, elig, NULL);
+                put_done = elig;
                 rseed = (occ == UINT32_MAX && ip == 0 && bci >= 1);
                 if (rseed) {
                     const uint8_t *g = inner + gpos;
@@ -196,45 +226,46 @@ lz4_chunk *lz4_encode_all(const uint8_t *inner, size_t ilen, size_t blocksize, s
                 emit_seq(&o, inner + base + anchor, gpos - (base + anchor),
                          ml, off);
                 uint32_t mend = gpos + (uint32_t)ml;
-                if (gpos < ilim && gpos + 4 <= ilen)
-                    tab_put(&t, gpos, inner + gpos);
+                /* gpos put already done by the fused find-or-insert. */
                 if (gpos + 1 < mend &&
                     (gpos - (uint32_t)(base + anchor)) % 5 != 4) {
                     uint32_t p1 = gpos + 1;
                     if (p1 < ilim && p1 + 4 <= ilen)
-                        tab_put(&t, p1, inner + p1);
+                        tab_put_key(&t, LZ4_KEY(inner + p1), p1);
                 }
                 if (rseed && gpos + 8 < mend) { /* P8 rescan-path seed */
                     uint32_t p8 = gpos + 8;
                     if (p8 < ilim && p8 + 4 <= ilen)
-                        tab_put(&t, p8, inner + p8);
+                        tab_put_key(&t, LZ4_KEY(inner + p8), p8);
                 }
                 if (mend - (uint32_t)base < n - 12) {
-                    if (tab_lookup(&t, mend) == UINT32_MAX) {
-                        uint32_t s = LZ4_BKT(inner + mend);
+                    uint32_t mkey = LZ4_KEY(inner + mend);
+                    uint32_t s = 0;
+                    if (tab_fio(&t, mkey, mend, 0, &s) == UINT32_MAX) {
                         uint32_t e2 = mend - 2, e1 = mend - 1;
                         int flip = 0;
                         uint32_t es[2] = {e2, e1};
                         for (int k = 0; k < 2; k++) {
                             uint32_t e = es[k];
-                            if (e > gpos + 1 && e + 4 <= ilen &&
-                                LZ4_BKT(inner + e) == s &&
-                                !memcmp(inner + e, inner + mend, 4))
-                                flip = 1;
+                            if (e > gpos + 1 && e + 4 <= ilen) {
+                                uint32_t ek = LZ4_KEY(inner + e);
+                                if (LZ4_BKT_KEY(ek) == s && ek == mkey)
+                                    flip = 1;
+                            }
                         }
                         if (!flip) {
                             if (e2 > gpos + 1 && e2 < ilim && e2 + 4 <= ilen)
-                                tab_put(&t, e2, inner + e2);
+                                tab_put_key(&t, LZ4_KEY(inner + e2), e2);
                             if (e1 > gpos + 1 && e1 < ilim && e1 + 4 <= ilen)
-                                tab_put(&t, e1, inner + e1);
+                                tab_put_key(&t, LZ4_KEY(inner + e1), e1);
                         }
                     }
                 }
                 anchor = ip + ml;
                 ip = anchor;
             } else {
-                if (gpos != 0 && gpos < ilim && gpos + 4 <= ilen)
-                    tab_put(&t, gpos, inner + gpos);
+                if (!put_done && gpos != 0 && gpos < ilim && gpos + 4 <= ilen)
+                    tab_put_key(&t, LZ4_KEY(inner + gpos), gpos);
                 ip++;
             }
         }

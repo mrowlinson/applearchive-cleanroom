@@ -6,6 +6,7 @@
 #define AAE_LZ4C_H
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #define LZ4_CHUNK 65536u
 #define LZ4_NEVER_K 127u
@@ -17,6 +18,23 @@
 static inline uint32_t LZ4_BKT(const uint8_t *p) {
     uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
                  ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return (uint32_t)(((v * LZ4_K) & 0xFFFFFFFFu) >> 20) >> 1;
+}
+
+/* gram key: 4 bytes at p assembled LE once (memcpy-assemble; byte-swap
+ * on big-endian hosts yields the same key value as LZ4_BKT's assembly). */
+static inline uint32_t LZ4_KEY(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    v = ((v >> 24) & 0xFFu) | ((v >> 8) & 0xFF00u) |
+        ((v << 8) & 0xFF0000u) | ((v << 24) & 0xFF000000u);
+#endif
+    return v;
+}
+
+/* bucket hash of an assembled gram key (same formula as LZ4_BKT). */
+static inline uint32_t LZ4_BKT_KEY(uint32_t v) {
     return (uint32_t)(((v * LZ4_K) & 0xFFFFFFFFu) >> 20) >> 1;
 }
 
