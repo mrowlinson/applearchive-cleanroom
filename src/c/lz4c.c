@@ -339,9 +339,25 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
         free(t.tab);
         return NULL;
     }
-    /* obuf ownership transfers to each finished chunk (no copy-out);
-     * the next chunk starts from a fresh presized buffer (hint only,
-     * oneed still grows on demand). */
+    /* One shared buffer holds every chunk tentatively framed
+     * (12B header placeholder + compressed bytes, trailer at the
+     * end): lz4_block_payload compacts it in place into the exact
+     * framed payload and steals it, so chunk bytes exist only once.
+     * Presize hint covers the stored bound (blen) plus per-chunk
+     * slack; oneed still grows on demand past the hint. */
+    {
+        size_t hint = blen + 4;
+        if (nchb <= (SIZE_MAX - hint) / 1024)
+            hint += nchb * 1024;
+        o.p = xmalloc(hint);
+        if (!o.p) {
+            o.p = xmalloc(1024);
+            if (!o.p) goto oom;
+            o.cap = 1024;
+        } else {
+            o.cap = hint;
+        }
+    }
       for (bci = 0; bci < nchb; bci++) {
         size_t base = blk_off + bci * LZ4_CHUNK; /* absolute (gpos) chunk base */
         size_t n = blen - bci * LZ4_CHUNK > LZ4_CHUNK ? LZ4_CHUNK : blen - bci * LZ4_CHUNK;
@@ -350,7 +366,9 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
         size_t FBOUND = base + n >= LZ4_FBOUND_SUB ? base + n - LZ4_FBOUND_SUB : 0;
         size_t BBOUND = base + n >= LZ4_BBOUND_SUB ? base + n - LZ4_BBOUND_SUB : 0;
         size_t LIMB = base + n >= LZ4_LIMB_SUB ? base + n - LZ4_LIMB_SUB : 0;
-        o.n = 0;
+        size_t hoff = o.n;
+        if (oneed(&o, 12) != 0) goto oom;
+        o.n += 12; /* header placeholder, backpatched after encode */
         size_t anchor = 0, ip = 0;
         /* mend scan cache: the mend lookup below scans the bucket
          * for the gram at mend; the next loop iteration probes the
@@ -544,25 +562,40 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
                      base + n - (base + anchor), 0, 0) != 0)
             goto oom;
         chs[bci].unc = n;
-        chs[bci].blk = o.p;
-        chs[bci].blen = o.n;
+        chs[bci].blen = o.n - (hoff + 12);
         {
-            size_t want = o.n + 1024;
-            o.p = NULL;
-            o.n = 0;
-            o.cap = 0;
-            o.p = xmalloc(want);
-            if (o.p) o.cap = want;
+            uint8_t *h = o.p + hoff;
+            if (chs[bci].blen < n) {
+                memcpy(h, "bv41", 4);
+                h += 4;
+                w32le(&h, (uint32_t)n);
+                w32le(&h, (uint32_t)chs[bci].blen);
+            } else {
+                memcpy(h, "bv4-", 4);
+                h += 4;
+                w32le(&h, (uint32_t)n);
+            }
         }
       }
-    free(o.p);
+    if (oneed(&o, 4) != 0) goto oom;
+    memcpy(o.p + o.n, "bv4$", 4);
+    o.n += 4;
+    {
+        size_t off = 0;
+        for (size_t j = 0; j < nchb; j++) {
+            chs[j].blk = o.p + off + 12;
+            off += 12 + chs[j].blen;
+        }
+        chs[0].own = o.p;
+    }
     free(t.tab);
     *nch_out = nchb;
     return chs;
 oom:
+    /* blk pointers stay NULL until the infallible fixup above, and
+     * are interior pointers into the shared buffer afterwards. */
     free(o.p);
     free(t.tab);
-    for (size_t j = 0; j < nchb; j++) free(chs[j].blk);
     free(chs);
     return NULL;
 }
@@ -574,7 +607,12 @@ oom:
  * slice stored. The framed length is precomputed exactly (per
  * chunk: 12+blen compressed, 8+unc stored-chunk, plus 4 trailer),
  * so the stored path copies blk once and never builds the framed
- * copy it would discard. NULL on OOM/invalid args (*payn_out=0). */
+ * copy it would discard. When chunks carry the shared buffer
+ * (own set by lz4_encode_block), the framed path compacts that
+ * buffer in place and returns it directly (ownership transfers;
+ * the chunks' blk/own are cleared -- see lz4c.h). Otherwise it
+ * copies into a fresh exact-size buffer as before.
+ * NULL on OOM/invalid args (*payn_out=0). */
 uint8_t *lz4_block_payload(const uint8_t *blk, size_t blen,
                            const lz4_chunk *chs, size_t nch,
                            size_t *payn_out) {
@@ -598,6 +636,65 @@ uint8_t *lz4_block_payload(const uint8_t *blk, size_t blen,
         if (blen) memcpy(pay, blk, blen);
         *payn_out = blen;
         return pay;
+    }
+    /* Shared-buffer chunks: compact the tentative layout in
+     * place into the exact framed layout and steal the buffer.
+     * Read offsets (12+blen per chunk) stay ahead of write offsets
+     * (framed size), so forward compaction never clobbers unread
+     * bytes; stored chunks take their raw bytes from blk. The
+     * whole layout is validated before any byte moves, so a
+     * mismatch falls back to the copy path below untouched. */
+    if (nch >= 1 && chs[0].own) {
+        uint8_t *base = chs[0].own;
+        size_t roff = 0, woff_exp = 0;
+        int ok = 1;
+        for (size_t j = 0; j < nch && ok; j++) {
+            size_t addf = chs[j].blen < chs[j].unc
+                              ? 12 + chs[j].blen
+                              : 8 + chs[j].unc;
+            if (chs[j].blk != base + roff + 12 ||
+                (j && chs[j].own) ||
+                chs[j].blen > SIZE_MAX - 12 - roff ||
+                addf > SIZE_MAX - woff_exp)
+                ok = 0;
+            else {
+                roff += 12 + chs[j].blen;
+                woff_exp += addf;
+            }
+        }
+        if (ok && woff_exp == framed_len - 4) {
+            size_t r2 = 0, woff = 0, b2 = 0;
+            lz4_chunk *m = (lz4_chunk *)chs; /* ownership transfer */
+            for (size_t j = 0; j < nch; j++) {
+                uint8_t *h = base + woff;
+                if (chs[j].blen < chs[j].unc) {
+                    memcpy(h, "bv41", 4);
+                    h += 4;
+                    w32le(&h, (uint32_t)chs[j].unc);
+                    w32le(&h, (uint32_t)chs[j].blen);
+                    if (woff != r2)
+                        memmove(base + woff + 12, base + r2 + 12,
+                                chs[j].blen);
+                    woff += 12 + chs[j].blen;
+                } else {
+                    memcpy(h, "bv4-", 4);
+                    h += 4;
+                    w32le(&h, (uint32_t)chs[j].unc);
+                    if (chs[j].unc)
+                        memcpy(base + woff + 8, blk + b2, chs[j].unc);
+                    woff += 8 + chs[j].unc;
+                }
+                b2 += chs[j].unc;
+                r2 += 12 + chs[j].blen;
+            }
+            memcpy(base + woff, "bv4$", 4);
+            for (size_t j = 0; j < nch; j++) {
+                m[j].blk = NULL;
+                m[j].own = NULL;
+            }
+            *payn_out = framed_len;
+            return base;
+        }
     }
     pay = xmalloc(framed_len);
     if (!pay) return NULL;
@@ -627,6 +724,10 @@ uint8_t *lz4_block_payload(const uint8_t *blk, size_t blen,
 
 void lz4_free_chunks(lz4_chunk *chs, size_t nch) {
     if (!chs) return;
-    for (size_t i = 0; i < nch; i++) free(chs[i].blk);
+    if (nch && chs[0].own) {
+        free(chs[0].own); /* shared buffer; blk are interior pointers */
+    } else {
+        for (size_t i = 0; i < nch; i++) free(chs[i].blk);
+    }
     free(chs);
 }
