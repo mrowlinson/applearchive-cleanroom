@@ -960,7 +960,7 @@ typedef struct {
 } RvDpCtx;
 
 static void rv_relax(RvDpCtx *cx, const uint8_t *d, int32_t pos,
-                     const RvModel *m, const RvTok *t, double cost) {
+                     const RvTok *t, double cost) {
     int32_t ln = (t->kind == RV_LIT || t->kind == RV_REP1) ? 1 : t->len;
     int32_t np = pos + ln;
     if (np > cx->endpos) return;
@@ -973,15 +973,158 @@ static void rv_relax(RvDpCtx *cx, const uint8_t *d, int32_t pos,
         *slot = nc;
         cx->back[np - cx->fs].prev = pos;
         cx->back[np - cx->fs].tok = *t;
-        (void)m; (void)d;
+        (void)d;
     }
 }
-static int rv_in_rep(const RvModel *m, int32_t dist) {
+/* COW block model for the DP sweep: every CDF16 of RvModel is one
+ * 32-byte block in a per-frame arena; a sweep model holds uint32
+ * block indices (588) plus is_match/rep/state by value (~2.5KB vs
+ * 18948B). Materializing a position copies the parent struct and
+ * copies only the blocks rv_apply touches (<=6 per token); shared
+ * blocks are never mutated in place. Values are identical to the
+ * full-copy model at every position; sim_encode keeps RvModel. */
+#define RVB_CMD(s) (s)
+#define RVB_LAMHI(a, b, c) (14 + (((a) * 4 + (b)) * 16 + (c)))
+#define RVB_LAMLO(a, b) (206 + ((a) * 16 + (b)))
+#define RVB_LITHI(a, b) (254 + ((a) * 4 + (b)))
+#define RVB_LITLO(a, b, c) (270 + (((a) * 4 + (b)) * 16 + (c)))
+#define RVB_REPSHORT(a) (526 + (a))
+#define RVB_REPR1(a) (530 + (a))
+#define RVB_REPR2(a) (534 + (a))
+#define RVB_REPE10 538
+#define RVB_REPE14 539
+#define RVB_MATR1(a, b) (540 + ((a) * 4 + (b)))
+#define RVB_MATR2(a) (568 + (a))
+#define RVB_MATE10 572
+#define RVB_MATE14 573
+#define RVB_DIST(a, b) (574 + ((a) * 2 + (b)))
+#define RVB_N 588
+typedef struct {
+    uint32_t blk[RVB_N];
+    uint16_t is_match[14][4];
+    int32_t rep[4];
+    uint8_t state;
+} RvModelC;
+typedef struct {
+    uint16_t *base;
+    size_t next, cap;
+    int oom;
+} RvCowArena;
+static const uint16_t *rvb_src(const RvModel *m, int idx) {
+    if (idx < 14) return ((const uint16_t *)m->cmd) + idx * 16;
+    if (idx < 206) return ((const uint16_t *)m->lam_hi) + (idx - 14) * 16;
+    if (idx < 254) return ((const uint16_t *)m->lam_lo) + (idx - 206) * 16;
+    if (idx < 270) return ((const uint16_t *)m->lit_hi) + (idx - 254) * 16;
+    if (idx < 526) return ((const uint16_t *)m->lit_lo) + (idx - 270) * 16;
+    if (idx < 530) return ((const uint16_t *)m->rep_short) + (idx - 526) * 16;
+    if (idx < 534) return ((const uint16_t *)m->rep_r1) + (idx - 530) * 16;
+    if (idx < 538) return ((const uint16_t *)m->rep_r2) + (idx - 534) * 16;
+    if (idx == RVB_REPE10) return m->rep_e10;
+    if (idx == RVB_REPE14) return m->rep_e14;
+    if (idx < 568) return ((const uint16_t *)m->mat_r1) + (idx - 540) * 16;
+    if (idx < 572) return ((const uint16_t *)m->mat_r2) + (idx - 568) * 16;
+    if (idx == RVB_MATE10) return m->mat_e10;
+    if (idx == RVB_MATE14) return m->mat_e14;
+    return ((const uint16_t *)m->dist) + (idx - 574) * 16;
+}
+static void rv_cow_from_model(RvCowArena *a, const RvModel *m, RvModelC *out) {
+    memcpy(out->is_match, m->is_match, sizeof out->is_match);
+    memcpy(out->rep, m->rep, sizeof out->rep);
+    out->state = m->state;
+    for (int i = 0; i < RVB_N; i++) {
+        out->blk[i] = (uint32_t)a->next++;
+        memcpy(a->base + (size_t)out->blk[i] * 16, rvb_src(m, i), 32);
+    }
+}
+static uint16_t *rv_cow_touch(RvCowArena *a, RvModelC *m, int b) {
+    uint32_t old = m->blk[b];
+    if (a->next >= a->cap) { a->oom = 1; return a->base + (size_t)old * 16; }
+    uint32_t ni = (uint32_t)a->next++;
+    memcpy(a->base + (size_t)ni * 16, a->base + (size_t)old * 16, 32);
+    m->blk[b] = ni;
+    return a->base + (size_t)ni * 16;
+}
+static void rv_cow_sym16(RvCowArena *a, RvModelC *m, int b, int rate, int sym) {
+    rv_upd_sym16(rv_cow_touch(a, m, b), rate, sym);
+}
+static void rv_cow_bit1(RvModelC *m, int st, int ps, int sym) {
+    int p = m->is_match[st][ps];
+    if (sym == 0) p = p + ((16384 - p) >> 5);
+    else p = p - (p >> 5);
+    m->is_match[st][ps] = (uint16_t)p;
+}
+static void rv_cow_ladder(RvCowArena *a, RvModelC *m, int r1, int e10,
+                          int e14, int r2, int v) {
+    int s1, e1, e4, r2v;
+    rv_ladder_enc(v, &s1, &e1, &e4, &r2v);
+    rv_cow_sym16(a, m, r1, 6, s1);
+    if (s1 == 10) rv_cow_sym16(a, m, e10, 6, e1);
+    else if (s1 == 14) {
+        rv_cow_sym16(a, m, e14, 6, e4);
+        rv_cow_sym16(a, m, r2, 6, r2v);
+    } else if (s1 >= 11 && s1 <= 13) rv_cow_sym16(a, m, r2, 6, r2v);
+}
+/* rv_apply with ops==NULL, on the COW model (same branches/rates). */
+static void rv_apply_cow(RvCowArena *a, RvModelC *m, const RvTok *t,
+                         const uint8_t *d, int32_t pos) {
+    int st = m->state;
+    int ps = (int)(pos & 3);
+    if (t->kind == RV_LIT) {
+        rv_cow_bit1(m, st, ps, 1);
+        int hi = t->byte >> 4, lo = t->byte & 15;
+        int prev2 = d[pos - 1] >> 6;
+        int lc = kLamCtx[st];
+        if (lc >= 3) {
+            rv_cow_sym16(a, m, RVB_LITHI(ps, prev2), 7, hi);
+            rv_cow_sym16(a, m, RVB_LITLO(ps, prev2, hi), 7, lo);
+        } else {
+            int mb = d[pos - m->rep[0]];
+            rv_cow_sym16(a, m, RVB_LAMHI(lc, prev2, mb >> 4), 6, hi);
+            if (hi == (mb >> 4))
+                rv_cow_sym16(a, m, RVB_LAMLO(lc, mb & 15), 6, lo);
+            else
+                rv_cow_sym16(a, m, RVB_LITLO(ps, prev2, hi), 7, lo);
+        }
+        m->state = kLitNext[st];
+    } else if (t->kind == RV_REP1) {
+        rv_cow_bit1(m, st, ps, 0);
+        rv_cow_sym16(a, m, RVB_CMD(st), 6, 7);
+        m->state = st <= 8 ? 9 : 12;
+    } else if (t->kind == RV_NEW) {
+        int c = t->cmd, s1, s2, extra, kk;
+        rv_cow_bit1(m, st, ps, 0);
+        rv_cow_sym16(a, m, RVB_CMD(st), 6, c);
+        rv_cow_ladder(a, m, RVB_MATR1(c, ps), RVB_MATE10, RVB_MATE14,
+                      RVB_MATR2(ps), t->len - 2);
+        rv_dist_enc(t->dist, &c, &s1, &s2, &extra, &kk);
+        rv_cow_sym16(a, m, RVB_DIST(t->cmd, 0), 7, s1);
+        rv_cow_sym16(a, m, RVB_DIST(t->cmd, 1), 7, s2);
+        (void)extra; (void)kk;
+        m->rep[3] = m->rep[2]; m->rep[2] = m->rep[1];
+        m->rep[1] = m->rep[0]; m->rep[0] = t->dist;
+        m->state = st <= 8 ? 11 : 13;
+    } else {
+        int c = t->cmd;
+        rv_cow_bit1(m, st, ps, 0);
+        rv_cow_sym16(a, m, RVB_CMD(st), 6, c);
+        if (c <= 11) rv_cow_sym16(a, m, RVB_REPSHORT(ps), 6, t->len - 2);
+        else rv_cow_ladder(a, m, RVB_REPR1(ps), RVB_REPE10, RVB_REPE14,
+                           RVB_REPR2(ps), t->len - 18);
+        int idx = t->idx;
+        int32_t dd = m->rep[idx];
+        for (int j = idx; j >= 1; j--) m->rep[j] = m->rep[j - 1];
+        m->rep[0] = dd;
+        m->state = st <= 8 ? 10 : 12;
+    }
+}
+static int rv_in_rep_c(const RvModelC *m, int32_t dist) {
     return m->rep[0] == dist || m->rep[1] == dist ||
            m->rep[2] == dist || m->rep[3] == dist;
 }
+#define RVBPTR(m, b) (arena + (size_t)(m)->blk[b] * 16)
 static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
-                          int32_t pos, const RvModel *m) {
+                          int32_t pos, const RvModelC *m,
+                          const uint16_t *arena) {
     int ps = (int)(pos & 3);
     int st = m->state;
     /* literal */
@@ -992,27 +1135,27 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
         int lc = kLamCtx[st];
         double c = rv_bitcost(m->is_match[st][ps], 1);
         if (lc >= 3) {
-            c += rv_symcost(m->lit_hi[ps][prev2], hi);
-            c += rv_symcost(m->lit_lo[ps][prev2][hi], lo);
+            c += rv_symcost(RVBPTR(m, RVB_LITHI(ps, prev2)), hi);
+            c += rv_symcost(RVBPTR(m, RVB_LITLO(ps, prev2, hi)), lo);
         } else {
             int mb = d[pos - m->rep[0]];
-            c += rv_symcost(m->lam_hi[lc][prev2][mb >> 4], hi);
+            c += rv_symcost(RVBPTR(m, RVB_LAMHI(lc, prev2, mb >> 4)), hi);
             if (hi == (mb >> 4))
-                c += rv_symcost(m->lam_lo[lc][mb & 15], lo);
+                c += rv_symcost(RVBPTR(m, RVB_LAMLO(lc, mb & 15)), lo);
             else
-                c += rv_symcost(m->lit_lo[ps][prev2][hi], lo);
+                c += rv_symcost(RVBPTR(m, RVB_LITLO(ps, prev2, hi)), lo);
         }
         RvTok t = {0};
         t.kind = RV_LIT; t.byte = byte; t.len = 1;
-        rv_relax(cx, d, pos, m, &t, c);
+        rv_relax(cx, d, pos, &t, c);
     }
     /* rep1 */
     if (m->rep[0] <= pos && d[pos] == d[pos - m->rep[0]]) {
         double c = rv_bitcost(m->is_match[st][ps], 0) +
-                   rv_symcost(m->cmd[st], 7);
+                   rv_symcost(RVBPTR(m, RVB_CMD(st)), 7);
         RvTok t = {0};
         t.kind = RV_REP1; t.cmd = 7; t.len = 1; t.dist = m->rep[0];
-        rv_relax(cx, d, pos, m, &t, c);
+        rv_relax(cx, d, pos, &t, c);
     }
     /* rep matches, maxlen */
     for (int idx = 0; idx < 4; idx++) {
@@ -1026,35 +1169,38 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
         if (l <= 17) {
             t.cmd = (uint8_t)(8 + idx);
             c = rv_bitcost(m->is_match[st][ps], 0) +
-                rv_symcost(m->cmd[st], t.cmd) +
-                rv_symcost(m->rep_short[ps], l - 2);
+                rv_symcost(RVBPTR(m, RVB_CMD(st)), t.cmd) +
+                rv_symcost(RVBPTR(m, RVB_REPSHORT(ps)), l - 2);
         } else {
             t.cmd = (uint8_t)(12 + idx);
             c = rv_bitcost(m->is_match[st][ps], 0) +
-                rv_symcost(m->cmd[st], t.cmd) +
-                rv_ladder_cost(m->rep_r1[ps], m->rep_e10, m->rep_e14,
-                               m->rep_r2[ps], l - 18);
+                rv_symcost(RVBPTR(m, RVB_CMD(st)), t.cmd) +
+                rv_ladder_cost(RVBPTR(m, RVB_REPR1(ps)),
+                               RVBPTR(m, RVB_REPE10), RVBPTR(m, RVB_REPE14),
+                               RVBPTR(m, RVB_REPR2(ps)), l - 18);
         }
-        rv_relax(cx, d, pos, m, &t, c);
+        rv_relax(cx, d, pos, &t, c);
     }
     /* new matches: gram4 walk + gram2 walk (src>=4) */
     int32_t gw = occ->fastk ? rv_gram4_fast(occ, d, pos, cx->endpos)
                             : rv_gram4_dist(occ, d, pos, cx->endpos);
-    if (gw >= 0 && !rv_in_rep(m, gw)) {
+    if (gw >= 0 && !rv_in_rep_c(m, gw)) {
         int l = rv_mlen(d, pos, gw, 332, cx->endpos);
         if (l >= 2) {
             int cc, s1, s2, extra, kk;
             rv_dist_enc(gw, &cc, &s1, &s2, &extra, &kk);
             double c = rv_bitcost(m->is_match[st][ps], 0) +
-                       rv_symcost(m->cmd[st], cc) +
-                       rv_symcost(m->dist[cc][0], s1) +
-                       rv_symcost(m->dist[cc][1], s2) +
+                       rv_symcost(RVBPTR(m, RVB_CMD(st)), cc) +
+                       rv_symcost(RVBPTR(m, RVB_DIST(cc, 0)), s1) +
+                       rv_symcost(RVBPTR(m, RVB_DIST(cc, 1)), s2) +
                        (cc >= 1 ? (double)(kk - 2) : 0.0) +
-                       rv_ladder_cost(m->mat_r1[cc][ps], m->mat_e10,
-                                      m->mat_e14, m->mat_r2[ps], l - 2);
+                       rv_ladder_cost(RVBPTR(m, RVB_MATR1(cc, ps)),
+                                      RVBPTR(m, RVB_MATE10),
+                                      RVBPTR(m, RVB_MATE14),
+                                      RVBPTR(m, RVB_MATR2(ps)), l - 2);
             RvTok t = {0};
             t.kind = RV_NEW; t.cmd = (uint8_t)cc; t.dist = gw; t.len = l;
-            rv_relax(cx, d, pos, m, &t, c);
+            rv_relax(cx, d, pos, &t, c);
         }
     }
     {
@@ -1062,28 +1208,30 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
         int32_t dist = occ->fastk ? rv_gram2_fast(occ, d, pos, cx->endpos)
                                   : rv_gram2_dist(occ, d, pos, cx->endpos);
         if (dist >= 0) {
-            if (dist != gw && !rv_in_rep(m, dist)) {
+            if (dist != gw && !rv_in_rep_c(m, dist)) {
                 int l = rv_mlen(d, pos, dist, 332, cx->endpos);
                 if (l >= 2) {
                     int cc, s1, s2, extra, kk;
                     rv_dist_enc(dist, &cc, &s1, &s2, &extra, &kk);
                     double c = rv_bitcost(m->is_match[st][ps], 0) +
-                               rv_symcost(m->cmd[st], cc) +
-                               rv_symcost(m->dist[cc][0], s1) +
-                               rv_symcost(m->dist[cc][1], s2) +
+                               rv_symcost(RVBPTR(m, RVB_CMD(st)), cc) +
+                               rv_symcost(RVBPTR(m, RVB_DIST(cc, 0)), s1) +
+                               rv_symcost(RVBPTR(m, RVB_DIST(cc, 1)), s2) +
                                (cc >= 1 ? (double)(kk - 2) : 0.0) +
-                               rv_ladder_cost(m->mat_r1[cc][ps],
-                                              m->mat_e10, m->mat_e14,
-                                              m->mat_r2[ps], l - 2);
+                               rv_ladder_cost(RVBPTR(m, RVB_MATR1(cc, ps)),
+                                              RVBPTR(m, RVB_MATE10),
+                                              RVBPTR(m, RVB_MATE14),
+                                              RVBPTR(m, RVB_MATR2(ps)), l - 2);
                     RvTok t = {0};
                     t.kind = RV_NEW; t.cmd = (uint8_t)cc;
                     t.dist = dist; t.len = l;
-                    rv_relax(cx, d, pos, m, &t, c);
+                    rv_relax(cx, d, pos, &t, c);
                 }
             }
         }
     }
 }
+#undef RVBPTR
 
 /* --- reverse ANS encode of one frame's ops --- */
 typedef struct {
@@ -1199,16 +1347,23 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
     size_t span = (size_t)(endpos - fs) + 1;
     double *dp = malloc(span * sizeof(double));
     RvBack *back = calloc(span, sizeof(RvBack));
-    RvModel *ring = malloc(RV_RING * sizeof(RvModel));
+    RvModelC *ring = malloc(RV_RING * sizeof(RvModelC));
+    RvCowArena arena;
+    /* <=6 blocks touched per apply, <=span applies per frame. */
+    arena.cap = span * 8 + 4096;
+    arena.next = 0;
+    arena.oom = 0;
+    arena.base = malloc(arena.cap * sizeof(*arena.base) * 16);
     RvTokNode *nodes = NULL;
     int rc = -1;
-    if (!dp || !back || !ring) goto done;
+    if (!dp || !back || !ring || !arena.base) goto done;
     for (size_t i = 0; i < span; i++) dp[i] = INFINITY;
     {
         RvDpCtx cx;
         cx.endpos = endpos; cx.fs = fs; cx.dp = dp; cx.back = back;
         dp[startpos - fs] = 0.0;
-        ring[(size_t)startpos & (RV_RING - 1)] = *m_in;
+        rv_cow_from_model(&arena, m_in,
+                          &ring[(size_t)startpos & (RV_RING - 1)]);
         rv_find_reset(occ, d, fs);
         for (int32_t p = (fs == 0 ? 0 : fs); p < startpos; p++)
             rv_find_insert(occ, d, p);
@@ -1221,13 +1376,14 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
              * parent slot is still live (parent >= pos-348 and the
              * ring holds 512 slots, overwritten in sweep order). */
             if (pos != startpos) {
-                RvModel *snap = &ring[(size_t)pos & (RV_RING - 1)];
+                RvModelC *snap = &ring[(size_t)pos & (RV_RING - 1)];
                 const RvBack *bk = &back[pos - fs];
                 *snap = ring[(size_t)bk->prev & (RV_RING - 1)];
-                rv_apply(snap, NULL, &bk->tok, d, bk->prev);
+                rv_apply_cow(&arena, snap, &bk->tok, d, bk->prev);
+                if (arena.oom) goto done;
             }
-            const RvModel *m = &ring[(size_t)pos & (RV_RING - 1)];
-            rv_candidates(&cx, occ, d, pos, m);
+            const RvModelC *m = &ring[(size_t)pos & (RV_RING - 1)];
+            rv_candidates(&cx, occ, d, pos, m, arena.base);
             rv_find_insert(occ, d, pos);
         }
     }
@@ -1263,6 +1419,7 @@ done:
     free(dp);
     free(back);
     free(ring);
+    free(arena.base);
     free(nodes);
     return rc;
 }
