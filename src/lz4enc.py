@@ -55,17 +55,18 @@ def emit_seq(out, litbytes, ml, off):
             out.append(x)
 
 
-def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
-    """Full-inner V0+K+A33 encode -> list of (unc, block) per 64KB chunk.
-    Table (A-33): 2048 buckets x 5 slots distinct-keyed LRU (re-insert
-    refreshes, no double-count); lookup validates 4B + window.
-    Bucket = H12>>1 (shift).
+def lz4_iter_chunks(inner, blocksize=DEFAULT_BLOCK):
+    """Full-inner V0+K+A33 encode, yielding (unc, block) per 64KB
+    chunk. Table (A-33): 2048 buckets x 5 slots distinct-keyed LRU
+    (re-insert refreshes, no double-count); lookup validates 4B +
+    window. Bucket = H12>>1 (shift).
     Per-block independent streams (mb): table resets at each block
     start; rescan/finality are block-relative (block-first chunk
-    behaves like ci=0: no rescan)."""
+    behaves like ci=0: no rescan). Per-block table/mirror are
+    cleared at block end so chunk bytes are the only retention
+    carried across a yield."""
     if blocksize < 1:
         raise ValueError("bad blocksize %r (want >=1)" % (blocksize,))
-    chunks = []
     nblk = (len(inner) + blocksize - 1) // blocksize or 1
     # Gram = LE u32 int of the 4 bytes (== int.from_bytes(slice) but no
     # slice alloc); bucket = (H>>1) = ((v*K)&0xffffffff)>>21 exactly.
@@ -308,60 +309,94 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
                             put(gpos)
                     ip += 1
             emit_seq(out, inner[base + anchor:base + n], 0, 0)
-            chunks.append((n, bytes(out)))
-    return chunks
+            yield (n, bytes(out))
+        table.clear()
+        mirror.clear()
+    return
 
 
-def wrap_pbz4(inner, blocksize=DEFAULT_BLOCK, chunks=None):
-    """pbz4 outer. Split inner by blocksize; per block frame (concat
-    64KB-chunk bv41/bv4- + bv4$) iff c0*16 <= u*15 else raw store.
-    Per chunk: bv41 iff blk < unc else bv4-. chunks: prebuilt [(n,blk)]
-    (else lz4_encode(inner, blocksize=blocksize))."""
+def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
+    """Full-inner V0+K+A33 encode -> list of (unc, block) per 64KB
+    chunk (lz4_iter_chunks materialized; same bytes, whole list)."""
+    return list(lz4_iter_chunks(inner, blocksize=blocksize))
+
+
+def _pbz4_block_pieces(mv, base, chs):
+    u = sum(n for n, _ in chs)
+    # framed length computed arithmetically first, so a stored
+    # block never materializes its framed payload copy.
+    flen = 4
+    for (n, blk) in chs:
+        flen += (12 + len(blk)) if len(blk) < n else (8 + n)
+    if flen * 16 <= u * 15:
+        yield struct.pack(">IIII", 0, u, 0, flen)
+        b2 = base
+        for (n, blk) in chs:
+            if len(blk) < n:
+                yield b"bv41" + struct.pack("<II", n, len(blk)) + blk
+            else:
+                yield b"bv4-" + struct.pack("<I", n)
+                yield mv[b2:b2 + n]
+            b2 += n
+        yield b"bv4$"
+    else:
+        yield struct.pack(">IIII", 0, u, 0, u)
+        yield mv[base:base + u]
+
+
+def iter_pbz4(inner, blocksize=DEFAULT_BLOCK, chunks=None):
+    """Yield pbz4 output pieces. Split inner by blocksize; per block
+    frame (concat 64KB-chunk bv41/bv4- + bv4$) iff c0*16 <= u*15
+    else raw store. Per chunk: bv41 iff blk < unc else bv4-.
+    chunks: prebuilt [(n,blk)] (else lz4_iter_chunks). Only one
+    block's chunk bytes are retained at a time."""
     if blocksize < 1:
         raise ValueError("bad blocksize %r (want >=1)" % (blocksize,))
+    if not blocksize <= 0xFFFFFFFF:
+        raise ValueError("bad blocksize %r (want 0..4294967295)"
+                         % (blocksize,))
     if chunks is None:
-        chunks = lz4_encode(inner, blocksize=blocksize)
+        chunk_src = lz4_iter_chunks(inner, blocksize=blocksize)
     elif any(n < 0 for n, _ in chunks) or \
             sum(n for n, _ in chunks) != len(inner):
         raise ValueError("chunks sum mismatch: want sum(n)==len(inner)=%d"
                          % len(inner))
-    # regroup 64KB chunks into bs blocks (last block = rest)
-    blocks = []
+    else:
+        chunk_src = iter(chunks)
+    mv = memoryview(inner)
+    yield b"pbz4" + struct.pack(">II", 0, blocksize)
+    # regroup 64KB chunks into bs blocks (last block = rest),
+    # streaming: flush each block as soon as it fills.
+    base = 0
     cur = []
     curu = 0
-    for (n, blk) in chunks:
+    seen = False
+    for (n, blk) in chunk_src:
+        seen = True
         cur.append((n, blk))
         curu += n
         if curu >= blocksize:
-            blocks.append(cur)
+            yield from _pbz4_block_pieces(mv, base, cur)
+            base += curu
             cur = []
             curu = 0
     if cur:
-        blocks.append(cur)
-    if not blocks:
-        blocks = [[(0, b"")]]
-    # per block: framed payload (chunk frames + bv4$) vs raw store
-    base = 0
-    framed_blocks = []
-    for chs in blocks:
-        u = sum(n for n, _ in chs)
-        pay = bytearray()
-        b2 = base
-        for (n, blk) in chs:
-            if len(blk) < n:
-                pay += b"bv41" + struct.pack("<II", n, len(blk)) + blk
-            else:
-                pay += b"bv4-" + struct.pack("<I", n) + inner[b2:b2 + n]
-            b2 += n
-        pay += b"bv4$"
-        if len(pay) * 16 <= u * 15:
-            framed_blocks.append((u, bytes(pay)))
-        else:
-            framed_blocks.append((u, bytes(inner[base:base + u])))
-        base += u
-    return frame_pbz(b"pbz4", blocksize, framed_blocks)
+        yield from _pbz4_block_pieces(mv, base, cur)
+    elif not seen:
+        yield from _pbz4_block_pieces(mv, 0, [(0, b"")])
+
+
+def wrap_pbz4(inner, blocksize=DEFAULT_BLOCK, chunks=None):
+    """pbz4 outer -> bytes (iter_pbz4 joined; same bytes as before)."""
+    return b"".join(iter_pbz4(inner, blocksize=blocksize, chunks=chunks))
+
+
+def write_pbz4(inner, f, blocksize=DEFAULT_BLOCK):
+    """Stream pbz4 framing of inner into binary file obj f."""
+    for piece in iter_pbz4(inner, blocksize=blocksize):
+        f.write(piece)
 
 
 if __name__ == "__main__":
     from rawenc import script_main
-    script_main(wrap_pbz4)
+    script_main(wrap_pbz4, stream_wrap=write_pbz4)

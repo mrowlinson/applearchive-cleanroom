@@ -2,6 +2,7 @@
 """Cleanroom AAR encoder (prototype). --threads accepted, single-threaded.
 SIZE: integer + optional b/k/m/g suffix.
 """
+import contextlib
 import os
 import re
 import struct
@@ -14,11 +15,12 @@ __doc__ = USAGE_LINE + "\n" + __doc__
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
-from rawenc import build_inner
+from rawenc import build_inner, spooled_inner
 from pbze import wrap_pbze
 from lzmaenc import wrap_pbzx
-from lz4enc import wrap_pbz4
-from lzraven import wrap_pbzm, LzRavenUnclosed
+from lz4enc import wrap_pbz4, write_pbz4
+# lzraven imported lazily in its branch: it drags the rgram tables
+# (~45MiB RSS) into every other alg's process.
 from lzbitmap import wrap_pbzb, LzBitmapMatchFound
 from rb2 import DEFAULT_BLOCK, MAX_BLOCK, SUFFIX_MULT
 
@@ -81,14 +83,14 @@ def _unsupported(alg):
     raise SystemExit(2)
 
 
-def _write_atomic(out, data):
+def _write_atomic_stream(out, write_fn):
     # temp in same dir + os.replace: a failed wrap/write never
     # truncates a pre-existing OUT (clean rc path in main below).
     d = os.path.dirname(os.path.abspath(out))
     fd, tmp = tempfile.mkstemp(prefix=".aae-encode-", dir=d)
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
+            write_fn(f)
         os.replace(tmp, out)
     except BaseException:
         try:
@@ -96,6 +98,16 @@ def _write_atomic(out, data):
         except OSError:
             pass
         raise
+
+
+def _write_atomic(out, data):
+    _write_atomic_stream(out, lambda f: f.write(data))
+
+
+def _write_spool(f, mm):
+    mv = memoryview(mm)
+    for off in range(0, len(mv), 1024 * 1024):
+        f.write(mv[off:off + 1024 * 1024])
 
 
 def main(argv):
@@ -141,8 +153,43 @@ def main(argv):
         _unsupported(alg)
     if not 1 <= block <= MAX_BLOCK:
         _bad_block(canon_alg, raw_block if raw_block is not None else str(block))
+    srcb = os.fsencode(src)
+    if alg in ("raw", "lz4"):
+        # Streaming path: spool the whole tree's inner bytes to a
+        # temp file first (same read-error precedence/messages as
+        # build_inner), then stream from its mmap to the atomic
+        # temp -- inner/entry/output buffers never coexist whole.
+        try:
+            stack = contextlib.ExitStack()
+            inner = stack.enter_context(
+                spooled_inner(srcb, dirpath=os.path.dirname(
+                    os.path.abspath(out))))
+        except OSError as e:
+            sys.stderr.write("encode.py: cannot read %s: %s\n" % (src, e))
+            raise SystemExit(1)
+        except ValueError as e:
+            sys.stderr.write("encode.py: %s\n" % e)
+            raise SystemExit(1)
+        try:
+            try:
+                if alg == "raw":
+                    _write_atomic_stream(
+                        out, lambda f: _write_spool(f, inner))
+                else:
+                    _write_atomic_stream(
+                        out, lambda f: write_pbz4(inner, f, blocksize=block))
+            except OSError as e:
+                sys.stderr.write("encode.py: cannot write %s: %s\n"
+                                 % (out, e))
+                raise SystemExit(1)
+            except (ValueError, struct.error) as e:
+                sys.stderr.write("encode.py: %s\n" % e)
+                raise SystemExit(1)
+        finally:
+            stack.close()
+        return
     try:
-        inner = build_inner(os.fsencode(src))
+        inner = build_inner(srcb)
     except OSError as e:
         sys.stderr.write("encode.py: cannot read %s: %s\n" % (src, e))
         raise SystemExit(1)
@@ -150,13 +197,10 @@ def main(argv):
         sys.stderr.write("encode.py: %s\n" % e)
         raise SystemExit(1)
     try:
-        if alg == "raw":
-            data = inner
-        elif alg == "lzma":
+        if alg == "lzma":
             data = wrap_pbzx(inner, blocksize=block)
-        elif alg == "lz4":
-            data = wrap_pbz4(inner, blocksize=block)
         elif alg == "lzraven":
+            from lzraven import wrap_pbzm, LzRavenUnclosed
             try:
                 data = wrap_pbzm(inner, blocksize=block)
             except LzRavenUnclosed as e:
