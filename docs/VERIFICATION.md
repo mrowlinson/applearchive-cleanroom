@@ -277,3 +277,66 @@ refactors (aad extract + par/serial twins, aeadc decrypt/encrypt/
 streaming splits, Montgomery dual-kernel unification proof lane,
 proto giant splits); cross-TU cli<->aad stanza/rd64be dedup
 needs a shared header lane.
+
+## Wave6 addendum (2026-12-11): oracle beds + thorough re-audit + splits
+
+Deferred wave5 items resolved by executed oracle beds (beds.md
+evidence, lane bed6/bed6b) then implemented: aar-list now decodes
+pbz4/pbzm/pbzb (was hard-error divergence vs `aa list`); argv
+surface rejects `--`/`=` forms uniformly (oracle rejects both);
+`aar-list --list-format json` added matching oracle JSON shape;
+aeadc parse semantics match oracle (garbage sizes warn+default
+rc0, range-offset space/negative rc1, profile rc1 unified);
+password-file utf8 gate REMOVED (oracle accepts any bytes at
+min length incl NUL/lone-0xE9; explicit byte length threaded
+NUL-safe to scrypt/HKDF); lzbitmap tiny-input refusal replaced
+by stored fallback on 13 byte-parity classes; aad decode
+reserve-fail split from undecodable (-2 internal, no stanza).
+Bed verdicts rejecting findings: argv0 literal prefix correct
+(oracle hardcodes "aea"); empty-dir encodes byte-match all algs
+(pinned -t1/mtimes); UID/GID/DEV >u32 encode unreachable on
+macOS (uid_t 32-bit, chown rejects, mknod major<=255/minor24
+caps rdev<=u32max) with decode '8'-kind parity proven; crtime/
+mtime negative wrap = C-cast oracle parity (python mirrors fixed).
+
+Thoroughness pass (Opus-adapted division): parent tool lanes
+first (expanded clang warnings 266 hits incl 167 implicit-void-
+ptr-cast + 68 jump-misses-init; clone finder exact 22 + ident-
+erased 54 pairs >=10L; ctags complexity ranking; llvm-cov under
+10 batteries: 8064 exec / 2736 unexec lines; shell assertion
+inventory). Then 31 reading lanes on a canary-seeded snapshot
+(slices <=1250 lines, hashed <=40-line ledgers verified
+mechanically: 100% coverage, 0 problems; canary recall 32/32)
+plus 6 concern lanes (error conventions, constants/API, comment
+claims, C<->py parity x2, traceability+kill-probes). ~970
+findings -> dual adjudication (859 judged: 683 confirmed, 82
+downgraded, 86 rejected, 8 beds) -> devil's-advocate (83/86
+rejections upheld, 3 resurrected) -> 766 fix items landed by
+territory lanes (aad 69, aeadc 126, cli 97, codecs 106, py 154,
+shell 183 + 2 bounded regression lanes pyfix/shellfix).
+Giant-function decompositions merged move-only (aad extract,
+aeadc enc/dec + s_enc/s_dec, proto extract/encrypt), Montgomery
+dispatch unified behind wrappers after FORCE_SCALAR byte-identical
+proof, cli<->aad shared header (src/aad_shared.h).
+
+Notable wave6 catches: proto-109 c-vs-proto divergence FIXED
+(150/150, was pre-existing through wave5); py-lane regressions
+(proto pwfile-2nl/range/devnull, rawenc --alg form) caught at
+union and fixed in bounded lanes; shell-lane t1pin anchor broke
+81 cells (oracle 'extract failedError' glued prefix) reverted
+with documented rationale. Final union gate first-hand on merged
+master: c-battery 1076/1076, aea-battery 187/187, test_aead_c
+124/124, cli C 133 + 5 knowndiff / py 99 (fail=0), c-vs-proto
+150/150 zero divergence, rawenc GREEN, port 32/32 + asan 32/32,
+verify-tables green, rgram identity 55272/55272 rc+stdout+stderr
+identical, smoke 6/6.
+
+Blocked/carried (evidence in lane reports): lzraven general
+match encoder for structured >=64B inners (boundary mapped in
+lzravenc.c comment; store-vs-compress class documented);
+lzbitmap remaining refusal classes (order0/mdist framed, large
+lz-savings) + mic_r60rep4 conservative stored leak; 48
+adjudicated items blocked with per-item evidence across lanes
+(aad 3 real + 2 bed-rejected no-action, cli 6, codecs 17,
+shell 19, aeadc hex: text-parity); sweep-decode oracle fifo
+hang and gate-tip base FAIL legs unchanged pre-existing.
