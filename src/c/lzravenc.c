@@ -605,6 +605,7 @@ typedef struct {
     int32_t *cnt4;    /* online gram4 insert counts per bucket */
     int32_t *cnt2;    /* online gram2 insert counts per gram value */
     int fastk;
+    int32_t online_upto; /* next position not yet online-inserted */
     size_t n;
 } RvOcc;
 
@@ -621,7 +622,7 @@ static uint32_t rv_hash32(uint32_t x) {
  * larger slices keep the plain chain walks.  Allocation failure
  * falls back to the plain walks with identical results. */
 #define RV_FAST_MAX_N 134217728u
-#define RV_KHEADSIZE 65536u
+#define RV_KHEADSIZE 1048576u
 #define RV_KHEADMASK (RV_KHEADSIZE - 1u)
 /* masked first k bytes at p as (w0,w1); caller ensures p+k<=n. */
 static void rv_prefix_words(const uint8_t *d, int32_t p, int32_t k, size_t n,
@@ -641,7 +642,10 @@ static void rv_prefix_words(const uint8_t *d, int32_t p, int32_t k, size_t n,
 }
 static uint32_t rv_kbucket(uint64_t w0, uint64_t w1) {
     uint64_t h = (w0 ^ (w1 * 0x9E3779B97F4A7C15ULL)) * 0x9E3779B97F4A7C15ULL;
-    return (uint32_t)(h >> 48) & RV_KHEADMASK;
+    /* top log2(RV_KHEADSIZE) bits of h (shift tracks the size: a
+     * wider mask over a fixed >>48 shift would still use 16 bits) */
+    return (uint32_t)(h >> (64 - __builtin_ctz(RV_KHEADSIZE))) &
+           RV_KHEADMASK;
 }
 static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
     occ->n = n;
@@ -725,6 +729,7 @@ static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
     }
     memset(occ->heads, 0xFF, RV_HEADSIZE * sizeof(int32_t));
     memset(occ->heads2, 0xFF, 65536 * sizeof(int32_t));
+    occ->online_upto = 0;
     return 0;
 }
 static void rv_occ_free(RvOcc *occ) {
@@ -762,16 +767,28 @@ static void rv_find_insert(RvOcc *occ, const uint8_t *d, int32_t pos) {
             occ->headsK[(size_t)kk * RV_KHEADSIZE + rv_kbucket(w0, w1)] = pos;
         }
     }
+    if (pos == occ->online_upto) occ->online_upto = pos + 1;
 }
+/* Online heads state is a pure function of the inserted prefix
+ * [0,upto) inserted in order.  Frames advance monotonically, so
+ * advancing [online_upto,upto) yields the identical state as the
+ * from-scratch memset+reinsert (the previous sweep inserted a
+ * prefix in order; appending the remainder in order reproduces
+ * it).  Only a rewind (upto<online_upto) rebuilds from scratch.
+ * Removes the O(n^2/frame) reinsertion per slice. */
 static void rv_find_reset(RvOcc *occ, const uint8_t *d, int32_t upto) {
-    memset(occ->heads, 0xFF, RV_HEADSIZE * sizeof(int32_t));
-    memset(occ->heads2, 0xFF, 65536 * sizeof(int32_t));
-    if (occ->fastk) {
-        memset(occ->headsK, 0xFF, 8 * RV_KHEADSIZE * sizeof(int32_t));
-        memset(occ->cnt4, 0, RV_HEADSIZE * sizeof(int32_t));
-        memset(occ->cnt2, 0, 65536 * sizeof(int32_t));
+    if (upto < occ->online_upto) {
+        memset(occ->heads, 0xFF, RV_HEADSIZE * sizeof(int32_t));
+        memset(occ->heads2, 0xFF, 65536 * sizeof(int32_t));
+        if (occ->fastk) {
+            memset(occ->headsK, 0xFF, 8 * RV_KHEADSIZE * sizeof(int32_t));
+            memset(occ->cnt4, 0, RV_HEADSIZE * sizeof(int32_t));
+            memset(occ->cnt2, 0, 65536 * sizeof(int32_t));
+        }
+        occ->online_upto = 0;
     }
-    for (int32_t p = 0; p < upto; p++) rv_find_insert(occ, d, p);
+    for (int32_t p = occ->online_upto; p < upto; p++)
+        rv_find_insert(occ, d, p);
 }
 /* gram2 chain walk: see rv_gram2_dist after rv_mlen below. */
 static int rv_mlen(const uint8_t *d, int32_t pos, int32_t dist, int32_t cap,
@@ -853,11 +870,26 @@ static int32_t rv_gram4_dist(const RvOcc *occ, const uint8_t *d,
  * match the (bestl+1)-byte prefix, so the remainder is scanned on
  * the prefix-k chain (hash-bucket chain filtered by exact prefix,
  * ordinal cap applied to exact matches only, where seq4 is
- * monotone).  Falls back to the plain walk when lim<10. */
+ * monotone).  Falls back to the plain walk when lim<10.
+ * Prefix escalation: when a scan improves bestl, restart from the
+ * chain head on the prefix-(bestl+1) chain instead of walking the
+ * stale shorter-prefix chain.  Exactness: candidates already
+ * examined have len<=bestl (else they would have improved it), so
+ * no candidate nearer than the restart point can beat the new
+ * bestl; candidates beyond the current scan point have gram
+ * ordinal >= the break point, so the 4096 ordinal break and chain
+ * exhaustion still terminate with the plain walk's result (first
+ * len>=10 nearest-first, else longest, nearest on tie).  On a
+ * non-negative return *len_out receives that candidate's mlen. */
 static int32_t rv_gram4_fast(const RvOcc *occ, const uint8_t *d,
-                             int32_t pos, int32_t endpos) {
+                             int32_t pos, int32_t endpos, int *len_out) {
+    *len_out = 0;
     int32_t lim = endpos - pos < 332 ? endpos - pos : 332;
-    if (lim < 10) return rv_gram4_dist(occ, d, pos, endpos);
+    if (lim < 10) {
+        int32_t r = rv_gram4_dist(occ, d, pos, endpos);
+        if (r >= 0) *len_out = rv_mlen(d, pos, r, 332, endpos);
+        return r;
+    }
     uint32_t key = rv_rd32(d + pos);
     uint32_t b4 = rv_hash32(key) & RV_HEADMASK;
     int32_t total4 = occ->cnt4[b4];
@@ -872,79 +904,102 @@ static int32_t rv_gram4_fast(const RvOcc *occ, const uint8_t *d,
     }
     if (c1 < 0) return -1;
     int l = rv_mlen(d, pos, pos - c1, 332, endpos);
-    if (l >= 10) return pos - c1;
+    if (l >= 10) { *len_out = l; return pos - c1; }
     int32_t bestd = pos - c1;
     int bestl = l;
     int32_t k = bestl + 1;
-    if (k > 10 || bestl >= lim) return bestd;
+    if (k > 10 || bestl >= lim) { *len_out = bestl; return bestd; }
     size_t n = occ->n;
-    uint64_t pw0, pw1;
-    rv_prefix_words(d, pos, k, n, &pw0, &pw1);
-    int32_t kk = k - 3;
-    const int32_t *pk = occ->prevk + (size_t)kk * n;
-    int32_t q = occ->headsK[(size_t)kk * RV_KHEADSIZE + rv_kbucket(pw0, pw1)];
-    while (q >= 0) {
-        uint64_t qw0, qw1;
-        rv_prefix_words(d, q, k, n, &qw0, &qw1);
-        if (qw0 == pw0 && qw1 == pw1 && occ->seq4[q] > 0) {
-            if (total4 - occ->seq4[q] + 1 > 4096) break;
-            if (!(q == 0 && pos > 65536) &&
-                d[q + bestl] == d[pos + bestl]) {
-                int lq = rv_mlen(d, pos, pos - q, 332, endpos);
-                if (lq >= 10) return pos - q;
-                if (lq > bestl) {
-                    bestl = lq; bestd = pos - q;
-                    if (bestl >= lim) return bestd;
+    for (;;) {
+        uint64_t pw0, pw1;
+        rv_prefix_words(d, pos, k, n, &pw0, &pw1);
+        int32_t kk = k - 3;
+        const int32_t *pk = occ->prevk + (size_t)kk * n;
+        int32_t q = occ->headsK[(size_t)kk * RV_KHEADSIZE +
+                                rv_kbucket(pw0, pw1)];
+        int improved = 0;
+        while (q >= 0) {
+            uint64_t qw0, qw1;
+            rv_prefix_words(d, q, k, n, &qw0, &qw1);
+            if (qw0 == pw0 && qw1 == pw1 && occ->seq4[q] > 0) {
+                if (total4 - occ->seq4[q] + 1 > 4096) break;
+                if (!(q == 0 && pos > 65536) &&
+                    d[q + bestl] == d[pos + bestl]) {
+                    int lq = rv_mlen(d, pos, pos - q, 332, endpos);
+                    if (lq >= 10) { *len_out = lq; return pos - q; }
+                    if (lq > bestl) {
+                        bestl = lq; bestd = pos - q; improved = 1;
+                        break;
+                    }
                 }
             }
+            q = pk[q];
         }
-        q = pk[q];
+        if (!improved || bestl >= lim) break;
+        k = bestl + 1;
+        if (k > 10) break;
     }
+    *len_out = bestl;
     return bestd;
 }
 /* Fast gram2 walk (exact same result as rv_gram2_dist): nearest
  * candidate is the online head; beaters of bestl match the
  * (bestl+1)-byte prefix and are scanned on the prefix-k chain with
- * the gram2 ordinal cap (seq2/cnt2) on exact matches. */
+ * the gram2 ordinal cap (seq2/cnt2) on exact matches.  Prefix
+ * escalation as in rv_gram4_fast; *len_out gets the winner's mlen
+ * on a non-negative return. */
 static int32_t rv_gram2_fast(const RvOcc *occ, const uint8_t *d,
-                             int32_t pos, int32_t endpos) {
+                             int32_t pos, int32_t endpos, int *len_out) {
+    *len_out = 0;
     int32_t lim = endpos - pos < 332 ? endpos - pos : 332;
-    if (lim < 10) return rv_gram2_dist(occ, d, pos, endpos);
+    if (lim < 10) {
+        int32_t r = rv_gram2_dist(occ, d, pos, endpos);
+        if (r >= 0) *len_out = rv_mlen(d, pos, r, 332, endpos);
+        return r;
+    }
     uint32_t g = ((uint32_t)d[pos] << 8) | d[pos + 1];
     int32_t c1 = occ->heads2[g];
     if (c1 < 4) return -1;
     int32_t total2 = occ->cnt2[g];
     if (occ->seq2[c1] == 0 || total2 - occ->seq2[c1] + 1 > 4096) return -1;
     int l = rv_mlen(d, pos, pos - c1, 332, endpos);
-    if (l >= 10) return pos - c1;
+    if (l >= 10) { *len_out = l; return pos - c1; }
     int32_t bestd = pos - c1;
     int bestl = l;
     int32_t k = bestl + 1;
-    if (k > 10 || bestl >= lim) return bestd;
+    if (k > 10 || bestl >= lim) { *len_out = bestl; return bestd; }
     size_t n = occ->n;
-    uint64_t pw0, pw1;
-    rv_prefix_words(d, pos, k, n, &pw0, &pw1);
-    int32_t kk = k - 3;
-    const int32_t *pk = occ->prevk + (size_t)kk * n;
-    int32_t q = occ->headsK[(size_t)kk * RV_KHEADSIZE + rv_kbucket(pw0, pw1)];
-    while (q >= 0) {
-        if (q >= 4) {
-            uint64_t qw0, qw1;
-            rv_prefix_words(d, q, k, n, &qw0, &qw1);
-            if (qw0 == pw0 && qw1 == pw1 && occ->seq2[q] > 0) {
-                if (total2 - occ->seq2[q] + 1 > 4096) break;
-                if (d[q + bestl] == d[pos + bestl]) {
-                    int lq = rv_mlen(d, pos, pos - q, 332, endpos);
-                    if (lq >= 10) return pos - q;
-                    if (lq > bestl) {
-                        bestl = lq; bestd = pos - q;
-                        if (bestl >= lim) return bestd;
+    for (;;) {
+        uint64_t pw0, pw1;
+        rv_prefix_words(d, pos, k, n, &pw0, &pw1);
+        int32_t kk = k - 3;
+        const int32_t *pk = occ->prevk + (size_t)kk * n;
+        int32_t q = occ->headsK[(size_t)kk * RV_KHEADSIZE +
+                                rv_kbucket(pw0, pw1)];
+        int improved = 0;
+        while (q >= 0) {
+            if (q >= 4) {
+                uint64_t qw0, qw1;
+                rv_prefix_words(d, q, k, n, &qw0, &qw1);
+                if (qw0 == pw0 && qw1 == pw1 && occ->seq2[q] > 0) {
+                    if (total2 - occ->seq2[q] + 1 > 4096) break;
+                    if (d[q + bestl] == d[pos + bestl]) {
+                        int lq = rv_mlen(d, pos, pos - q, 332, endpos);
+                        if (lq >= 10) { *len_out = lq; return pos - q; }
+                        if (lq > bestl) {
+                            bestl = lq; bestd = pos - q; improved = 1;
+                            break;
+                        }
                     }
                 }
             }
+            q = pk[q];
         }
-        q = pk[q];
+        if (!improved || bestl >= lim) break;
+        k = bestl + 1;
+        if (k > 10) break;
     }
+    *len_out = bestl;
     return bestd;
 }
 
@@ -1184,10 +1239,16 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
         rv_relax(cx, d, pos, &t, c);
     }
     /* new matches: gram4 walk + gram2 walk (src>=4) */
-    int32_t gw = occ->fastk ? rv_gram4_fast(occ, d, pos, cx->endpos)
-                            : rv_gram4_dist(occ, d, pos, cx->endpos);
+    int glen4 = 0;
+    int32_t gw;
+    if (occ->fastk) {
+        gw = rv_gram4_fast(occ, d, pos, cx->endpos, &glen4);
+    } else {
+        gw = rv_gram4_dist(occ, d, pos, cx->endpos);
+        if (gw >= 0) glen4 = rv_mlen(d, pos, gw, 332, cx->endpos);
+    }
     if (gw >= 0 && !rv_in_rep_c(m, gw)) {
-        int l = rv_mlen(d, pos, gw, 332, cx->endpos);
+        int l = glen4;
         if (l >= 2) {
             int cc, s1, s2, extra, kk;
             rv_dist_enc(gw, &cc, &s1, &s2, &extra, &kk);
@@ -1207,11 +1268,17 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
     }
     {
         /* gram2-walk candidate (src>=4; short matches) */
-        int32_t dist = occ->fastk ? rv_gram2_fast(occ, d, pos, cx->endpos)
-                                  : rv_gram2_dist(occ, d, pos, cx->endpos);
+        int glen2 = 0;
+        int32_t dist;
+        if (occ->fastk) {
+            dist = rv_gram2_fast(occ, d, pos, cx->endpos, &glen2);
+        } else {
+            dist = rv_gram2_dist(occ, d, pos, cx->endpos);
+            if (dist >= 0) glen2 = rv_mlen(d, pos, dist, 332, cx->endpos);
+        }
         if (dist >= 0) {
             if (dist != gw && !rv_in_rep_c(m, dist)) {
-                int l = rv_mlen(d, pos, dist, 332, cx->endpos);
+                int l = glen2;
                 if (l >= 2) {
                     int cc, s1, s2, extra, kk;
                     rv_dist_enc(dist, &cc, &s1, &s2, &extra, &kk);
