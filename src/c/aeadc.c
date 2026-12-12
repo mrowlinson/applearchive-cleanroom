@@ -1015,14 +1015,28 @@ static void pt_add(const jpt *a, const jpt *b, jpt *r) { /* generic add */
     r->x = X3; r->y = Y3; r->z = Z3; /* alias-safe commit */
 }
 /* NOT constant-time: branches on secret scalar bits (A4-05,
- * threat model at mod_pow above). */
-static void pt_mul(const jpt *p, const u256 *k, jpt *r) { /* L-to-R dbl-add */
+ * threat model at mod_pow above).
+ * 4-bit fixed-window L-to-R: precompute T[d]=d*p (d=1..15, chain of
+ * pt_add; T[0] unused), then per nibble 4 doublings + at most 1 add
+ * (~60 adds vs ~128 for bit-serial). Result identical to bit-serial
+ * k*p for all p/k incl. p=inf, k=0, small-order p (chain pt_adds
+ * degenerate correctly through pt_dbl/pt_inf). Alias-safe: r may
+ * alias p (table copies p first; result committed at end). */
+static void pt_mul(const jpt *p, const u256 *k, jpt *r) {
+    if (pt_isinf(p) || u256_iszero(k)) { pt_inf(r); return; }
+    jpt T[16];
+    T[1] = *p;
+    for (int d = 2; d < 16; d++) pt_add(&T[d - 1], p, &T[d]);
     jpt acc; pt_inf(&acc);
-    for (int bit = 255; bit >= 0; bit--) {
-        pt_dbl(&acc, &acc);
-        if ((k->v[bit >> 5] >> (bit & 31)) & 1u) {
-            jpt t; pt_add(&acc, p, &t); acc = t;
+    for (int w = 63; w >= 0; w--) {
+        int d = 0;
+        for (int b = 0; b < 4; b++) {
+            int bit = 4 * w + b;
+            d |= (int)((k->v[bit >> 5] >> (bit & 31)) & 1u) << b;
         }
+        pt_dbl(&acc, &acc); pt_dbl(&acc, &acc);
+        pt_dbl(&acc, &acc); pt_dbl(&acc, &acc);
+        if (d) { jpt t; pt_add(&acc, &T[d], &t); acc = t; }
     }
     *r = acc;
 }
