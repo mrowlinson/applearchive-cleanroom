@@ -4,14 +4,16 @@
 # Bed-style like test_lz4_c.sh: every cell encodes byte-identical under
 # py (src/lzraven.py + src/encode.py) and C, and C output matches the
 # oracle-bedded pins in vectors/lzraven-PINS.csv (C-vs-oracle) with live
-# compression_tool / aa byte-compare on top.
+# compression_tool / aa byte-compare on top. Exception: rep cell -- C==oracle
+# is required (perf7-P1); py lzraven.py is still stored-guess and diverges
+# from oracle by design, documented there, non-failing here.
 # Covers: zeros sweep T0..T3 + stored edges, stored randoms, greet,
-# unclosed refusals (exit code + stderr byte-identical), the documented
-# STORED-GUESS gap cell (py==C, oracle-divergent, stays loud), and the two
-# e2e .aar cells incl. a 1k-block multi-block chain.
+# unclosed refusals (exit code + stderr byte-identical), the rep cell
+# (C==oracle required + frame-valid; py stored-guess gap documented), and
+# the two e2e .aar cells incl. a 1k-block multi-block chain.
 # Mapping to tests/test_lzraven.sh cells: ZCELL lz-zN -> stream cells here;
 # RCELL lz-rN + lz-greet -> stored cells here; lz-uN -> refusal cells here;
-# rep GAP -> gap cell here; lz-e2e-* -> e2e cells here (also runnable with
+# rep -> C==oracle cell here (py gap documented); lz-e2e-* -> e2e cells here (also runnable with
 # ENC_BIN=$AAE_C in test_lzraven.sh).
 # UNIFIED MAPPING (cport-unify): old `"$AAE_C" <dir> <out> --alg lzraven ...`
 # e2e cells are now `"$CLI" aar-encode --alg lzraven ... <dir> <out>` — same
@@ -94,20 +96,30 @@ python3 "$ROOT/src/lzraven.py" --raw "$WORK/greet.bin" "$WORK/greet.py.rav" 2>/d
 if cmp -s "$WORK/greet.py.rav" "$WORK/greet.c.rav" && cmp -s "$WORK/greet.ora.rav" "$WORK/greet.c.rav"; then
   chk "lz-greet" sha "$(sha "$WORK/greet.c.rav")" "$(sz "$WORK/greet.c.rav")"
 else echo "FAIL greet bytes differ"; FAIL=1; fi
-echo "== stored-guess gap (py==C, oracle-divergent stays loud) =="
+echo "== rep cell (C==oracle required, py stored-guess gap documented) =="
+# perf7-P1: C lzraven encoder is oracle-identical on rep (parent-proven sha
+# ddb0bb21f7ccdaaf5b0779ffb0bf928eac2be1a55ca2edcaad52057bfa0681e6 both sides).
+# Python lzraven.py is still stored-guess and diverges from oracle by design;
+# that py gap is python-parity-pinned in tests/test_lzraven.sh, not C's
+# problem -- documented here, NEVER failing. FAIL loudly if C!=oracle
+# (e.g. C regresses to stored-divergent) or C output is not frame-valid.
 cp "$ROOT/vectors/selfgen/input/hello/repeat.txt" "$WORK/rep.bin" || { echo "FAIL rep cp"; exit 2; }
 "$CT" -encode -a lzraven -i "$WORK/rep.bin" -o "$WORK/rep.ora.rav" 2>/dev/null || { echo "FAIL rep oracle rc"; FAIL=1; }
-python3 "$ROOT/src/lzraven.py" --raw "$WORK/rep.bin" "$WORK/rep.py.rav" 2>/dev/null || { echo "FAIL rep py rc"; FAIL=1; }
+rm -f "$WORK/rep.py.rav"
+python3 "$ROOT/src/lzraven.py" --raw "$WORK/rep.bin" "$WORK/rep.py.rav" 2>/dev/null; prc_rep=$?
 "$WORK/ravstream" --raw "$WORK/rep.bin" "$WORK/rep.c.rav" 2>/dev/null || { echo "FAIL rep C rc"; FAIL=1; }
 if cmp -s "$WORK/rep.py.rav" "$WORK/rep.c.rav"; then
-  if cmp -s "$WORK/rep.ora.rav" "$WORK/rep.c.rav"; then
-    echo "FAIL rep: unexpectedly oracle-identical (gap closed? update battery)"; FAIL=1
-  else
-    if python3 "$ROOT/src/ravframe.py" "$WORK/rep.c.rav" 2000 >/dev/null 2>&1; then
-      echo "GAP-DOCUMENTED rep: C valid-stored, oracle-divergent (gap stays loud)"; GAP=$((GAP+1))
-    else echo "FAIL rep: C output not even frame-valid"; FAIL=1; fi
-  fi
-else echo "FAIL rep: py!=C (stored-guess diverged)"; FAIL=1; fi
+  echo "NOTE rep: py==C (py stored-guess rc=$prc_rep)"
+else
+  echo "NOTE rep: py!=C (py stored-guess gap, documented, non-failing; py rc=$prc_rep)"
+fi
+if ! cmp -s "$WORK/rep.ora.rav" "$WORK/rep.c.rav"; then
+  echo "FAIL rep: C!=oracle bytes"; FAIL=1
+elif ! python3 "$ROOT/src/ravframe.py" "$WORK/rep.c.rav" 2000 >/dev/null 2>&1; then
+  echo "FAIL rep: C output not frame-valid"; FAIL=1
+else
+  echo "OK rep: C==oracle + frame-valid"
+fi
 echo "== e2e .aar cells (oracle vs py vs C, incl. 1k multi-block) =="
 . "$HERE/lib-cell.sh"
 . "$HERE/builders-lzbitmap.sh"
