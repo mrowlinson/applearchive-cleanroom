@@ -29,7 +29,7 @@
 #define AEAD_IO_CHUNK 65536
 #define AEAD_KEY_MAX 80
 #define AEAD_SIG_MAX 160
-#define AEAD_SLOT_BUDGET (4u << 20)
+#define AEAD_SLOT_BUDGET (32u << 20)
 #define PROLOGUE_TAIL 144
 
 char aead_err[256];
@@ -4229,12 +4229,17 @@ static segwin *segwin_open(size_t w, size_t slot_size, size_t field_off,
     return win;
 }
 /* Slot count for a memory budget of slotbytes bytes/slot (plain+stored
- * buffers), at least 2 when budget allows, never above nworkers. */
+ * buffers), at least 2 when budget allows, pipeline depth at most
+ * 2*nnt so the submitter/main thread (segwin_open workers =
+ * min(nnt-1, w)) never starves the pool. Perf7-P3: the old 4MiB
+ * budget gave w=2 at 1MiB segs (2 workers at any -t; measured enc
+ * t8/t1 speedup 1.8-2.0x vs oracle 5.4-7.0x, user time unchanged).
+ * 32MiB bounds slot buffers to 32MiB total for any bs/nnt. */
 static size_t segwin_slots_for(size_t bs, int nnt) {
     size_t per = 2 * bs;
     if (nnt <= 1 || per == 0 || per > AEAD_SLOT_BUDGET / 2) return 0;
     size_t w = AEAD_SLOT_BUDGET / per;
-    if (w > (size_t)nnt) w = (size_t)nnt;
+    if (w > 2 * (size_t)nnt) w = 2 * (size_t)nnt;
     return w < 2 ? 0 : w;
 }
 
