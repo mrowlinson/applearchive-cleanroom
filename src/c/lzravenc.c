@@ -618,10 +618,12 @@ static uint32_t rv_hash32(uint32_t x) {
     return x ^ (x >> 16);
 }
 /* prefix-k skip indexes: prevk costs 32 bytes/byte plus seq4/seq2
- * 8 bytes/byte; enabled for slices up to 128MiB (4GiB prevk budget),
- * larger slices keep the plain chain walks.  Allocation failure
- * falls back to the plain walks with identical results. */
-#define RV_FAST_MAX_N 134217728u
+ * 8 bytes/byte; enabled for slices up to 16MiB (512MiB prevk budget;
+ * wave8b cap from 128MiB: a 100MiB slice previously attempted a
+ * 3200MiB prevk allocation), larger slices keep the plain chain
+ * walks.  Default-block (4MiB) slices are unaffected.  Allocation
+ * failure falls back to the plain walks with identical results. */
+#define RV_FAST_MAX_N 16777216u
 #define RV_KHEADSIZE 1048576u
 #define RV_KHEADMASK (RV_KHEADSIZE - 1u)
 /* masked first k bytes at p as (w0,w1); caller ensures p+k<=n. */
