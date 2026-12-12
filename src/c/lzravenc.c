@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <pthread.h>
 
 static const uint8_t kMagic[4] = {0x2b, 0x00, 0xca, 0xec};
 static const uint8_t kTrailer[4] = {0, 0, 0, 0};
@@ -278,61 +280,931 @@ static uint32_t f2_expected(uint64_t rawlen) {
     return (uint32_t)((u << 26) & 0xFFFFFFFFu);
 }
 
-/* EN-06: disposition (payn/store) is known before any alloc, so the
- * pbzm wrapper can decide the 15/16 store rule up front and emit the
- * raw slice (or the framed stream) straight into the final output.
- * Returns 0 ok, -1 on refusal (err set, same bytes as before). */
-static int slice_disposition(const uint8_t *d, size_t n, size_t *payn,
-                             int *store, int *allzero, char *err,
-                             size_t errcap) {
-    int az = 1;
-    for (size_t i = 0; i < n; i++) {
-        if (d[i]) {
-            az = 0;
-            break;
-        }
+/* ---- general framed encoder (non-zero slices, n>=64) ----
+ * Black-box model of the oracle stream grammar (decoder-verified):
+ * a slice is split into frames of <=524288 raw bytes; per frame,
+ * chunk<64 stores raw, else an optimal-parse (forward DP with
+ * per-position model snapshots in a ring, match lengths maximal
+ * per candidate dist) token stream is ANS-coded (8 interleaved
+ * lanes, reverse-encoded from the frame tail) and kept iff the
+ * coded payload is smaller than the chunk, else stored.  Frame
+ * disposition is per chunk (tail chunks <64 store even when the
+ * slice is compressible).  The adaptive model (CDFs, rep stack,
+ * state) and prev_size carry across compressed frames; stored
+ * frames leave them untouched.  Finder: rep dists, gram4 chain
+ * walk (nearest-first, stop at len>=10 else longest; source 0
+ * only within dist<=65536, sources 1..3 never indexed), and the
+ * latest gram2 occurrence with source>=4 (short matches).  Parse:
+ * forward DP with per-position model snapshots (ring) and
+ * maximal match lengths per candidate dist. */
+typedef struct {
+    uint16_t is_match[14][4];
+    uint16_t cmd[14][16];
+    uint16_t lam_hi[3][4][16][16];
+    uint16_t lam_lo[3][16][16];
+    uint16_t lit_hi[4][4][16];
+    uint16_t lit_lo[4][4][16][16];
+    uint16_t rep_short[4][16];
+    uint16_t rep_r1[4][16];
+    uint16_t rep_r2[4][16];
+    uint16_t rep_e10[16];
+    uint16_t rep_e14[16];
+    uint16_t mat_r1[7][4][16];
+    uint16_t mat_r2[4][16];
+    uint16_t mat_e10[16];
+    uint16_t mat_e14[16];
+    uint16_t dist[7][2][16];
+    int32_t rep[4];
+    uint8_t state;
+} RvModel;
+
+static const uint8_t kLamCtx[14] = {4,3,3,2,1,2,1,2,1,0,0,0,0,0};
+static const uint8_t kLitNext[14] = {0,0,0,2,3,1,5,1,7,4,6,8,6,8};
+
+static void rv_uni(uint16_t cdf[16]) {
+    for (int k = 0; k < 16; k++) cdf[k] = (uint16_t)(1024 * (k + 1));
+}
+static void rv_cmd_init(uint16_t cdf[16], const uint8_t w[16]) {
+    unsigned acc = 0;
+    for (int k = 0; k < 16; k++) { acc += w[k]; cdf[k] = (uint16_t)(acc << 8); }
+}
+static void rv_model_init(RvModel *m) {
+    static const uint8_t litcmd[16] = {17,1,1,1,1,1,1,17,17,1,1,1,1,1,1,1};
+    static const uint8_t matcmd[16] = {17,17,17,1,1,1,1,1,1,1,1,1,1,1,1,1};
+    memset(m, 0, sizeof *m);
+    for (int i = 0; i < 14; i++)
+        for (int j = 0; j < 4; j++) m->is_match[i][j] = 8192;
+    for (int i = 0; i < 14; i++)
+        rv_cmd_init(m->cmd[i], i <= 8 ? litcmd : matcmd);
+    for (int a = 0; a < 3; a++)
+        for (int b = 0; b < 4; b++)
+            for (int c = 0; c < 16; c++) rv_uni(m->lam_hi[a][b][c]);
+    for (int a = 0; a < 3; a++)
+        for (int b = 0; b < 16; b++) rv_uni(m->lam_lo[a][b]);
+    for (int a = 0; a < 4; a++)
+        for (int b = 0; b < 4; b++) rv_uni(m->lit_hi[a][b]);
+    for (int a = 0; a < 4; a++)
+        for (int b = 0; b < 4; b++)
+            for (int c = 0; c < 16; c++) rv_uni(m->lit_lo[a][b][c]);
+    for (int a = 0; a < 4; a++) {
+        rv_uni(m->rep_short[a]); rv_uni(m->rep_r1[a]); rv_uni(m->rep_r2[a]);
     }
-    *allzero = az;
-    if (az && n > (size_t)LZRAVEN_SCOPE_MAX) {
-        snprintf(err, errcap, "zeros N=%zu beyond proto scope %d",
-                 n, LZRAVEN_SCOPE_MAX);
-        return -1;
-    }
-    if (az && n > RV_RAW_MAX) {
-        /* all-zero past the raw-store limit: framed template payload */
-        *payn = RV_PAY44_LEN;
-        *store = 0;
-    } else {
-        /* raw store: all-zero n <= RV_RAW_MAX, any non-zero slice
-         * (n >= 64 non-zero is STORED-GUESS, proto gap kept loud:
-         * byte-identical iff the oracle stores this input).
-         * Boundary (clean6 bed Q1 + lane probe2, CT stream vs C
-         * harness, sizes 0..2000): match iff n < 64, all-zero
-         * 64..820, or the oracle itself stores the slice (random
-         * 64..2000, text-64). Non-zero n >= 64 that the oracle
-         * compresses (byte/period repeats, text >= 100, mixed
-         * random/zero halves, structured AAR inners: 217B inner ->
-         * 168B oracle stream, plen 152 store=0) mismatches: no
-         * framed attempt is made here (payn = n), so the wrap
-         * 15/16 rule can only store raw. Closing this class needs
-         * the general match/bitstream encoder, not a disposition
-         * tweak; forcing the stored payload into a frame would
-         * break the pinned random/greet stored cells. */
-        *payn = n;
-        *store = 1;
-    }
-    /* f3 packs payn*4096+store into u32 (emit_stream_into); refuse
-     * payn values that would truncate there instead of emitting a
-     * header with wrapped size bits. */
-    if (*payn > (UINT32_MAX - (size_t)*store) / 4096) {
-        snprintf(err, errcap, "lzraven: slice %zu too large for f3 field",
-                 *payn);
-        return -1;
-    }
-    return 0;
+    rv_uni(m->rep_e10); rv_uni(m->rep_e14);
+    for (int a = 0; a < 7; a++)
+        for (int b = 0; b < 4; b++) rv_uni(m->mat_r1[a][b]);
+    for (int a = 0; a < 4; a++) rv_uni(m->mat_r2[a]);
+    rv_uni(m->mat_e10); rv_uni(m->mat_e14);
+    for (int a = 0; a < 7; a++)
+        for (int b = 0; b < 2; b++) rv_uni(m->dist[a][b]);
+    m->rep[0] = m->rep[1] = m->rep[2] = m->rep[3] = 1;
+    m->state = 0;
 }
 
-/* Write one framed stream into o (caller sized it via disposition).
+/* sym/bit costs: -log2(f/16384), table over f in [0..16384]. */
+static double rv_cost_tab[16385];
+static pthread_once_t rv_cost_once = PTHREAD_ONCE_INIT;
+static void rv_cost_init(void) {
+    rv_cost_tab[0] = INFINITY;
+    for (int f = 1; f <= 16384; f++)
+        rv_cost_tab[f] = -log2((double)f / 16384.0);
+}
+static double rv_symcost(const uint16_t cdf[16], int sym) {
+    int f = cdf[sym] - (sym ? cdf[sym - 1] : 0);
+    if (f < 0) f = 0;
+    if (f > 16384) f = 16384;
+    return rv_cost_tab[f];
+}
+static double rv_bitcost(int p, int sym) {
+    int f = sym ? 16384 - p : p;
+    if (f < 0) f = 0;
+    if (f > 16384) f = 16384;
+    return rv_cost_tab[f];
+}
+
+/* floor div by 2^r (matches decoder-side arithmetic shift). */
+static int rv_fshift(int d, int r) {
+    if (d >= 0) return d >> r;
+    return -(((-d) + ((1 << r) - 1)) >> r);
+}
+static void rv_upd_sym16(uint16_t cdf[16], int rate, int sym) {
+    int x = sym ? cdf[sym - 1] : 0;
+    int bias = (1 << rate) - 1;
+    for (int j = 0; j < 16; j++) {
+        int t = cdf[j] > x ? (15904 + 32 * j + bias) : 32 * (j + 1);
+        cdf[j] = (uint16_t)(cdf[j] + rv_fshift(t - cdf[j], rate));
+    }
+}
+static void rv_upd_bit1(RvModel *m, int st, int ps, int sym) {
+    int p = m->is_match[st][ps];
+    if (sym == 0) p = p + ((16384 - p) >> 5);
+    else p = p - (p >> 5);
+    m->is_match[st][ps] = (uint16_t)p;
+}
+
+/* v in [0..330] -> ladder decomposition.  mode: s1 itself;
+ * e10 used when s1==10, e14/r2 when s1==14, r2 when 11..13. */
+static void rv_ladder_enc(int v, int *s1, int *e10, int *e14, int *r2) {
+    *e10 = *e14 = *r2 = 0;
+    if (v <= 9) *s1 = v;
+    else if (v <= 25) { *s1 = 10; *e10 = v - 10; }
+    else if (v <= 41) { *s1 = 11; *r2 = v - 26; }
+    else if (v <= 57) { *s1 = 12; *r2 = v - 42; }
+    else if (v <= 73) { *s1 = 13; *r2 = v - 58; }
+    else if (v <= 329) {
+        int h = 14 + (v - 74) / 16;
+        *s1 = 14; *e14 = h - 14; *r2 = (v - 74) % 16;
+    } else *s1 = 15;
+}
+static double rv_ladder_cost(const uint16_t r1[16], const uint16_t e10[16],
+                             const uint16_t e14[16], const uint16_t r2[16],
+                             int v) {
+    int s1, e1, e4, r2v;
+    rv_ladder_enc(v, &s1, &e1, &e4, &r2v);
+    double c = rv_symcost(r1, s1);
+    if (s1 == 10) c += rv_symcost(e10, e1);
+    else if (s1 == 14) c += rv_symcost(e14, e4) + rv_symcost(r2, r2v);
+    else if (s1 >= 11 && s1 <= 13) c += rv_symcost(r2, r2v);
+    return c;
+}
+static void rv_dist_enc(int32_t d, int *c, int *s1, int *s2,
+                        int *extra, int *kk) {
+    if (d <= 256) {
+        int t = d - 1;
+        *c = 0; *s1 = t >> 4; *s2 = t & 15; *extra = 0; *kk = 0;
+        return;
+    }
+    int t = d - 1;
+    int B = 0;
+    for (int x = t; x; x >>= 1) B++;
+    int k = B - 5;
+    int H = t >> (k + 2);
+    *c = k / 4;
+    *s1 = ((k % 4) << 2) | (H - 4);
+    *s2 = t & 15;
+    *extra = (t >> 4) & ((1 << (k - 2)) - 1);
+    *kk = k;
+}
+
+/* tokens and forward-sim ops (kind: 0 lit, 1 rep1, 2 newmatch,
+ * 3 repmatch; op kind: 0 bypass, 1 sym16, 2 bit1) */
+enum { RV_LIT = 0, RV_REP1 = 1, RV_NEW = 2, RV_REP = 3 };
+typedef struct {
+    int32_t dist;
+    int32_t len;
+    uint8_t kind;
+    uint8_t cmd;
+    uint8_t idx;
+    uint8_t byte;
+} RvTok;
+typedef struct {
+    uint32_t f;
+    uint32_t lo;
+    uint32_t sym;
+    uint8_t lane;
+    uint8_t kind;
+    uint8_t rate;
+} RvOp;
+typedef struct {
+    RvOp *p;
+    size_t len, cap;
+    unsigned lane_ctr;
+    int oom;
+} RvOps;
+
+static void rv_op_push(RvOps *o, const RvOp *op) {
+    if (!o) return;
+    if (o->len == o->cap) {
+        size_t nc = o->cap ? o->cap * 2 : 1024;
+        RvOp *np = realloc(o->p, nc * sizeof *np);
+        if (!np) { o->oom = 1; return; }
+        o->p = np; o->cap = nc;
+    }
+    o->p[o->len++] = *op;
+}
+static void rv_sim_sym16(RvModel *m, RvOps *o, uint16_t cdf[16], int rate,
+                         int sym) {
+    if (o && !o->oom) {
+        RvOp op;
+        op.lo = sym ? cdf[sym - 1] : 0;
+        op.f = cdf[sym] - op.lo;
+        op.sym = (uint32_t)sym;
+        op.lane = (uint8_t)(o->lane_ctr++ & 7);
+        op.kind = 1; op.rate = (uint8_t)rate;
+        rv_op_push(o, &op);
+    }
+    rv_upd_sym16(cdf, rate, sym);
+    (void)m;
+}
+static void rv_sim_bit1(RvModel *m, RvOps *o, int st, int ps, int sym) {
+    if (o && !o->oom) {
+        int p = m->is_match[st][ps];
+        RvOp op;
+        op.f = sym ? (uint32_t)(16384 - p) : (uint32_t)p;
+        op.lo = sym ? (uint32_t)p : 0;
+        op.sym = (uint32_t)sym;
+        op.lane = (uint8_t)(o->lane_ctr++ & 7);
+        op.kind = 2; op.rate = 0;
+        rv_op_push(o, &op);
+    }
+    rv_upd_bit1(m, st, ps, sym);
+}
+static void rv_sim_bypass(RvOps *o, uint32_t sym, int rate) {
+    if (o && !o->oom) {
+        RvOp op;
+        op.f = 0; op.lo = 0; op.sym = sym;
+        op.lane = (uint8_t)(o->lane_ctr++ & 7);
+        op.kind = 0; op.rate = (uint8_t)rate;
+        rv_op_push(o, &op);
+    }
+}
+static void rv_sim_ladder(RvModel *m, RvOps *o, uint16_t r1[16],
+                          uint16_t e10[16], uint16_t e14[16],
+                          uint16_t r2[16], int v) {
+    int s1, e1, e4, r2v;
+    rv_ladder_enc(v, &s1, &e1, &e4, &r2v);
+    rv_sim_sym16(m, o, r1, 6, s1);
+    if (s1 == 10) rv_sim_sym16(m, o, e10, 6, e1);
+    else if (s1 == 14) {
+        rv_sim_sym16(m, o, e14, 6, e4);
+        rv_sim_sym16(m, o, r2, 6, r2v);
+    } else if (s1 >= 11 && s1 <= 13) rv_sim_sym16(m, o, r2, 6, r2v);
+}
+/* apply one token to model m (recording ops when o!=NULL) */
+static void rv_apply(RvModel *m, RvOps *o, const RvTok *t,
+                     const uint8_t *d, int32_t pos) {
+    int st = m->state;
+    int ps = (int)(pos & 3);
+    if (t->kind == RV_LIT) {
+        rv_sim_bit1(m, o, st, ps, 1);
+        int hi = t->byte >> 4, lo = t->byte & 15;
+        int prev2 = d[pos - 1] >> 6;
+        int lc = kLamCtx[st];
+        if (lc >= 3) {
+            rv_sim_sym16(m, o, m->lit_hi[ps][prev2], 7, hi);
+            rv_sim_sym16(m, o, m->lit_lo[ps][prev2][hi], 7, lo);
+        } else {
+            int mb = d[pos - m->rep[0]];
+            rv_sim_sym16(m, o, m->lam_hi[lc][prev2][mb >> 4], 6, hi);
+            if (hi == (mb >> 4))
+                rv_sim_sym16(m, o, m->lam_lo[lc][mb & 15], 6, lo);
+            else
+                rv_sim_sym16(m, o, m->lit_lo[ps][prev2][hi], 7, lo);
+        }
+        m->state = kLitNext[st];
+    } else if (t->kind == RV_REP1) {
+        rv_sim_bit1(m, o, st, ps, 0);
+        rv_sim_sym16(m, o, m->cmd[st], 6, 7);
+        m->state = st <= 8 ? 9 : 12;
+    } else if (t->kind == RV_NEW) {
+        int c = t->cmd, s1, s2, extra, kk;
+        rv_sim_bit1(m, o, st, ps, 0);
+        rv_sim_sym16(m, o, m->cmd[st], 6, c);
+        rv_sim_ladder(m, o, m->mat_r1[c][ps], m->mat_e10, m->mat_e14,
+                      m->mat_r2[ps], t->len - 2);
+        rv_dist_enc(t->dist, &c, &s1, &s2, &extra, &kk);
+        rv_sim_sym16(m, o, m->dist[t->cmd][0], 7, s1);
+        rv_sim_sym16(m, o, m->dist[t->cmd][1], 7, s2);
+        if (t->cmd >= 1) rv_sim_bypass(o, (uint32_t)extra, kk - 2);
+        m->rep[3] = m->rep[2]; m->rep[2] = m->rep[1];
+        m->rep[1] = m->rep[0]; m->rep[0] = t->dist;
+        m->state = st <= 8 ? 11 : 13;
+    } else {
+        int c = t->cmd;
+        rv_sim_bit1(m, o, st, ps, 0);
+        rv_sim_sym16(m, o, m->cmd[st], 6, c);
+        if (c <= 11) rv_sim_sym16(m, o, m->rep_short[ps], 6, t->len - 2);
+        else rv_sim_ladder(m, o, m->rep_r1[ps], m->rep_e10, m->rep_e14,
+                           m->rep_r2[ps], t->len - 18);
+        int idx = t->idx;
+        int32_t dd = m->rep[idx];
+        for (int j = idx; j >= 1; j--) m->rep[j] = m->rep[j - 1];
+        m->rep[0] = dd;
+        m->state = st <= 8 ? 10 : 12;
+    }
+}
+
+/* --- finder: gram4 hash chains over the whole slice --- */
+#define RV_HEADSIZE 262144u
+#define RV_HEADMASK (RV_HEADSIZE - 1u)
+typedef struct {
+    int32_t *prev;  /* gram4 chain prev, size n */
+    int32_t *heads; /* gram4 online heads (latest inserted per bucket) */
+    int32_t *prev2; /* gram2 chain prev, size n (src>=4 only) */
+    int32_t *heads2; /* gram2 online heads, 65536 buckets by gram value */
+    size_t n;
+} RvOcc;
+
+static uint32_t rv_rd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static uint32_t rv_hash32(uint32_t x) {
+    x *= 0x9E3779B1u;
+    return x ^ (x >> 16);
+}
+static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
+    occ->n = n;
+    occ->prev = malloc(n * sizeof(int32_t));
+    occ->heads = malloc(RV_HEADSIZE * sizeof(int32_t));
+    occ->prev2 = malloc(n * sizeof(int32_t));
+    occ->heads2 = malloc(65536 * sizeof(int32_t));
+    if (!occ->prev || !occ->heads || !occ->prev2 || !occ->heads2) return -1;
+    memset(occ->heads, 0xFF, RV_HEADSIZE * sizeof(int32_t));
+    memset(occ->heads2, 0xFF, 65536 * sizeof(int32_t));
+    for (size_t i = 0; i < n; i++) {
+        occ->prev[i] = -1;
+        occ->prev2[i] = -1;
+    }
+    if (n >= 4) {
+        /* prev chains per bucket, ascending insertion order */
+        for (size_t p = 0; p + 4 <= n; p++) {
+            if (p >= 1 && p <= 3) continue;
+            uint32_t b = rv_hash32(rv_rd32(d + p)) & RV_HEADMASK;
+            occ->prev[p] = occ->heads[b];
+            occ->heads[b] = (int32_t)p;
+        }
+    }
+    if (n >= 6) {
+        for (size_t p = 4; p + 2 <= n; p++) {
+            uint32_t g = ((uint32_t)d[p] << 8) | d[p + 1];
+            occ->prev2[p] = occ->heads2[g];
+            occ->heads2[g] = (int32_t)p;
+        }
+    }
+    memset(occ->heads, 0xFF, RV_HEADSIZE * sizeof(int32_t));
+    memset(occ->heads2, 0xFF, 65536 * sizeof(int32_t));
+    return 0;
+}
+static void rv_occ_free(RvOcc *occ) {
+    free(occ->prev);
+    free(occ->heads);
+    free(occ->prev2);
+    free(occ->heads2);
+    occ->prev = occ->heads = occ->prev2 = occ->heads2 = NULL;
+}
+/* online finder state: heads hold latest inserted position < sweep.
+ * Insert rules mirror the offline index: gram4 positions {0} U [4..],
+ * gram2 positions [4..].  Callers query at pos before inserting pos. */
+static void rv_find_insert(RvOcc *occ, const uint8_t *d, int32_t pos) {
+    size_t n = occ->n;
+    if ((pos == 0 || pos >= 4) && (size_t)pos + 4 <= n) {
+        uint32_t b = rv_hash32(rv_rd32(d + pos)) & RV_HEADMASK;
+        occ->heads[b] = pos;
+    }
+    if (pos >= 4 && (size_t)pos + 2 <= n) {
+        uint32_t g = ((uint32_t)d[pos] << 8) | d[pos + 1];
+        occ->heads2[g] = pos;
+    }
+}
+static void rv_find_reset(RvOcc *occ, const uint8_t *d, int32_t upto) {
+    memset(occ->heads, 0xFF, RV_HEADSIZE * sizeof(int32_t));
+    memset(occ->heads2, 0xFF, 65536 * sizeof(int32_t));
+    for (int32_t p = 0; p < upto; p++) rv_find_insert(occ, d, p);
+}
+/* gram2 chain walk: see rv_gram2_dist after rv_mlen below. */
+static int rv_mlen(const uint8_t *d, int32_t pos, int32_t dist, int32_t cap,
+                   int32_t endpos) {
+    int32_t lim = cap < endpos - pos ? cap : endpos - pos;
+    int32_t l = 0;
+    while (l < lim && d[pos + l] == d[pos + l - dist]) l++;
+    return l;
+}
+/* gram2 chain walk (online heads, src>=4): nearest-first, stop
+ * at first len>=10 else longest (nearest on tie).  Dist or -1. */
+static int32_t rv_gram2_dist(const RvOcc *occ, const uint8_t *d,
+                             int32_t pos, int32_t endpos) {
+    uint32_t g = ((uint32_t)d[pos] << 8) | d[pos + 1];
+    int32_t p0 = occ->heads2[g];
+    int32_t bestd = -1;
+    int bestl = 0;
+    int steps = 0;
+    while (p0 >= 4 && steps < 4096) {
+        steps++;
+        int32_t nxt = occ->prev2[p0];
+        int32_t dist = pos - p0;
+        int l = rv_mlen(d, pos, dist, 332, endpos);
+        if (l >= 10) return dist;
+        if (l > bestl) { bestl = l; bestd = dist; }
+        p0 = nxt;
+    }
+    return bestd;
+}
+/* gram4 chain walk: nearest-first; stop at first len>=10, else
+ * longest seen (nearest on tie).  Returns dist or -1. */
+static int32_t rv_gram4_dist(const RvOcc *occ, const uint8_t *d,
+                             int32_t pos, int32_t endpos) {
+    uint32_t key = rv_rd32(d + pos);
+    int32_t p0 = occ->heads[rv_hash32(key) & RV_HEADMASK];
+    int32_t bestd = -1;
+    int bestl = 0;
+    int steps = 0;
+    while (p0 >= 0 && steps < 4096) {
+        steps++;
+        int32_t nxt = occ->prev[p0];
+        if (p0 < pos && rv_rd32(d + p0) == key &&
+            !(p0 == 0 && pos > 65536)) {
+            int32_t dist = pos - p0;
+            int l = rv_mlen(d, pos, dist, 332, endpos);
+            if (l >= 10) return dist;
+            if (l > bestl) { bestl = l; bestd = dist; }
+        }
+        p0 = nxt;
+    }
+    return bestd;
+}
+
+/* --- forward DP (maxlen tokens, snapshot ring) --- */
+#define RV_RING 512
+typedef struct {
+    int32_t prev;
+    RvTok tok;
+} RvBack;
+typedef struct {
+    int32_t endpos;
+    int32_t fs;
+    double *dp;
+    RvBack *back;
+    RvModel *ring;
+} RvDpCtx;
+
+static void rv_relax(RvDpCtx *cx, const uint8_t *d, int32_t pos,
+                     const RvModel *m, const RvTok *t, double cost) {
+    int32_t ln = (t->kind == RV_LIT || t->kind == RV_REP1) ? 1 : t->len;
+    int32_t np = pos + ln;
+    if (np > cx->endpos) return;
+    double nc = cx->dp[pos - cx->fs] + cost;
+    double *slot = &cx->dp[np - cx->fs];
+    if (nc < *slot - 1e-12) {
+        *slot = nc;
+        cx->back[np - cx->fs].prev = pos;
+        cx->back[np - cx->fs].tok = *t;
+        RvModel *snap = &cx->ring[(size_t)np & (RV_RING - 1)];
+        *snap = *m;
+        rv_apply(snap, NULL, t, d, pos);
+    }
+}
+static int rv_in_rep(const RvModel *m, int32_t dist) {
+    return m->rep[0] == dist || m->rep[1] == dist ||
+           m->rep[2] == dist || m->rep[3] == dist;
+}
+static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
+                          int32_t pos, const RvModel *m) {
+    int ps = (int)(pos & 3);
+    int st = m->state;
+    /* literal */
+    {
+        uint8_t byte = d[pos];
+        int hi = byte >> 4, lo = byte & 15;
+        int prev2 = d[pos - 1] >> 6;
+        int lc = kLamCtx[st];
+        double c = rv_bitcost(m->is_match[st][ps], 1);
+        if (lc >= 3) {
+            c += rv_symcost(m->lit_hi[ps][prev2], hi);
+            c += rv_symcost(m->lit_lo[ps][prev2][hi], lo);
+        } else {
+            int mb = d[pos - m->rep[0]];
+            c += rv_symcost(m->lam_hi[lc][prev2][mb >> 4], hi);
+            if (hi == (mb >> 4))
+                c += rv_symcost(m->lam_lo[lc][mb & 15], lo);
+            else
+                c += rv_symcost(m->lit_lo[ps][prev2][hi], lo);
+        }
+        RvTok t = {0};
+        t.kind = RV_LIT; t.byte = byte; t.len = 1;
+        rv_relax(cx, d, pos, m, &t, c);
+    }
+    /* rep1 */
+    if (m->rep[0] <= pos && d[pos] == d[pos - m->rep[0]]) {
+        double c = rv_bitcost(m->is_match[st][ps], 0) +
+                   rv_symcost(m->cmd[st], 7);
+        RvTok t = {0};
+        t.kind = RV_REP1; t.cmd = 7; t.len = 1; t.dist = m->rep[0];
+        rv_relax(cx, d, pos, m, &t, c);
+    }
+    /* rep matches, maxlen */
+    for (int idx = 0; idx < 4; idx++) {
+        int32_t dist = m->rep[idx];
+        if (dist > pos) continue;
+        int l = rv_mlen(d, pos, dist, 348, cx->endpos);
+        if (l < 2) continue;
+        RvTok t = {0};
+        t.kind = RV_REP; t.idx = (uint8_t)idx; t.dist = dist; t.len = l;
+        double c;
+        if (l <= 17) {
+            t.cmd = (uint8_t)(8 + idx);
+            c = rv_bitcost(m->is_match[st][ps], 0) +
+                rv_symcost(m->cmd[st], t.cmd) +
+                rv_symcost(m->rep_short[ps], l - 2);
+        } else {
+            t.cmd = (uint8_t)(12 + idx);
+            c = rv_bitcost(m->is_match[st][ps], 0) +
+                rv_symcost(m->cmd[st], t.cmd) +
+                rv_ladder_cost(m->rep_r1[ps], m->rep_e10, m->rep_e14,
+                               m->rep_r2[ps], l - 18);
+        }
+        rv_relax(cx, d, pos, m, &t, c);
+    }
+    /* new matches: gram4 walk + gram2 walk (src>=4) */
+    int32_t gw = rv_gram4_dist(occ, d, pos, cx->endpos);
+    if (gw >= 0 && !rv_in_rep(m, gw)) {
+        int l = rv_mlen(d, pos, gw, 332, cx->endpos);
+        if (l >= 2) {
+            int cc, s1, s2, extra, kk;
+            rv_dist_enc(gw, &cc, &s1, &s2, &extra, &kk);
+            double c = rv_bitcost(m->is_match[st][ps], 0) +
+                       rv_symcost(m->cmd[st], cc) +
+                       rv_symcost(m->dist[cc][0], s1) +
+                       rv_symcost(m->dist[cc][1], s2) +
+                       (cc >= 1 ? (double)(kk - 2) : 0.0) +
+                       rv_ladder_cost(m->mat_r1[cc][ps], m->mat_e10,
+                                      m->mat_e14, m->mat_r2[ps], l - 2);
+            RvTok t = {0};
+            t.kind = RV_NEW; t.cmd = (uint8_t)cc; t.dist = gw; t.len = l;
+            rv_relax(cx, d, pos, m, &t, c);
+        }
+    }
+    {
+        /* gram2-walk candidate (src>=4; short matches) */
+        int32_t dist = rv_gram2_dist(occ, d, pos, cx->endpos);
+        if (dist >= 0) {
+            if (dist != gw && !rv_in_rep(m, dist)) {
+                int l = rv_mlen(d, pos, dist, 332, cx->endpos);
+                if (l >= 2) {
+                    int cc, s1, s2, extra, kk;
+                    rv_dist_enc(dist, &cc, &s1, &s2, &extra, &kk);
+                    double c = rv_bitcost(m->is_match[st][ps], 0) +
+                               rv_symcost(m->cmd[st], cc) +
+                               rv_symcost(m->dist[cc][0], s1) +
+                               rv_symcost(m->dist[cc][1], s2) +
+                               (cc >= 1 ? (double)(kk - 2) : 0.0) +
+                               rv_ladder_cost(m->mat_r1[cc][ps],
+                                              m->mat_e10, m->mat_e14,
+                                              m->mat_r2[ps], l - 2);
+                    RvTok t = {0};
+                    t.kind = RV_NEW; t.cmd = (uint8_t)cc;
+                    t.dist = dist; t.len = l;
+                    rv_relax(cx, d, pos, m, &t, c);
+                }
+            }
+        }
+    }
+}
+
+/* --- reverse ANS encode of one frame's ops --- */
+typedef struct {
+    uint32_t *p;
+    size_t len, cap;
+} RvU32Vec;
+static int rv_u32_push(RvU32Vec *v, uint32_t x) {
+    if (v->len == v->cap) {
+        size_t nc = v->cap ? v->cap * 2 : 4096;
+        uint32_t *np = realloc(v->p, nc * sizeof *np);
+        if (!np) return -1;
+        v->p = np; v->cap = nc;
+    }
+    v->p[v->len++] = x;
+    return 0;
+}
+static uint64_t rv_thr_of(const RvOp *op) {
+    if (op->kind == 0) {
+        int n = op->rate;
+        return n >= 32 ? 1u : (1ULL << (32 - n));
+    }
+    return (uint64_t)op->f << 18;
+}
+static int rv_rev_bypass(uint64_t st[8], RvU32Vec *em, int lane,
+                         uint32_t sym, int n) {
+    RvOp op;
+    op.kind = 0; op.rate = (uint8_t)n; op.f = 0; op.lo = 0; op.sym = sym;
+    if ((st[lane] >> 32) >= rv_thr_of(&op)) {
+        if (rv_u32_push(em, (uint32_t)st[lane])) return -1;
+        st[lane] >>= 32;
+    }
+    if (n >= 32) st[lane] = (st[lane] << 32) | sym;
+    else if (n > 0) st[lane] = (st[lane] << n) | sym;
+    return 0;
+}
+/* reverse ops + prologue; tail = last 32 raw bytes of chunk.
+ * Returns malloc'd payload (plen bytes) or NULL on failure. */
+static uint8_t *rv_reverse_encode(const RvOps *ops,
+                                  const uint8_t *tail32, int k,
+                                  uint32_t vb, size_t *plen) {
+    uint64_t st[8];
+    uint64_t seeded[8];
+    RvU32Vec em = {0};
+    for (int i = 0; i < 8; i++)
+        st[i] = (1ULL << 32) | rv_rd32(tail32 + 4 * i);
+    for (size_t ii = ops->len; ii-- > 0;) {
+        const RvOp *op = &ops->p[ii];
+        int lane = op->lane;
+        if ((st[lane] >> 32) >= rv_thr_of(op)) {
+            if (rv_u32_push(&em, (uint32_t)st[lane])) goto oom;
+            st[lane] >>= 32;
+        }
+        if (op->kind == 0) {
+            int n = op->rate;
+            if (n >= 32) st[lane] = (st[lane] << 32) | op->sym;
+            else if (n > 0) st[lane] = (st[lane] << n) | op->sym;
+        } else {
+            uint64_t x = st[lane];
+            st[lane] = ((x / op->f) << 14) | (op->lo + (x % op->f));
+        }
+    }
+    for (int i = 2; i < 8; i++) seeded[i] = st[i];
+    if (k > 0 && rv_rev_bypass(st, &em, 1, vb, k)) goto oom;
+    seeded[1] = st[1];
+    if (rv_rev_bypass(st, &em, 0, (uint32_t)k, 5)) goto oom;
+    for (int i = 7; i >= 1; i--) {
+        uint64_t sd = seeded[i];
+        uint32_t hiv = (uint32_t)(sd >> 32);
+        if (hiv == 0) { free(em.p); return NULL; }
+        int e = 31 - __builtin_clz(hiv);
+        uint32_t hb = hiv - (1u << e);
+        if (rv_rev_bypass(st, &em, 0, hb, e)) goto oom;
+        if (rv_rev_bypass(st, &em, 0, (uint32_t)e, 5)) goto oom;
+        if (rv_rev_bypass(st, &em, 0, (uint32_t)sd, 32)) goto oom;
+    }
+    {
+        size_t nw = em.len + 2;
+        uint8_t *out = malloc(nw * 4);
+        if (!out) goto oom;
+        uint32_t w0 = (uint32_t)(st[0] >> 32);
+        uint32_t w1 = (uint32_t)st[0];
+        memcpy(out, &w0, 4);
+        memcpy(out + 4, &w1, 4);
+        for (size_t i = 0; i < em.len; i++) {
+            uint32_t w = em.p[em.len - 1 - i];
+            memcpy(out + 8 + 4 * i, &w, 4);
+        }
+        free(em.p);
+        *plen = nw * 4;
+        return out;
+    }
+oom:
+    free(em.p);
+    return NULL;
+}
+
+/* token list node (forward order after reconstruction) */
+typedef struct {
+    int32_t pos;
+    RvTok tok;
+} RvTokNode;
+
+/* forward DP parse of one frame (snapshot-cost DP: candidates
+ * costed from the best-path model snapshot at each position).
+ * On success the out params hold the malloc'd token list
+ * (forward order).  Returns 0/-1. */
+static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
+                       int32_t chunk, const RvModel *m_in,
+                       RvTokNode **out, size_t *cnt_out) {
+    int32_t endpos = fs + chunk - 32;
+    int32_t startpos = fs == 0 ? 1 : fs;
+    size_t span = (size_t)(endpos - fs) + 1;
+    double *dp = malloc(span * sizeof(double));
+    RvBack *back = calloc(span, sizeof(RvBack));
+    RvModel *ring = malloc(RV_RING * sizeof(RvModel));
+    RvTokNode *nodes = NULL;
+    int rc = -1;
+    if (!dp || !back || !ring) goto done;
+    for (size_t i = 0; i < span; i++) dp[i] = INFINITY;
+    {
+        RvDpCtx cx;
+        cx.endpos = endpos; cx.fs = fs; cx.dp = dp; cx.back = back;
+        cx.ring = ring;
+        dp[startpos - fs] = 0.0;
+        ring[(size_t)startpos & (RV_RING - 1)] = *m_in;
+        rv_find_reset(occ, d, fs);
+        for (int32_t p = (fs == 0 ? 0 : fs); p < startpos; p++)
+            rv_find_insert(occ, d, p);
+        for (int32_t pos = startpos; pos < endpos; pos++) {
+            if (dp[pos - fs] == INFINITY) {
+                rv_find_insert(occ, d, pos);
+                continue;
+            }
+            const RvModel *m = &ring[(size_t)pos & (RV_RING - 1)];
+            rv_candidates(&cx, occ, d, pos, m);
+            rv_find_insert(occ, d, pos);
+        }
+    }
+    if (dp[endpos - fs] == INFINITY) goto done;
+    {
+        size_t cap = 1024, cnt = 0;
+        nodes = malloc(cap * sizeof *nodes);
+        if (!nodes) goto done;
+        int32_t p = endpos;
+        while (p > startpos) {
+            if (cnt == cap) {
+                cap *= 2;
+                RvTokNode *nn = realloc(nodes, cap * sizeof *nn);
+                if (!nn) goto done;
+                nodes = nn;
+            }
+            nodes[cnt].tok = back[p - fs].tok;
+            nodes[cnt].pos = back[p - fs].prev;
+            cnt++;
+            p = back[p - fs].prev;
+        }
+        for (size_t i = 0; i < cnt / 2; i++) {
+            RvTokNode tmp = nodes[i];
+            nodes[i] = nodes[cnt - 1 - i];
+            nodes[cnt - 1 - i] = tmp;
+        }
+        *out = nodes;
+        *cnt_out = cnt;
+        nodes = NULL;
+        rc = 0;
+    }
+done:
+    free(dp);
+    free(back);
+    free(ring);
+    free(nodes);
+    return rc;
+}
+
+/* forward-sim + validate + reverse-encode one token list.
+ * Validation: every match token must really match the data at its
+ * position under the simulated rep stack (defensive; snapshot-DP
+ * tokens are valid by construction).
+ * Returns payload or NULL (invalid/OOM); *m_out set on success. */
+static uint8_t *rv_sim_encode(const RvTokNode *nodes, size_t cnt,
+                              const uint8_t *d, int32_t fs, int32_t chunk,
+                              const RvModel *m_in, int32_t prev_size,
+                              RvModel *m_out, size_t *plen) {
+    int32_t endpos = fs + chunk - 32;
+    RvOps ops = {0};
+    uint8_t *payload = NULL;
+    int32_t delta = chunk - prev_size;
+    uint32_t value = delta >= 0 ? (uint32_t)(delta << 1)
+                                 : (uint32_t)(((-delta) << 1) - 1);
+    int k = 0;
+    if (value > 0) {
+        uint32_t v1 = value + 1;
+        while (v1 >>= 1) k++;
+    }
+    uint32_t vb = k ? value - ((1u << k) - 1u) : 0;
+    *m_out = *m_in;
+    ops.lane_ctr = k ? 2 : 1;
+    if (fs == 0) rv_sim_bypass(&ops, d[0], 8);
+    for (size_t i = 0; i < cnt && !ops.oom; i++) {
+        const RvTokNode *nd = &nodes[i];
+        int32_t pos = nd->pos;
+        const RvTok *t = &nd->tok;
+        if (t->kind == RV_REP) {
+            int32_t dd = m_out->rep[t->idx];
+            if (dd > pos || rv_mlen(d, pos, dd, 348, endpos) < t->len)
+                goto done;
+        } else if (t->kind == RV_REP1) {
+            if (m_out->rep[0] > pos || d[pos] != d[pos - m_out->rep[0]])
+                goto done;
+        } else if (t->kind == RV_NEW) {
+            if (rv_mlen(d, pos, t->dist, 332, endpos) < t->len)
+                goto done;
+        }
+        rv_apply(m_out, &ops, t, d, pos);
+    }
+    if (!ops.oom)
+        payload = rv_reverse_encode(&ops, d + fs + chunk - 32, k, vb, plen);
+done:
+    free(ops.p);
+    return payload;
+}
+
+/* DP-parse + encode one frame chunk [fs, fs+chunk).
+ * Forward snapshot DP (path snapshots in a ring; the finder heads
+ * are maintained online as the sweep advances).  On success
+ * returns payload (malloc'd, *plen) and sets *m_out; NULL on
+ * failure (caller stores the chunk raw; model unchanged). */
+static uint8_t *rv_encode_frame(const uint8_t *d, RvOcc *occ,
+                                int32_t fs, int32_t chunk,
+                                const RvModel *m_in, int32_t prev_size,
+                                RvModel *m_out, size_t *plen) {
+    uint8_t *payload = NULL;
+    RvTokNode *nodes = NULL;
+    size_t cnt = 0;
+    if (rv_dp_parse(d, occ, fs, chunk, m_in, &nodes, &cnt) != 0)
+        return NULL;
+    payload = rv_sim_encode(nodes, cnt, d, fs, chunk, m_in, prev_size,
+                            m_out, plen);
+    free(nodes);
+    return payload;
+}
+
+/* growable byte buffer for the general stream */
+typedef struct {
+    uint8_t *p;
+    size_t len, cap;
+} RvBuf;
+static int rv_buf_put(RvBuf *b, const void *src, size_t n) {
+    if (b->len + n > b->cap) {
+        size_t nc = b->cap ? b->cap : 4096;
+        while (nc < b->len + n) nc *= 2;
+        uint8_t *np = realloc(b->p, nc);
+        if (!np) return -1;
+        b->p = np; b->cap = nc;
+    }
+    memcpy(b->p + b->len, src, n);
+    b->len += n;
+    return 0;
+}
+static int rv_buf_u32le(RvBuf *b, uint32_t v) {
+    uint8_t tmp[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16),
+                      (uint8_t)(v >> 24)};
+    return rv_buf_put(b, tmp, 4);
+}
+static int rv_append_stored(RvBuf *b, const uint8_t *chunk, size_t clen) {
+    if (rv_buf_u32le(b, (uint32_t)(clen << 12) | 1u)) return -1;
+    return rv_buf_put(b, chunk, clen);
+}
+
+/* general multi-frame stream for a non-zero slice (n>=64) */
+static uint8_t *rv_encode_general(const uint8_t *d, size_t n, size_t *on,
+                                  char *err, size_t errcap) {
+    RvOcc occ = {0};
+    RvModel model;
+    RvBuf buf = {0};
+    uint8_t *result = NULL;
+    pthread_once(&rv_cost_once, rv_cost_init);
+    if (rv_occ_build(&occ, d, n) != 0) {
+        snprintf(err, errcap, "lzraven: out of memory");
+        goto done;
+    }
+    rv_model_init(&model);
+    if (rv_buf_put(&buf, kMagic, 4) ||
+        rv_buf_u32le(&buf, f2_expected((uint64_t)n))) {
+        snprintf(err, errcap, "lzraven: out of memory");
+        goto done;
+    }
+    {
+        int32_t prev_size = 0;
+        for (size_t fs = 0; fs < n;) {
+            size_t chunk = n - fs > 524288 ? 524288 : n - fs;
+            int done_frame = 0;
+            if (chunk >= 64) {
+                RvModel m_out;
+                size_t plen = 0;
+                uint8_t *pay = rv_encode_frame(
+                    d, &occ, (int32_t)fs, (int32_t)chunk, &model,
+                    prev_size, &m_out, &plen);
+                if (pay) {
+                    if (plen < chunk) {
+                        if (rv_buf_u32le(&buf, (uint32_t)(plen << 12)) ||
+                            rv_buf_put(&buf, pay, plen)) {
+                            free(pay);
+                            snprintf(err, errcap,
+                                     "lzraven: out of memory");
+                            goto done;
+                        }
+                        model = m_out;
+                        prev_size = (int32_t)chunk;
+                        done_frame = 1;
+                    }
+                    free(pay);
+                }
+            }
+            if (!done_frame &&
+                rv_append_stored(&buf, d + fs, chunk)) {
+                snprintf(err, errcap, "lzraven: out of memory");
+                goto done;
+            }
+            fs += chunk;
+        }
+    }
+    if (rv_buf_put(&buf, kTrailer, 4)) {
+        snprintf(err, errcap, "lzraven: out of memory");
+        goto done;
+    }
+    result = buf.p;
+    buf.p = NULL;
+    *on = buf.len;
+done:
+    free(buf.p);
+    rv_occ_free(&occ);
+    return result;
+}
+
+/* Boundary map (wave7 perf7-P1, oracle ct/aa parity corpus):
+ * match iff n==0 (12B empty), n<64 (stored frame), all-zero
+ * 64..820 (template payload T0..T3), or a non-zero slice whose
+ * general framed encode lands byte-identical (compressed frames
+ * kept iff coded plen < chunk; else stored — random/greet/text-64
+ * cells store exactly as before).  Landed classes (aa dir parity):
+ * beds empty/one-empty/one-byte, random at all swept sizes,
+ * structured file content <=65B.  Remaining divergent classes
+ * (sizes/shas in the lane report): all-zero n>820 (refused here;
+ * oracle compresses — kept refusal to preserve the python-parity
+ * pinned cells); text-bearing inners (DP micro-divergences: the
+ * oracle parse is exact-cost cheaper by ~10b/stream on those);
+ * structured content >=100B (micro-diffs, and at >=64KiB ours
+ * compresses smaller — finder finds matches the oracle misses);
+ * long zero runs >=~5KiB at some alignments (snapshot split
+ * rep1+match vs oracle maximal match); second+ frames of purely
+ * repetitive 1MiB-class slices (same split class at frame
+ * starts); oracle match lengths shorter than maximal for a dist
+ * (decoy class: len4 where 10 available). */
+
+/* Write one framed stream into o (caller sized it).
  * n==0 writes the 12-byte empty stream. */
 static void emit_stream_into(uint8_t *o, const uint8_t *d, size_t n,
                              size_t payn, int store, int allzero) {
@@ -372,19 +1244,37 @@ static void emit_stream_into(uint8_t *o, const uint8_t *d, size_t n,
 
 uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
                                char *err, size_t errcap) {
-    size_t payn = 0;
-    int store = 0;
-    int allzero = 0;
-    if (slice_disposition(d, n, &payn, &store, &allzero, err, errcap) != 0)
-        return NULL;
-    size_t total = (n == 0) ? RV_HDR_LEN : RV_HDR_LEN + payn + RV_TRAILER_LEN;
-    uint8_t *o = malloc(total);
-    if (!o) {
-        snprintf(err, errcap, "lzraven: out of memory");
+    int allzero = 1;
+    for (size_t i = 0; i < n; i++) {
+        if (d[i]) { allzero = 0; break; }
+    }
+    if (allzero && n > (size_t)LZRAVEN_SCOPE_MAX) {
+        snprintf(err, errcap, "zeros N=%zu beyond proto scope %d",
+                 n, LZRAVEN_SCOPE_MAX);
         return NULL;
     }
-    emit_stream_into(o, d, n, payn, store, allzero);
-    *on = total;
-    return o;
+    if (n >= 64 && !allzero)
+        return rv_encode_general(d, n, on, err, errcap);
+    {
+        /* n==0 empty, n<64 stored, all-zero 64..820 template: the
+         * single-frame paths byte-identical to the proto encoder. */
+        size_t payn = (allzero && n > RV_RAW_MAX) ? RV_PAY44_LEN : n;
+        int store = (allzero && n > RV_RAW_MAX) ? 0 : 1;
+        if (payn > (UINT32_MAX - (size_t)store) / 4096) {
+            snprintf(err, errcap,
+                     "lzraven: slice %zu too large for f3 field", payn);
+            return NULL;
+        }
+        size_t total = (n == 0) ? RV_HDR_LEN
+                                : RV_HDR_LEN + payn + RV_TRAILER_LEN;
+        uint8_t *o = malloc(total);
+        if (!o) {
+            snprintf(err, errcap, "lzraven: out of memory");
+            return NULL;
+        }
+        emit_stream_into(o, d, n, payn, store, allzero);
+        *on = total;
+        return o;
+    }
 }
 
