@@ -67,15 +67,24 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
         raise ValueError("bad blocksize %r (want >=1)" % (blocksize,))
     chunks = []
     nblk = (len(inner) + blocksize - 1) // blocksize or 1
-
-    def BKT(b4):
-        return H(b4) >> 1
+    # Gram = LE u32 int of the 4 bytes (== int.from_bytes(slice) but no
+    # slice alloc); bucket = (H>>1) = ((v*K)&0xffffffff)>>21 exactly.
+    _unpackI = struct.Struct("<I").unpack_from
+    _unpackQ = struct.Struct("<Q").unpack_from
+    _iK = K
+    _ilen = len(inner)
 
     def lookup2(gpos, g=None):
-        # -> (occ|None, bucket, gram4); gram sliced once per call.
+        # -> (occ|None, bucket, gram_u32); gram read once per call.
         if g is None:
-            g = inner[gpos:gpos + 4]
-        bkt_h = BKT(g)
+            if gpos + 4 <= _ilen:
+                g = _unpackI(inner, gpos)[0]
+            else:
+                # Short gram at EOF: original bytes compare vs stored
+                # 4B grams never matches -> always miss (same bucket).
+                g = int.from_bytes(bytes(inner[gpos:gpos + 4]), "little")
+                return None, ((g * _iK) & 0xFFFFFFFF) >> 21, g
+        bkt_h = ((g * _iK) & 0xFFFFFFFF) >> 21
         bkt = table.get(bkt_h)
         if not bkt:
             return None, bkt_h, g
@@ -88,22 +97,32 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
         return lookup2(gpos)[0]
 
     def tput(gpos, gram):
-        b = BKT(gram)
+        # mirror (gram->occ, synced with table buckets on every
+        # insert/evict/refresh) decides presence in C; bucket lists
+        # keep LRU order for eviction. Grams distinct per bucket and
+        # bucket is a function of gram, so mirror==bucket membership.
+        b = ((gram * _iK) & 0xFFFFFFFF) >> 21
         bkt = table.get(b)
         if bkt is None:
             table[b] = [(gram, gpos)]
+            mirror[gram] = gpos
             return
-        for i, (gr, _oc) in enumerate(bkt):
-            if gr == gram:
-                del bkt[i]
-                bkt.append((gram, gpos))
-                return
+        _mo = mirror.get(gram)
+        if _mo is not None:
+            del bkt[bkt.index((gram, _mo))]
+            bkt.append((gram, gpos))
+            mirror[gram] = gpos
+            return
         bkt.append((gram, gpos))
+        mirror[gram] = gpos
         if len(bkt) > 5:
+            del mirror[bkt[0][0]]
             del bkt[0]
 
     for bi in range(nblk):
         table = {}
+        tget = table.get
+        mirror = {}
         bbase = bi * blocksize
         blen = min(blocksize, len(inner) - bbase)
         nchb = (blen + CHUNK - 1) // CHUNK or 1
@@ -127,39 +146,62 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
             out = bytearray()
             anchor = 0
             ip = 0
+            # Loop bounds precomputed (same predicates): ip+12<n entry
+            # gate; gpos+4<=BBOUND <=> ip<=n-126; anchor gate <=>
+            # anchor<=n-129 (anchors are chunk-relative like FBOUND).
+            _lend = n - 12
+            _ipbound = n - 126
+            _anchbound = n - 129
+            _seqpos = -1
+            _seqv = 0
 
             def put(gpos):
                 if ilim is not None and gpos >= ilim:
                     return
-                if gpos + 4 > len(inner):
+                if gpos + 4 > _ilen:
                     return
-                tput(gpos, bytes(inner[gpos:gpos + 4]))
+                tput(gpos, _unpackI(inner, gpos)[0])
 
-            while ip < n:
+            while ip < _lend:
                 gpos = base + ip
-                if ip + 12 >= n:
-                    break
                 occ = None
                 rseed = False
-                if gpos >= 16 and gpos + 4 <= BBOUND and \
-                        base + anchor + 4 <= FBOUND:
-                    occ = lookup(gpos)
-                    # rescan-path seed flag: main-table miss at
-                    # chunk start (before rescan below).
-                    rseed = occ is None and ip == 0 and bci >= 1
-                    # chunk-start tail rescan (miss-only): at ip==0 of
-                    # chunk bci>=1 with table miss, scan prev tail
-                    # offsets 4..8 nearest-first (range gpos-4..gpos-8)
-                    # for 4B match; offset-4 candidate included.
-                    # bed-derived (bis c2-pos0 needs c1-end-8; +1/-0).
-                    # block-relative: no rescan at block starts (mb).
-                    if rseed:
-                        _g = bytes(inner[gpos:gpos + 4])
-                        for _o in range(gpos - 4, gpos - 9, -1):
-                            if _o + 4 <= gpos and \
-                                    bytes(inner[_o:_o + 4]) == _g:
-                                occ = _o
-                                break
+                _looked = False
+                if gpos >= 16 and ip <= _ipbound and anchor <= _anchbound:
+                    # Fused lookup: one hash + one mirror dict get
+                    # (mirror==bucket membership, grams distinct per
+                    # bucket). _mocc is reused for the insert (miss
+                    # branch / hit put(gpos)) in tput's LRU order.
+                    _looked = True
+                    if gpos == _seqpos + 1:
+                        # Rolling gram: LE bytes shift by one position.
+                        # Gate above gives gpos+3 < _ilen.
+                        _v = (_seqv >> 8) | (inner[gpos + 3] << 24)
+                    else:
+                        _v = _unpackI(inner, gpos)[0]
+                    _seqpos = gpos
+                    _seqv = _v
+                    _bkt = ((_v * _iK) & 0xFFFFFFFF) >> 21
+                    _mocc = mirror.get(_v)
+                    if _mocc is not None and 0 < gpos - _mocc <= 65535:
+                        occ = _mocc
+                    if occ is None:
+                        # rescan-path seed flag: main-table miss at
+                        # chunk start (before rescan below).
+                        rseed = ip == 0 and bci >= 1
+                        # chunk-start tail rescan (miss-only): at ip==0 of
+                        # chunk bci>=1 with table miss, scan prev tail
+                        # offsets 4..8 nearest-first (range gpos-4..gpos-8)
+                        # for 4B match; offset-4 candidate included.
+                        # bed-derived (bis c2-pos0 needs c1-end-8; +1/-0).
+                        # block-relative: no rescan at block starts (mb).
+                        if rseed:
+                            _g = bytes(inner[gpos:gpos + 4])
+                            for _o in range(gpos - 4, gpos - 9, -1):
+                                if _o + 4 <= gpos and \
+                                        bytes(inner[_o:_o + 4]) == _g:
+                                    occ = _o
+                                    break
                 if occ is not None:
                     # u64 extension: 1st u64 unconditional; rest iff
                     # dst+8 <= LIM (C=121 proven 4836/4836 single).
@@ -173,25 +215,40 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
                             break
                         if dst + 8 > base + n:  # safety: MFLIMIT excludes
                             while gpos + ml < base + n and \
-                                    occ + ml < len(inner) and \
+                                    occ + ml < _ilen and \
                                     inner[gpos + ml] == inner[occ + ml]:
                                 ml += 1
                             break
-                        if struct.unpack_from("<Q", inner, dst)[0] == \
-                                struct.unpack_from("<Q", inner, dst - off)[0]:
+                        if _unpackQ(inner, dst)[0] == \
+                                _unpackQ(inner, dst - off)[0]:
                             ml += 8
                             dst += 8
                             first = False
                             continue
                         end = dst + 8
                         while gpos + ml < end and gpos + ml < base + n and \
-                                occ + ml < len(inner) and \
+                                occ + ml < _ilen and \
                                 inner[gpos + ml] == inner[occ + ml]:
                             ml += 1
                         break
                     emit_seq(out, inner[base + anchor:gpos], ml, off)
                     mend = gpos + ml
-                    put(gpos)
+                    # put(gpos) fused: mirror/bucket untouched since
+                    # lookup (extension/emit read only); put's gates
+                    # kept. Hit implies lookup ran (occ set only there).
+                    if (ilim is None or gpos < ilim) and gpos + 4 <= _ilen:
+                        _bucket = tget(_bkt)
+                        if _mocc is not None:
+                            del _bucket[_bucket.index((_v, _mocc))]
+                            _bucket.append((_v, gpos))
+                        elif _bucket is None:
+                            table[_bkt] = [(_v, gpos)]
+                        else:
+                            _bucket.append((_v, gpos))
+                            if len(_bucket) > 5:
+                                del mirror[_bucket[0][0]]
+                                del _bucket[0]
+                        mirror[_v] = gpos
                     if gpos + 1 < mend:
                         # P1 skipped iff gap%5==4 (gap = literals since
                         # last match). bed-derived: 53/53 stale-critical
@@ -213,9 +270,11 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
                             # would ends-insertion flip mend to a hit?
                             flip = False
                             for e in (e2, e1):
-                                if e > gpos + 1 and BKT(inner[e:e + 4]) == s and \
-                                        inner[e:e + 4] == _gm:
-                                    flip = True
+                                if e > gpos + 1 and e + 4 <= _ilen:
+                                    _ev = _unpackI(inner, e)[0]
+                                    if ((_ev * _iK) & 0xFFFFFFFF) >> 21 == s and \
+                                            _ev == _gm:
+                                        flip = True
                             if not flip:
                                 if e2 > gpos + 1:
                                     put(e2)
@@ -225,7 +284,28 @@ def lz4_encode(inner, blocksize=DEFAULT_BLOCK):
                     ip = anchor
                 else:
                     if gpos != 0:
-                        put(gpos)
+                        if _looked:
+                            # put(gpos) fused with the lookup above:
+                            # put's ilim/len gates first, then tput's
+                            # body reusing _mocc (no mutation happened
+                            # between lookup and here; a rescan hit
+                            # would have taken the match branch).
+                            if (ilim is None or gpos < ilim) and \
+                                    gpos + 4 <= _ilen:
+                                _bucket = tget(_bkt)
+                                if _mocc is not None:
+                                    del _bucket[_bucket.index((_v, _mocc))]
+                                    _bucket.append((_v, gpos))
+                                elif _bucket is None:
+                                    table[_bkt] = [(_v, gpos)]
+                                else:
+                                    _bucket.append((_v, gpos))
+                                    if len(_bucket) > 5:
+                                        del mirror[_bucket[0][0]]
+                                        del _bucket[0]
+                                mirror[_v] = gpos
+                        else:
+                            put(gpos)
                     ip += 1
             emit_seq(out, inner[base + anchor:base + n], 0, 0)
             chunks.append((n, bytes(out)))
