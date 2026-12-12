@@ -173,6 +173,29 @@ static int grow_array(void **ptr, size_t *cap, size_t elem, size_t init) {
     return 0;
 }
 
+/* Entry arena only: x2 to 64k entries, then x1.5 (pow2 tail waste
+ * is pure requested bytes at 100k-entry scale; see wave8b report). */
+static int grow_arena(void **ptr, size_t *cap, size_t elem, size_t init) {
+    size_t nc;
+    if (!elem || !init)
+        return -1;
+    if (*cap == 0)
+        nc = init;
+    else if (*cap < 65536) {
+        nc = *cap * 2;
+        if (nc / 2 != *cap) return -1;
+    } else {
+        nc = *cap + *cap / 2;
+        if (nc <= *cap) return -1;
+    }
+    if (nc > ((size_t)-1) / elem) return -1;
+    void *np = realloc(*ptr, nc * elem);
+    if (!np) return -1;
+    *ptr = np;
+    *cap = nc;
+    return 0;
+}
+
 static int decode_into_acc(int kind, const unsigned char *pay, size_t comp,
                            uint32_t unc, Buf *acc, size_t *cap,
                            void **scr_p, size_t *got) {
@@ -882,7 +905,7 @@ static int parse_inner(const Buf *inner, Item **items, size_t *nitems,
              * header keep precedence over PF_BLOBSIZE. */
             accum_entry(&it, &e, arena_len, &blen, &wrap);
             if (arena_len == arena_cap &&
-                grow_array((void **)&arena, &arena_cap, sizeof *arena, 64))
+                grow_arena((void **)&arena, &arena_cap, sizeof *arena, 64))
                 goto fatal;
             arena[arena_len++] = e;
             it.nents++;
@@ -1186,7 +1209,7 @@ typedef struct {
     Buf buf;
     size_t cap;
 } PfSlot;
-#define PF_CAP_BYTES (32u * 1024u * 1024u)
+#define PF_CAP_BYTES (8u * 1024u * 1024u)
 typedef struct Src {
     int fd;
     int kind;
@@ -1904,7 +1927,7 @@ static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
             pp += (size_t)w;
             accum_entry(&cur, &e, arena_len, &blen, &wrap);
             if (arena_len == arena_cap &&
-                grow_array((void **)&arena, &arena_cap, sizeof *arena, 64))
+                grow_arena((void **)&arena, &arena_cap, sizeof *arena, 64))
                 goto anomaly;
             arena[arena_len++] = e;
             cur.nents++;
@@ -1958,7 +1981,7 @@ anomaly:
  * (hypothesis, unprobed); H PATH-side pair is a hypothesis (A-027#2
  * covers TARGET-side only). Head/count shared with other classes
  * (first-failure head, one joint count, A-027#3). */
-#define REPLC 64
+#define REPLC 8
 /* R17: repl lens precomputed alongside entries. A2-07/B4-24: the
  * table grows dynamically (was a silent 64-entry cap: replaced
  * prefixes past 64 were untracked and under_replaced missed them). */
