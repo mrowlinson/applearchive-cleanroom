@@ -1,9 +1,10 @@
 /* lzraven encoder. C port of ../lzraven.py (empty/stored/T0-T3 synth)
  * plus the general framed match encoder for non-zero slices >=64
  * (wave7 perf7-P1): per-524288-byte frames, DP optimal parse with
- * adaptive-model snapshots, 8-lane reverse ANS encode; a frame is
- * stored iff its chunk is <64 bytes or the coded payload does not
- * shrink it.  Derived black-box from compression_tool I/O only.
+ * adaptive-model parent-pointer reconstruction, 8-lane reverse
+ * ANS encode; a frame is stored iff its chunk is <64 bytes or
+ * the coded payload does not shrink it.  Derived black-box from
+ * compression_tool I/O only.
  * Honest refusal retained: all-zero slices past scope 820.
  * No Python on this path; tables come from lzraventab.h only. */
 #ifndef AAE_LZRAVENC_H
