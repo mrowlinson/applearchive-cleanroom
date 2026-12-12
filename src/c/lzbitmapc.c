@@ -18,16 +18,23 @@
 #define MDIST 8
 #define HM1_T 28.0
 #define DP_INSTANT 34 /* single match l >= 34: instant-refuse (DP_SAV) */
-/* Stored-fallback eligibility: a block refused as lz-savings is
- * stored raw instead (via the caller's 15/16 store rule) when it is
- * tiny, its uncapped DP savings stay at the AA01-overhead ceiling,
- * and no long match exists. Validated oracle-stored on the tiny-inner
- * corpus (file sizes 0..600B x zeros/structured/random); every
- * oracle-framed corpus block lies outside this region. Known
- * out-of-corpus boundary leak: mic_r60rep4 (see lane report). */
-#define FALLBACK_MAX_BLOCK 1024u
-#define FALLBACK_MAX_DPSAV 178
-#define FALLBACK_MAX_MATCH 44
+/* Stored-fallback eligibility (wave7 bands, oracle sweep bedded):
+ * a refused block is stored raw instead (via the caller's 15/16
+ * store rule) when every analysis window's uncapped DP savings and
+ * longest match stay in the oracle-stored bands below. Oracle mode
+ * flips stored->framed at block size 272 (all tail families), and
+ * mid-size blocks with n%128 in [21,33] take an extra end match
+ * that flips the store margin; both bounds are in the predicate.
+ * Lower sav bound separates stored AA01-template inners (sav>=155)
+ * from framed dimer/skew/tile streams (sav<=142 observed). */
+#define FALLBACK_SMALL_N 271u
+#define FALLBACK_SMALL_SAV_HI 225
+#define FALLBACK_SMALL_MAXM 54
+#define FALLBACK_SAV_LO 155
+#define FALLBACK_SAV_HI 173
+#define FALLBACK_MAXM 36
+#define FALLBACK_MOD_NMAX 1024u
+#define DP_REJECT_SAV 2000000000L
 #define G4_SCALE 8.0 /* order-0 mass log2 scale */
 #define G4_BIAS 3.0 /* order-0 mass bias */
 
@@ -319,7 +326,8 @@ static void hpop(int64_t *hv, int64_t *he, size_t *hn) {
  * full-table scans (used-slot list only), flat/f/ss/sv/se/hv/he all
  * live in the single ws arena (EN-27). */
 static long dp_savings_ws(const uint8_t *W, size_t m, zbm_ws *ws,
-                          int instant_cap, int *maxm_out) {
+                          int instant_cap, int *maxm_out,
+                          int maxm_reject) {
     if (m < (size_t)(DP_M + 1)) return 0;
     int rep4 = 0;
     for (size_t u = 0; u < ws->nused4; u++) {
@@ -372,9 +380,14 @@ static long dp_savings_ws(const uint8_t *W, size_t m, zbm_ws *ws,
              * instant-refuse verdict unchanged. */
             size_t mx = o > j ? o : j;
             if (m - mx <= lm) continue;
-            size_t l = glcp(W, m, j, o, m - j);
+            size_t cap = m - j;
+            if (maxm_reject > 0 && cap > (size_t)maxm_reject + 1)
+                cap = (size_t)maxm_reject + 1;
+            size_t l = glcp(W, m, j, o, cap);
             if (maxm_out && (int)l > *maxm_out) *maxm_out = (int)l;
             if (instant_cap && l >= DP_INSTANT) return DP_SAV;
+            if (maxm_reject > 0 && (int)l > maxm_reject)
+                return DP_REJECT_SAV;
             if (l > lm) lm = l;
             if (lm >= m - j) break;
         }
@@ -435,7 +448,7 @@ static int refuse_impl(const uint8_t *d, size_t n, char *reason,
             break;
         }
         /* G2 */
-        if (dp_savings_ws(W, m, &ws, 1, NULL) >= DP_SAV) {
+        if (dp_savings_ws(W, m, &ws, 1, NULL, 0) >= DP_SAV) {
             snprintf(reason, rcap, "lz-savings window@%ld", (long)s);
             rc = 1;
             break;
@@ -446,24 +459,70 @@ static int refuse_impl(const uint8_t *d, size_t n, char *reason,
     return rc;
 }
 
-/* 1 iff block W[0..m) (already refused as lz-savings by the caller)
- * is oracle-stored: tiny block, uncapped DP savings at the overhead
- * ceiling, no match longer than FALLBACK_MAX_MATCH. Re-runs the G1/G3
- * gram pass + uncapped DP on a private workspace (m <= 1024 only). */
-static int zbm_fallback_eligible(const uint8_t *W, size_t m) {
-    if (m > FALLBACK_MAX_BLOCK || m < 2) return 0;
-    zbm_ws ws;
-    char dummy[64];
-    int maxm = 0;
-    memset(&ws, 0, sizeof ws);
-    if (ws_init(&ws, m) != 0) return 0;
-    if (g13_pass_ws(W, m, 0, &ws, dummy, sizeof dummy)) {
-        ws_free(&ws);
-        return 0;
+/* 1 iff block d[0..n) (already refused by the caller, any reason)
+ * is oracle-stored under the wave7 bands (see FALLBACK_* above).
+ * Windowed exactly like refuse_impl (32K chunks + 64K history):
+ * count-only 4gram pass (full counts for the DP; gram/mdist/order0
+ * breach state is subsumed by the sav/maxm/hm bands), then uncapped
+ * DP with glcp capped at band_maxm+1 (exact sav/maxm whenever the
+ * band check passes; DP_REJECT_SAV as soon as a longer match is
+ * seen, which also bounds the eligibility DP work). Sav lower bound
+ * applies to the maximum window sav (a large stored block's template
+ * matches may sit in any window); hm bound (chunk-local, as G4)
+ * applies only outside the small band. Returns 0 on cancel/OOM. */
+static int zbm_fallback_eligible(const uint8_t *d, size_t n,
+                                 const volatile int *cancel) {
+    if (n < 2) return 0;
+    int small = n <= FALLBACK_SMALL_N;
+    long sav_hi = small ? FALLBACK_SMALL_SAV_HI : FALLBACK_SAV_HI;
+    int maxm_cap = small ? FALLBACK_SMALL_MAXM : FALLBACK_MAXM;
+    if (!small && n <= FALLBACK_MOD_NMAX) {
+        size_t md = n & 127u;
+        if (md >= 21 && md <= 33) return 0;
     }
-    long sav = dp_savings_ws(W, m, &ws, 0, &maxm);
+    zbm_ws ws;
+    memset(&ws, 0, sizeof ws);
+    size_t wmax = n < (size_t)(ZBM_WIN + ZBM_CHUNK)
+                      ? n
+                      : (size_t)(ZBM_WIN + ZBM_CHUNK);
+    if (ws_init(&ws, wmax) != 0) return 0;
+    int ok = 1;
+    long maxsav = 0;
+    for (size_t s = 0; s < n && ok; s += ZBM_CHUNK) {
+        if (cancel && *cancel) { ok = 0; break; }
+        size_t clen = n - s > ZBM_CHUNK ? ZBM_CHUNK : n - s;
+        const uint8_t *c = d + s;
+        if (!small && clen > 0) {
+            size_t hist[256] = {0};
+            for (size_t i = 0; i < clen; i++) hist[c[i]]++;
+            size_t v = 0;
+            for (int b = 0; b < 256; b++)
+                if (hist[b] > v) v = hist[b];
+            double hm = (double)v * (G4_SCALE + log2((double)v / (double)clen)) / G4_SCALE - G4_BIAS;
+            if (hm >= HM1_T) { ok = 0; break; }
+        }
+        size_t h0 = s > ZBM_WIN ? s - ZBM_WIN : 0;
+        const uint8_t *W = d + h0;
+        size_t m = s + clen - h0;
+        if (m >= 4) {
+            for (size_t i = 0; i + 4 <= m; i++) {
+                uint32_t u = (uint32_t)W[i] | ((uint32_t)W[i + 1] << 8) |
+                             ((uint32_t)W[i + 2] << 16) |
+                             ((uint32_t)W[i + 3] << 24);
+                size_t slot = 0;
+                ge *e = gget_u(&ws.m4, u, ws.used4, &ws.nused4, &slot);
+                ws.slot4[i] = (uint32_t)slot;
+                e->count++;
+            }
+        }
+        int maxm = 0;
+        long sav = dp_savings_ws(W, m, &ws, 0, &maxm, maxm_cap);
+        if (sav > sav_hi || maxm > maxm_cap) ok = 0;
+        if (sav != DP_REJECT_SAV && sav > maxsav) maxsav = sav;
+        ws_clear13(&ws);
+    }
     ws_free(&ws);
-    return sav <= FALLBACK_MAX_DPSAV && maxm <= FALLBACK_MAX_MATCH;
+    return ok && maxsav >= FALLBACK_SAV_LO;
 }
 
 static void u16le(uint8_t *p, unsigned v) {
@@ -537,14 +596,12 @@ uint8_t *zbm_encode_literal_cancel(const uint8_t *d, size_t n, size_t *on,
         return NULL;
     }
     if (rc) {
-        /* Tiny lz-savings input the oracle stores raw at block level:
-         * emit the literal stream here; the caller's 15/16 store rule
-         * (aae slot_store_encoded / wrap pass 1) then stores the raw
-         * block, matching oracle bytes. All other match-class inputs
-         * refuse exactly as before. */
-        int eligible = !memcmp(rsn, "lz-savings ", 11) &&
-                       zbm_fallback_eligible(d, n);
-        if (!eligible) {
+        /* Input the oracle stores raw at block level (wave7 bands,
+         * any refusal reason): emit the literal stream here; the
+         * caller's 15/16 store rule (aae slot_store_encoded / wrap
+         * pass 1) then stores the raw block, matching oracle bytes.
+         * All other match-class inputs refuse exactly as before. */
+        if (!zbm_fallback_eligible(d, n, cancel)) {
             snprintf(err, errcap, "%s", rsn);
             return NULL;
         }
