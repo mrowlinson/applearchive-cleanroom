@@ -340,3 +340,165 @@ adjudicated items blocked with per-item evidence across lanes
 (aad 3 real + 2 bed-rejected no-action, cli 6, codecs 17,
 shell 19, aeadc hex: text-parity); sweep-decode oracle fifo
 hang and gate-tip base FAIL legs unchanged pre-existing.
+
+## Wave7 perf-exhaustion addendum (2026-12-12, convergence adjudicated)
+
+Wave7 hunted the remaining perf gaps lane by lane against oracle
+and C siblings (evidence perf1/perf7-P1..P6, perf7b-*, perf7c-*,
+perf7d-*, perf7e-*, perf7f-*, perf7g-*, perf7h-*, perf7i-*,
+perf7j-*; drivers perf1/run_perf7.py plus run_perf7b.py..
+run_perf7p.py). Landings, sha first:
+
+- perf7-P3 b919be3f: segwin slot budget 4MiB -> 32MiB; enc t8
+  wall -43..-68%.
+- perf7-P4 c6f02544: EC windowed scalar mult +18.7% all-mode
+  median (gate >=15%; var +20.7%, fix +20.3%).
+- perf7-P2 a0894404: 6 items landed; framed classes blocked
+  with evidence.
+- lbfix b9de951d: lzbitmap C test fix (test-only landing).
+- perf7-P1 f71d0c58: lzraven byte parity 20/34 corpus classes
+  closed; 7 blocked groups: text>=63B, structured>=100B,
+  zerorun-split, frame>=1-split, decoyK, src-prefix, allzero>820.
+- fixrep c0407386: repro fixes; LZRAVEN-C-GREEN, LZRAVEN-GREEN,
+  smoke 6/6.
+- ravspeed 612dc2a7: 6.5x, golden117/0diff. ravspeed2 86c4697c:
+  4.3x (4.26x structured leg), golden117/0diff. ravspeed3:
+  ceiling; attempt 0.1x, gate FAIL, no land.
+- lz4speed 3395cc63: 1.6x, golden26/0diff. STEP0 cause: census
+  divergence is a genuine encoder match-choice divergence (ours
+  H12>>1 bucket-hash approximation against oracle choices) with
+  matched invocation identical both sides; golden is therefore
+  ours-master bytes, not oracle bytes.
+- lz4round2: ceiling; no exact-semantics mechanism >=1.25x
+  exists in the identified space. Tab core is 52.9% of samples,
+  the only pool >=25%; every sub-mechanism is <=2.7%.
+- prefetch 58874d76: ravdec32 +50.0% (gate >=20%), rgram100
+  +50.6% (gate >=10%), lz4-500MB -10.1% wall (faster; regression
+  budget <=3%); bytes identical all reps.
+- ravencpath 789a3921: fastk gate; struct4m 16.7s -> 1.7s;
+  text16m cpu 932.8s -> 127.9s, sha-equal.
+- ravencpath3 d161eae5: text16m 11.6x, golden117/0diff,
+  changedcells=0 (escalation + KHEADSIZE + incremental reset).
+- pyopt ada21892: python legs 2.2x, golden86/0diff.
+
+Rejections and ceilings, all measured: perf7-P5 decode
+candidates rejected as noise or regression (lz4 paired -14.1%
+regression; lzma paired +1.8% noise with identical kernel).
+perf7-P6 PGO rejected (only nominal +6.37% on a 5ms cell with
+overlapping ranges; second set flips negative). perf7b-sha
++1.91% encrypt rejected under gate. perf7b-lz4neon +0.66%
+rejected; startup floor 3.4ms makes pool spawn invisible.
+perf7b-o3 noise only, no compiler-flag win (byte-identical
+o3 builds still spread -6.6%..-22.4%). perf7b-decpar: lz4
+decode is IO-bound; ours serial t1 already beats oracle t8 on
+the 500MB leg (0.5212s vs 0.5549s wall), so the parallel-decode
+gate never triggers. perf7d-census found the lz4enc deficit at
+3.47x wall t1 (ours 0.4326s vs oracle 0.1248s), which fed
+lz4speed. perf7h-pycensus: worst python leg is lz4enc at 301x
+cpu vs C (112x wall); only ravenc sits within 3x of C, and only
+via the stored-guess shortcut with non-parity bytes.
+perf7i-pyopt2 ceiling: ~390-400ns/B CPython floor for exact
+mirror+bucket semantics; best further mechanism 1.6x < 2x gate.
+
+Convergence adjudicated: the wave7j zero-win sweep closes the
+perf hunt; every remaining gap is a measured ceiling or a
+choice/interpreter bound, with no >=gate mechanism left in the
+identified space. Residuals, stated plainly: python ~137x C
+post-pyopt, interpreter-bound; lz4 byte-choice divergence class
+closable only by replicating oracle match choices exactly;
+lzraven 7 blocked parity groups listed above; ravenc repetitive
+~8.7x oracle cpu at the winner-examination floor (ravencpath4
+best exact stack 1.57x < 2x gate, bytes unchanged); structured
+1MiB gap at its 1.25x ceiling. Evidence paths:
+perf1/perf7-P1..P6, perf7b-decpar, perf7b-fixrep, perf7b-lz4neon,
+perf7b-o3, perf7b-ravspeed, perf7b-sha, perf7c-ravspeed2,
+perf7d-census, perf7d-ravspeed3, perf7e-lz4speed,
+perf7f-lz4round2, perf7f-prefetch, perf7g-ravencpath,
+perf7h-pycensus, perf7h-pyopt, perf7i-pyopt2, perf7i-ravencpath3,
+perf7j-ravencpath4, perf7-lbfix (each lane tmp-api-tmp/report.md
+where filed, else run.log/run-fin*.log verdict line).
+
+## Wave8 RAM-exhaustion addendum (2026-12-12, convergence adjudicated)
+
+Wave8 censused every allocator site over 1MiB, then cut what
+measured shrinkable with wall inside gate (evidence
+perf1/wave8-r1tracker, wave8-r4encws, wave8-r2r5decparse,
+wave8-r367thresh, wave8b-*, wave8c-*). Census headlines:
+r1tracker 28 sites >1MiB, worst src/c/lzravenc.c:1425 requested
+256MiB (256.23MiB). r4encws: prevk 3200MiB at a 100MiB slice;
+7 shrinkable sites S1-S7 with per-site formulas. r2r5decparse:
+entry arena 64MiB cap at 100k entries; decode flat ~11MiB at
+64M blocks; the cliff was CLAIMED pre-cut. r367thresh knees:
+RAM_THRESH 8->1MiB saves 9.0MiB, SLOT 32->8 saves 21.4MiB
+pre-cut, PF_CAP 32->4MiB saves 8.3MiB; scrypt floor 16MiB; EC
+heap-free.
+
+Landings, sha first:
+
+- ravws ef19c132: FAST_MAX_N 128MiB -> 16MiB; footprint win
+  4064MiB at blk100m (text100), wall +0.9%. S2 demand-grow
+  REJECTED as a measured loss.
+- budgets 5fe5cabb: S4 -10.7MiB; SLOT 32->8 -19.4MiB on dec64
+  (aggregate wall +0.4%); RAM_THRESH 8->1MiB -9.0MiB. S3 lzma
+  coefficient REJECTED at this lane (+75% wall t4, +25% t6,
+  both over the 5% gate).
+- aaddec 938fe9bb: PF_CAP 32MiB -> 4MiB (-2.0MiB, leg wall
+  +3.0%); entry arena x1.5 past 64k (-10.1MiB); repl eager
+  64 -> 8 (-224KiB).
+- lz4direct a14b4fa9: direct-offset chunk encode; footprint
+  -5.4MiB t1, -14.4MiB t8; bytes unchanged.
+- pystream c811be30: python streaming retention cuts; enc16
+  -76..-99MiB, dec16 -16MiB; bytes unchanged. The census
+  2124MiB enc16 figure is diagnosed as an intermittent
+  allocator spike, not steady retention: one paired rep spiked
+  to 2036MiB against siblings at 115-121MiB, disk corpora ran
+  111-139MiB, and the new path holds reps at 34-47MiB.
+
+Rejected and confirmed after landing: lzbitmapmaps REJECTED
+(wall regression >5%, footprint win 0). retrack published the
+post-landing delta table and explained the arena case
+(requested unchanged, footprint untouched; worst residual
+src/c/lzravenc.c:1427 at 256.23MiB). reknee re-measured the
+knees: SLOT and PF hold with no further cut; the S3 rejection
+is confirmed at +39% pairmed wall; python max footprint
+45.11MiB stable with no spike recurrence.
+
+Convergence adjudicated: the zero-win re-census (retrack +
+reknee) closes Wave8; no remaining >1MiB site has a
+shrink-and-wall-pass cut. Residual inherent list: prevk/occ at
+default block (structure-sized by the S-formulas); headsK
+32MiB flat tradeoff; lzma dictionary preset-pinned; scrypt V
+profile-pinned at the 16MiB floor; entry arena FP-neutral
+overshoot in the untouched tail; streaming 2x-block buffers
+rejected-risk (retention traded away on purpose).
+
+Final union gate (parent, master pre-addendum; build evidence
+perf1/finalgate/build.log): CBATTERY-GREEN 1076, aea 187/187,
+aeadc 124, CLI C 133+5 knowndiff, c-vs-proto 150/150,
+LZRAVEN-GREEN, LZRAVEN-C-GREEN, LZBITMAP-C-GREEN, LZ4-GREEN
+C+py, port 32/32+asan, verify-tables match. Rerun (TMPDIR must
+stay short: the AF_UNIX socket path-length limit breaks socket
+cells under lane-deep TMPDIR, so use the short path as shown;
+OUTDIR is the finalgate build):
+
+```
+export TMPDIR=/Volumes/NVME/applearchive-cleanroom-ws/perf1/tmp-tmp
+export AEAD_PY=/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python
+export LZFSE_DYLIB=/Volumes/NVME/applearchive-cleanroom-ws/tools/lzfse/build/bin/liblzfse.dylib
+make OUTDIR=/Volumes/NVME/applearchive-cleanroom-ws/perf1/finalgate/build
+sh tests/c-battery.sh
+sh tests/aea-battery.sh
+sh tests/test_aead_c.sh
+sh tests/test_cli.sh
+sh tests/c-vs-proto.sh
+sh tests/test_lzraven.sh
+sh tests/test_lzraven_c.sh
+sh tests/test_lzbitmap.sh
+sh tests/test_lzbitmap_c.sh
+sh tests/test_lz4.sh
+sh tests/test_lz4_c.sh
+sh tests/asan.sh
+make -C src/c verify-tables
+make -C port/lzraven-dec OUTDIR=$TMPDIR/port-build test
+make -C port/lzraven-dec OUTDIR=$TMPDIR/port-build test-asan
+```
