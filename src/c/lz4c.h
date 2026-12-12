@@ -30,11 +30,16 @@ static inline uint32_t LZ4_BKT_KEY(uint32_t v) {
     return (uint32_t)(((v * LZ4_K) >> 20) >> 1);
 }
 
-/* one 64KB-chunk code result (malloc'd block, caller frees). */
+/* one 64KB-chunk code result (caller frees via lz4_free_chunks).
+ * blk/blen keep the compressed-stream meaning. Chunks from
+ * lz4_encode_block share one buffer: blk pointers are interior to
+ * it and chs[0].own holds its base (NULL on every other chunk, and
+ * on all chunks after lz4_block_payload steals the buffer). */
 typedef struct {
     size_t unc;
     uint8_t *blk;
     size_t blen;
+    uint8_t *own;
 } lz4_chunk;
 
 /* free chunk array from lz4_encode_block (count in *nch).
@@ -60,6 +65,11 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen, size_t blk_off, siz
  * Preconditions: payn_out non-NULL; chs/nch as returned by
  * lz4_encode_block for this blk/blen (chs may be NULL only when
  * nch==0); blk valid for blen bytes (any pointer only if blen==0).
+ * Ownership: on the framed path with shared-buffer chunks, the
+ * returned payload steals the chunks' buffer and blk/own on every
+ * chunk are cleared (the chs storage itself must be writable;
+ * always call lz4_free_chunks afterwards). Hand-built chunks
+ * (own==NULL) take the copying path and keep their buffers.
  * Returns NULL on precondition violation or OOM (*payn_out=0 then);
  * caller must check NULL. */
 uint8_t *lz4_block_payload(const uint8_t *blk, size_t blen,
