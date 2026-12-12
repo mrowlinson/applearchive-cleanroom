@@ -44,6 +44,9 @@ void lz4_free_chunks(lz4_chunk *chs, size_t nch);
 /* encode one aae block slice blk[0..blen) at global offset blk_off
  * (absolute-gpos semantics preserved; table resets per block, chunk
  * state carries within block only). Thread-safe: per-call tab/obuf.
+ * Block-local positions are u32: blen reaching UINT32_MAX is refused
+ * (NULL); the aae layer caps blocks at 128MiB (MAX_BLOCK), and any
+ * blk_off works since positions are stored block-locally.
  * Chunk sizing truncates at the block end (oracle rule pinned by
  * test_lz4 mix --block 100k cell).
  * Preconditions: nch_out non-NULL; blk valid for blen bytes (blk may

@@ -16,76 +16,187 @@
 
 typedef struct {
     uint32_t key; /* gram bytes, LE-assembled */
-    uint64_t occ; /* gpos (absolute; u64 so blk_off >= 2^32 works) */
+    uint32_t occ; /* block-local gpos (gpos - blk_off); callers pass
+                   * block-local positions (encode refuses blen that
+                   * would reach UINT32_MAX, keeping sentinel safe) */
 } cell;
 
-/* ring bucket: slots stored in a ring, head = physical index of the
- * oldest (logical slot 0) entry; logical i lives at (head + i) % SLOTS
- * (head < SLOTS and i < SLOTS, so one conditional subtract wraps).
- * Logical order is oldest-first; eviction of the oldest entry on a
- * full bucket is the ring overwrite below. */
+/* linear bucket: slots[0..len) in oldest-to-newest order (the same
+ * logical order the previous ring buffer maintained). Scans run
+ * newest-first -- grams are distinct per bucket, so scan order
+ * cannot change the hit found, and recent grams cluster at the
+ * newest end. Eviction of the oldest entry on a full bucket shifts
+ * slots left by one. Buckets are padded to one 64B cache line. */
 typedef struct {
     cell slots[LZ4_SLOTS];
     uint8_t len;
-    uint8_t head;
+    uint8_t pad[64 - sizeof(cell) * LZ4_SLOTS - 1];
 } bucket;
 
 typedef struct {
     bucket *tab; /* LZ4_BUCKETS, calloc'd */
 } tab;
 
-static inline uint32_t buk_phys(const bucket *bk, uint32_t logical) {
-    uint32_t i = (uint32_t)bk->head + logical;
-    if (i >= LZ4_SLOTS) i -= LZ4_SLOTS;
-    return i;
-}
+_Static_assert(sizeof(cell) == 8, "cell must stay 8B (scan stride)");
+_Static_assert(sizeof(bucket) == 64, "bucket must stay one cache line");
 
 /* fused find-or-insert: one hash (from the pre-loaded key), one scan.
- * Returns the window-valid previous occ for key at gpos, or
- * UINT64_MAX (miss, or hit whose occ is out of window -- distinct
- * grams per bucket, so no second hit can exist).
- * If do_insert, key is recorded at gpos before returning: an existing
- * entry moves to newest (old occ captured first), a new entry is
- * appended or, on a full bucket, overwrites the oldest slot. */
-static uint64_t tab_fio(tab *t, uint32_t key, uint64_t gpos, int do_insert) {
+ * Positions are block-local (lgpos). Returns the window-valid
+ * previous occ (block-local), or UINT32_MAX (miss, or hit whose
+ * occ is out of window -- distinct grams per bucket, so no second
+ * hit can exist). Callers guarantee lgpos < UINT32_MAX (encode
+ * rejects blocks that would reach it), so the sentinel is safe.
+ * If do_insert, key is recorded at lgpos before returning: an
+ * existing entry moves to newest (old occ captured first), a new
+ * entry is appended or, on a full bucket, evicts the oldest slot
+ * (shift left, append at end -- same eviction order as before). */
+static __attribute__((always_inline)) inline uint32_t tab_fio(tab *t, uint32_t key, uint32_t lgpos, int do_insert) {
     uint32_t b = LZ4_BKT_KEY(key);
     bucket *bk = &t->tab[b];
-    for (int i = 0; i < (int)bk->len; i++) {
-        uint32_t ph = buk_phys(bk, (uint32_t)i);
-        if (bk->slots[ph].key == key) {
-            uint64_t occ = bk->slots[ph].occ;
-            if (do_insert) {
-                cell c;
-                c.key = key;
-                c.occ = gpos;
-                for (int k = i; k + 1 < (int)bk->len; k++)
-                    bk->slots[buk_phys(bk, (uint32_t)k)] =
-                        bk->slots[buk_phys(bk, (uint32_t)(k + 1))];
-                bk->slots[buk_phys(bk, (uint32_t)(bk->len - 1))] = c;
-            }
-            if (occ < gpos && gpos - occ <= 65535)
-                return occ;
-            return UINT64_MAX;
+    uint32_t len = bk->len;
+    cell *fp = NULL;
+    if (len == LZ4_SLOTS) {
+        if (bk->slots[4].key == key) fp = bk->slots + 4;
+        else if (bk->slots[3].key == key) fp = bk->slots + 3;
+        else if (bk->slots[2].key == key) fp = bk->slots + 2;
+        else if (bk->slots[1].key == key) fp = bk->slots + 1;
+        else if (bk->slots[0].key == key) fp = bk->slots;
+    } else {
+        for (cell *p = bk->slots + len; p != bk->slots;) {
+            --p;
+            if (p->key == key) { fp = p; break; }
         }
+    }
+    if (fp) {
+        uint32_t occ_local = fp->occ;
+        if (do_insert) {
+            cell c;
+            c.key = key;
+            c.occ = lgpos;
+            int found_i = (int)(fp - bk->slots);
+            switch ((int)len - 1 - found_i) {
+            case 0: break;
+            case 1: bk->slots[found_i] = bk->slots[found_i + 1]; break;
+            case 2:
+                bk->slots[found_i] = bk->slots[found_i + 1];
+                bk->slots[found_i + 1] = bk->slots[found_i + 2];
+                break;
+            case 3:
+                bk->slots[found_i] = bk->slots[found_i + 1];
+                bk->slots[found_i + 1] = bk->slots[found_i + 2];
+                bk->slots[found_i + 2] = bk->slots[found_i + 3];
+                break;
+            default:
+                bk->slots[found_i] = bk->slots[found_i + 1];
+                bk->slots[found_i + 1] = bk->slots[found_i + 2];
+                bk->slots[found_i + 2] = bk->slots[found_i + 3];
+                bk->slots[found_i + 3] = bk->slots[found_i + 4];
+                break;
+            }
+            bk->slots[len - 1] = c;
+        }
+        if (occ_local < lgpos && lgpos - occ_local <= 65535)
+            return occ_local;
+        return UINT32_MAX;
     }
     if (do_insert) {
-        if (bk->len < LZ4_SLOTS) {
-            uint32_t ph = buk_phys(bk, bk->len);
-            bk->slots[ph].key = key;
-            bk->slots[ph].occ = gpos;
+        if (len < LZ4_SLOTS) {
+            bk->slots[len].key = key;
+            bk->slots[len].occ = lgpos;
             bk->len++;
         } else {
-            bk->slots[bk->head].key = key;
-            bk->slots[bk->head].occ = gpos;
-            bk->head++;
-            if (bk->head >= LZ4_SLOTS) bk->head = 0;
+            bk->slots[0] = bk->slots[1];
+            bk->slots[1] = bk->slots[2];
+            bk->slots[2] = bk->slots[3];
+            bk->slots[3] = bk->slots[4];
+            bk->slots[4].key = key;
+            bk->slots[4].occ = lgpos;
         }
     }
-    return UINT64_MAX;
+    return UINT32_MAX;
 }
 
-static void tab_put_key(tab *t, uint32_t key, uint64_t gpos) {
-    (void)tab_fio(t, key, gpos, 1);
+static __attribute__((always_inline)) inline void tab_put_key(tab *t, uint32_t key, uint32_t lgpos) {
+    (void)tab_fio(t, key, lgpos, 1);
+}
+
+/* scan-only lookup (newest-first, same order as tab_fio): returns 1
+ * and the slot index/occ when key is present in its bucket. */
+static __attribute__((always_inline)) inline int tab_lookup(
+    tab *t, uint32_t key, uint32_t *occ_out, int *found_i_out,
+    bucket **bk_out) {
+    uint32_t b = LZ4_BKT_KEY(key);
+    bucket *bk = &t->tab[b];
+    *bk_out = bk;
+    uint32_t len = bk->len;
+    cell *fp = NULL;
+    if (len == LZ4_SLOTS) {
+        if (bk->slots[4].key == key) fp = bk->slots + 4;
+        else if (bk->slots[3].key == key) fp = bk->slots + 3;
+        else if (bk->slots[2].key == key) fp = bk->slots + 2;
+        else if (bk->slots[1].key == key) fp = bk->slots + 1;
+        else if (bk->slots[0].key == key) fp = bk->slots;
+        if (fp) {
+            *occ_out = fp->occ;
+            *found_i_out = (int)(fp - bk->slots);
+            return 1;
+        }
+        return 0;
+    }
+    for (cell *p = bk->slots + len; p != bk->slots;) {
+        --p;
+        if (p->key == key) {
+            *occ_out = p->occ;
+            *found_i_out = (int)(p - bk->slots);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* insert with a known scan outcome: found_i >= 0 moves that entry
+ * to newest (caller guarantees the bucket is untouched since the
+ * scan, so found_i is still valid); found_i < 0 inserts key as a
+ * miss against the live bucket (append, or evict-oldest shift). */
+static __attribute__((always_inline)) inline void tab_insert_known(
+    bucket *bk, uint32_t key, uint32_t lgpos, int found_i) {
+    uint32_t len = bk->len;
+    if (found_i >= 0) {
+        cell c;
+        c.key = key;
+        c.occ = lgpos;
+        switch ((int)len - 1 - found_i) {
+        case 0: break;
+        case 1: bk->slots[found_i] = bk->slots[found_i + 1]; break;
+        case 2:
+            bk->slots[found_i] = bk->slots[found_i + 1];
+            bk->slots[found_i + 1] = bk->slots[found_i + 2];
+            break;
+        case 3:
+            bk->slots[found_i] = bk->slots[found_i + 1];
+            bk->slots[found_i + 1] = bk->slots[found_i + 2];
+            bk->slots[found_i + 2] = bk->slots[found_i + 3];
+            break;
+        default:
+            bk->slots[found_i] = bk->slots[found_i + 1];
+            bk->slots[found_i + 1] = bk->slots[found_i + 2];
+            bk->slots[found_i + 2] = bk->slots[found_i + 3];
+            bk->slots[found_i + 3] = bk->slots[found_i + 4];
+            break;
+        }
+        bk->slots[len - 1] = c;
+    } else if (len < LZ4_SLOTS) {
+        bk->slots[len].key = key;
+        bk->slots[len].occ = lgpos;
+        bk->len++;
+    } else {
+        bk->slots[0] = bk->slots[1];
+        bk->slots[1] = bk->slots[2];
+        bk->slots[2] = bk->slots[3];
+        bk->slots[3] = bk->slots[4];
+        bk->slots[4].key = key;
+        bk->slots[4].occ = lgpos;
+    }
 }
 
 /* index of the first differing byte in a nonzero u64 xor, where the
@@ -163,7 +274,20 @@ static int emit_seq(obuf *o, const uint8_t *lit, size_t litn, size_t ml,
                      (tml < 15 ? tml : 15));
     if (litn >= 15) q = emit_ext255(q, litn - 15);
     if (litn) {
-        memcpy(q, lit, litn);
+        if (litn < 32) {
+            if (litn < 8) {
+                for (size_t i = 0; i < litn; i++) q[i] = lit[i];
+            } else {
+                memcpy(q, lit, 8);
+                memcpy(q + litn - 8, lit + litn - 8, 8);
+                if (litn > 16) {
+                    memcpy(q + 8, lit + 8, 8);
+                    memcpy(q + litn - 16, lit + litn - 16, 8);
+                }
+            }
+        } else {
+            memcpy(q, lit, litn);
+        }
         q += litn;
     }
     if (ml) {
@@ -205,6 +329,7 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
     *nch_out = 0;
     if (!blk && blen) return NULL;
     if (blk_off > SIZE_MAX - 8 || blen > SIZE_MAX - 8 - blk_off) return NULL;
+    if (blen > 0xFFFFFFF0u) return NULL;
     t.tab = xcalloc(LZ4_BUCKETS, sizeof(bucket));
     if (!t.tab) return NULL;
     nchb = blen / LZ4_CHUNK + (blen % LZ4_CHUNK != 0);
@@ -214,8 +339,9 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
         free(t.tab);
         return NULL;
     }
-    /* obuf capacity is kept across chunks (reset n=0 per chunk,
-     * copy the chunk out once). */
+    /* obuf ownership transfers to each finished chunk (no copy-out);
+     * the next chunk starts from a fresh presized buffer (hint only,
+     * oneed still grows on demand). */
       for (bci = 0; bci < nchb; bci++) {
         size_t base = blk_off + bci * LZ4_CHUNK; /* absolute (gpos) chunk base */
         size_t n = blen - bci * LZ4_CHUNK > LZ4_CHUNK ? LZ4_CHUNK : blen - bci * LZ4_CHUNK;
@@ -226,6 +352,18 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
         size_t LIMB = base + n >= LZ4_LIMB_SUB ? base + n - LZ4_LIMB_SUB : 0;
         o.n = 0;
         size_t anchor = 0, ip = 0;
+        /* mend scan cache: the mend lookup below scans the bucket
+         * for the gram at mend; the next loop iteration probes the
+         * same gram at the same gpos. When intervening e-puts did
+         * not touch a found entry's bucket, the cached scan outcome
+         * is still exact and the rescan is skipped. Absent-key
+         * outcomes stay exact even if an e-put touched the bucket
+         * (e-put keys differ from mend key when they run, and the
+         * miss insert operates on the live bucket). */
+        uint64_t mc_gpos = 0, mc_ret = UINT64_MAX;
+        uint32_t mc_key = 0, mc_bkt = 0;
+        int mc_found_i = -1, mc_valid = 0;
+        bucket *mc_bk = NULL;
         while (ip < n) {
             uint64_t gpos = (uint64_t)base + ip;
             if (ip + 12 >= n) break;
@@ -241,8 +379,19 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
                  * table state for every later put. */
                 int elig = (gpos < (uint64_t)ilim &&
                             gpos + 4 <= (uint64_t)blk_off + blen);
-                occ = tab_fio(&t, LZ4_KEY(blk + (size_t)(gpos - blk_off)),
-                              gpos, elig);
+                if (mc_valid && gpos == mc_gpos) {
+                    mc_valid = 0;
+                    if (elig)
+                        tab_insert_known(mc_bk, mc_key,
+                                         (uint32_t)(gpos - (uint64_t)blk_off),
+                                         mc_found_i);
+                    occ = mc_ret;
+                } else {
+                    uint32_t ol = tab_fio(&t, LZ4_KEY(blk + (size_t)(gpos - blk_off)),
+                                          (uint32_t)(gpos - (uint64_t)blk_off), elig);
+                    occ = ol == UINT32_MAX ? UINT64_MAX
+                                           : (uint64_t)blk_off + ol;
+                }
                 put_done = elig;
                 rseed = (occ == UINT64_MAX && ip == 0 && bci >= 1);
                 if (rseed) {
@@ -263,51 +412,44 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
                 size_t ml = 4;
                 uint64_t dst = gpos + 4;
                 uint64_t off = gpos - occ;
-                int first = 1;
-                /* Extension caps: later steps stop at LIMB, the
-                 * first step and the tail are capped at base + n.
-                 * dst == gpos + ml invariant and occ < gpos, so
-                 * off > 0 always; both loads stay within [0, ilen)
-                 * because dst + 8 <= base + n here and the source
-                 * window ends at dst - off + 8 < dst + 8. */
-                for (;;) {
-                    if (!first && dst + 8 > (uint64_t)LIMB) break;
-                    if (dst + 8 > (uint64_t)(base + n)) {
-                        /* masked tail: only the rem < 8 in-bounds
-                         * bytes are loaded (zero padding beyond rem
-                         * is equal on both sides), never overread. */
-                        size_t rem = dst < (uint64_t)(base + n)
-                                         ? (size_t)((uint64_t)(base + n) - dst)
-                                         : 0;
-                        uint64_t a = 0, b = 0;
-                        if (rem) {
-                            memcpy(&a, blk + (size_t)(dst - blk_off), rem);
-                            memcpy(&b, blk + (size_t)(dst - off - blk_off),
-                                   rem);
-                        }
-                        uint64_t diff = a ^ b;
-                        size_t adv = rem;
-                        if (diff) {
-                            unsigned lcp = diff_byte0(diff);
-                            if (lcp < adv) adv = lcp;
-                        }
-                        ml += adv;
-                        break;
-                    }
-                    {
-                        uint64_t a, b;
-                        memcpy(&a, blk + (size_t)(dst - blk_off), 8);
-                        memcpy(&b, blk + (size_t)(dst - off - blk_off), 8);
-                        uint64_t diff = a ^ b;
-                        if (!diff) {
-                            ml += 8;
-                            dst += 8;
-                            first = 0;
-                            continue;
-                        }
+                /* Extension: dst == gpos + ml invariant, off > 0.
+                 * First step needs no cap check: occ is only set
+                 * inside the probe gate (gpos+4 <= BBOUND =
+                 * base+n-122), so dst+8 <= base+n-114 and the
+                 * masked-tail path of the general loop is
+                 * unreachable; later steps stop at LIMB exactly
+                 * as before (dst+8<=LIMB precedes any load). */
+                {
+                    uint64_t a, b;
+                    memcpy(&a, blk + (size_t)(dst - blk_off), 8);
+                    memcpy(&b, blk + (size_t)(dst - off - blk_off), 8);
+                    uint64_t diff = a ^ b;
+                    if (diff) {
                         ml += diff_byte0(diff);
+                    } else {
+                        ml += 8;
+                        dst += 8;
+                        while (dst + 8 <= (uint64_t)LIMB) {
+                            if ((uint64_t)LIMB - dst >= 16) {
+                                uint64_t a0, b0, a1, b1;
+                                memcpy(&a0, blk + (size_t)(dst - blk_off), 8);
+                                memcpy(&b0, blk + (size_t)(dst - off - blk_off), 8);
+                                if (a0 ^ b0) { ml += diff_byte0(a0 ^ b0); break; }
+                                memcpy(&a1, blk + (size_t)(dst - blk_off) + 8, 8);
+                                memcpy(&b1, blk + (size_t)(dst - off - blk_off) + 8, 8);
+                                if (a1 ^ b1) { ml += 8 + diff_byte0(a1 ^ b1); break; }
+                                ml += 16; dst += 16; continue;
+                            }
+                            {
+                                uint64_t a2, b2;
+                                memcpy(&a2, blk + (size_t)(dst - blk_off), 8);
+                                memcpy(&b2, blk + (size_t)(dst - off - blk_off), 8);
+                                uint64_t d2 = a2 ^ b2;
+                                if (d2) { ml += diff_byte0(d2); break; }
+                                ml += 8; dst += 8;
+                            }
+                        }
                     }
-                    break;
                 }
                 if (emit_seq(&o, blk + (base - blk_off + anchor),
                              (size_t)(gpos - ((uint64_t)base + anchor)),
@@ -319,17 +461,36 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
                     (gpos - ((uint64_t)base + anchor)) % LZ4_PROBE_STRIDE != 4) {
                     uint64_t p1 = gpos + 1;
                     if (p1 < (uint64_t)ilim && p1 + 4 <= (uint64_t)blk_off + blen)
-                        tab_put_key(&t, LZ4_KEY(blk + (size_t)(p1 - blk_off)), p1);
+                        tab_put_key(&t, LZ4_KEY(blk + (size_t)(p1 - blk_off)), (uint32_t)(p1 - (uint64_t)blk_off));
                 }
                 if (rseed && gpos + 8 < mend) { /* P8 rescan-path seed */
                     uint64_t p8 = gpos + 8;
                     if (p8 < (uint64_t)ilim && p8 + 4 <= (uint64_t)blk_off + blen)
-                        tab_put_key(&t, LZ4_KEY(blk + (size_t)(p8 - blk_off)), p8);
+                        tab_put_key(&t, LZ4_KEY(blk + (size_t)(p8 - blk_off)), (uint32_t)(p8 - (uint64_t)blk_off));
                 }
                 /* n > 12 here (loop-top break), so n - 12 cannot wrap. */
                 if (mend - (uint64_t)base < (uint64_t)(n - 12)) {
                     uint32_t mkey = LZ4_KEY(blk + (size_t)(mend - blk_off));
-                    if (tab_fio(&t, mkey, mend, 0) == UINT64_MAX) {
+                    uint32_t mc_occ_tmp = 0;
+                    int mc_found_tmp = -1;
+                    bucket *mc_bk_tmp = NULL;
+                    int mc_found = tab_lookup(&t, mkey, &mc_occ_tmp,
+                                                &mc_found_tmp, &mc_bk_tmp);
+                    uint32_t mc_lgpos =
+                        (uint32_t)(mend - (uint64_t)blk_off);
+                    uint64_t mc_ret_tmp =
+                        (mc_found && mc_occ_tmp < mc_lgpos &&
+                         mc_lgpos - mc_occ_tmp <= 65535)
+                            ? (uint64_t)blk_off + mc_occ_tmp
+                            : UINT64_MAX;
+                    mc_gpos = mend;
+                    mc_key = mkey;
+                    mc_bk = mc_bk_tmp;
+                    mc_bkt = LZ4_BKT_KEY(mkey);
+                    mc_found_i = mc_found ? mc_found_tmp : -1;
+                    mc_ret = mc_ret_tmp;
+                    mc_valid = 1;
+                    if (mc_ret_tmp == UINT64_MAX) {
                         uint64_t e2 = mend - 2, e1 = mend - 1;
                         int flip = 0;
                         uint64_t es[2] = {e2, e1};
@@ -344,11 +505,21 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
                         }
                         if (!flip) {
                             if (e2 > gpos + 1 && e2 < (uint64_t)ilim &&
-                                e2 + 4 <= (uint64_t)blk_off + blen)
-                                tab_put_key(&t, LZ4_KEY(blk + (size_t)(e2 - blk_off)), e2);
+                                e2 + 4 <= (uint64_t)blk_off + blen) {
+                                uint32_t ek2 = LZ4_KEY(blk + (size_t)(e2 - blk_off));
+                                tab_put_key(&t, ek2, (uint32_t)(e2 - (uint64_t)blk_off));
+                                if (mc_found_i >= 0 &&
+                                    LZ4_BKT_KEY(ek2) == mc_bkt)
+                                    mc_valid = 0;
+                            }
                             if (e1 > gpos + 1 && e1 < (uint64_t)ilim &&
-                                e1 + 4 <= (uint64_t)blk_off + blen)
-                                tab_put_key(&t, LZ4_KEY(blk + (size_t)(e1 - blk_off)), e1);
+                                e1 + 4 <= (uint64_t)blk_off + blen) {
+                                uint32_t ek1 = LZ4_KEY(blk + (size_t)(e1 - blk_off));
+                                tab_put_key(&t, ek1, (uint32_t)(e1 - (uint64_t)blk_off));
+                                if (mc_found_i >= 0 &&
+                                    LZ4_BKT_KEY(ek1) == mc_bkt)
+                                    mc_valid = 0;
+                            }
                         }
                     }
                 }
@@ -356,8 +527,16 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
                 ip = anchor;
             } else {
                 if (!put_done && gpos != 0 && gpos < (uint64_t)ilim &&
-                    gpos + 4 <= (uint64_t)blk_off + blen)
-                    tab_put_key(&t, LZ4_KEY(blk + (size_t)(gpos - blk_off)), gpos);
+                    gpos + 4 <= (uint64_t)blk_off + blen) {
+                    if (mc_valid && gpos == mc_gpos) {
+                        mc_valid = 0;
+                        tab_insert_known(mc_bk, mc_key,
+                                         (uint32_t)(gpos - (uint64_t)blk_off),
+                                         mc_found_i);
+                    } else {
+                        tab_put_key(&t, LZ4_KEY(blk + (size_t)(gpos - blk_off)), (uint32_t)(gpos - (uint64_t)blk_off));
+                    }
+                }
                 ip++;
             }
         }
@@ -365,10 +544,16 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
                      base + n - (base + anchor), 0, 0) != 0)
             goto oom;
         chs[bci].unc = n;
-        chs[bci].blk = xmalloc(o.n);
-        if (!chs[bci].blk) goto oom;
-        if (o.n) memcpy(chs[bci].blk, o.p, o.n);
+        chs[bci].blk = o.p;
         chs[bci].blen = o.n;
+        {
+            size_t want = o.n + 1024;
+            o.p = NULL;
+            o.n = 0;
+            o.cap = 0;
+            o.p = xmalloc(want);
+            if (o.p) o.cap = want;
+        }
       }
     free(o.p);
     free(t.tab);
