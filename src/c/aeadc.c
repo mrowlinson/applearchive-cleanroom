@@ -29,7 +29,7 @@
 #define AEAD_IO_CHUNK 65536
 #define AEAD_KEY_MAX 80
 #define AEAD_SIG_MAX 160
-#define AEAD_SLOT_BUDGET (32u << 20)
+#define AEAD_SLOT_BUDGET (8u << 20)
 #define PROLOGUE_TAIL 144
 
 char aead_err[256];
@@ -4234,7 +4234,8 @@ static segwin *segwin_open(size_t w, size_t slot_size, size_t field_off,
  * min(nnt-1, w)) never starves the pool. Perf7-P3: the old 4MiB
  * budget gave w=2 at 1MiB segs (2 workers at any -t; measured enc
  * t8/t1 speedup 1.8-2.0x vs oracle 5.4-7.0x, user time unchanged).
- * 32MiB bounds slot buffers to 32MiB total for any bs/nnt. */
+ * 8MiB bounds slot buffers to 8MiB total for any bs/nnt (w=4 at
+ * 1MiB segs; wave8 FP knee: -19MiB class on aea-dec64 t8). */
 static size_t segwin_slots_for(size_t bs, int nnt) {
     size_t per = 2 * bs;
     if (nnt <= 1 || per == 0 || per > AEAD_SLOT_BUDGET / 2) return 0;
@@ -4366,13 +4367,13 @@ static void preserve_out_mode(const char *templ_path, const char *outp) {
  * stdin (S_ISREG fd 0) is treated as a regular file input via a
  * dup'ed fd FILE* (chosen over /dev/fd/0 reopen: same seekable
  * description, no path lookup; /dev/fd/0 fopen kept as dup
- * fallback). Non-seekable stdin is probed up to 8MiB in RAM;
+ * fallback). Non-seekable stdin is probed up to AEAD_RAM_THRESH in RAM;
  * beyond that the probe plus the rest spills to an mkstemp spool
  * in $TMPDIR unlinked right after open, and callers switch to the
  * streaming path on the spool fd. Read errors on stdin keep the
  * legacy EOF semantics of read_stdin_all (partial bytes are the
  * input); only allocation/spool failures report cannot-read-stdin. */
-#define AEAD_RAM_THRESH (8u << 20)
+#define AEAD_RAM_THRESH (1u << 20)
 static const char *tmpdir_env(void) {
     const char *td = getenv("TMPDIR");
     return (td && *td) ? td : "/tmp";
@@ -4404,12 +4405,12 @@ static FILE *open_stdin_reg(void) {
     }
     return fopen("/dev/fd/0", "rb");
 }
-/* 0: RAM buffer (buf and len set, <=8MiB); 1: spool FILE* rewound (sp set);
+/* 0: RAM buffer (<=AEAD_RAM_THRESH); 1: spool FILE* rewound (sp set);
  * -1: allocation or spool failure (caller prints cannot read stdin). */
 static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp) {
     *buf = NULL; *sp = NULL; *len = 0;
-    /* A6-31: doubling probe (64KiB -> 8MiB+1) instead of always
-     * allocating 8MiB+1 (tiny piped stdin paid the full probe). */
+    /* A6-31: doubling probe (64KiB -> AEAD_RAM_THRESH+1) instead of
+     * always allocating AEAD_RAM_THRESH+1 up front. */
     size_t cap = 65536;
     uint8_t *probe = malloc(cap);
     if (!probe) return -1;
@@ -4431,7 +4432,7 @@ static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp) {
         got += r;
     }
     if (!over) {
-        if (got < cap) { /* shrink so RAM path keeps no 8MiB tail */
+        if (got < cap) { /* shrink so RAM path keeps no probe tail */
             uint8_t *np = realloc(probe, got ? got : 1);
             if (np) probe = np;
         }
@@ -4448,8 +4449,8 @@ static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp) {
     /* A6-41: distinct codes (fflush -1, seek -2); callers map any
      * negative to "cannot read stdin". Spill-loop fread errors keep
      * the documented legacy EOF semantics at stdin_acquire's header
-     * (probe read errors likewise). A >8MiB stdin battery case for
-     * this branch is next-lane territory (tests). */
+     * (probe read errors likewise). A stdin past AEAD_RAM_THRESH is
+     * next-lane territory (tests). */
     if (fflush(f)) { fclose(f); return -1; }
     if (fseeko(f, 0, SEEK_SET)) { fclose(f); return -2; }
     *sp = f; return 1;
@@ -5922,8 +5923,8 @@ static int acquire_input(const char *in, const char *outp, FILE **inf,
     if (!in) {
         /* A7-06: stdin streaming FILE* bypasses the stream_eligible
          * output checks (symlink/dir/nonregular outp, unwritable
-         * parent) that gate file input -- a >8MiB stdin with a
-         * symlink -o followed symlink rewrite while small stdin
+         * parent) that gate file input -- a stdin >= AEAD_RAM_THRESH
+         * with a symlink -o followed symlink rewrite while small stdin
          * wrote through. Gate both FILE* branches on eligibility;
          * ineligible output reads fully to the blob path instead. */
         int stdin_ok = !outp || stream_eligible(NULL, outp);
@@ -6236,8 +6237,8 @@ static int do_encrypt(int argc, char **argv) {
     /* block_size already clamped to [16KiB, 256MiB] above (bed Q3),
      * so the u32 header field always fits. */
     /* Streaming encrypt engages when inf is set and the input is
-     * >=8MiB (use_stream below); smaller or non-seekable inputs
-     * take the whole-buffer path. Bytes identical either way. */
+     * >=AEAD_RAM_THRESH (use_stream below); smaller or non-seekable
+     * inputs take the whole-buffer path. Bytes identical either way. */
     int use_stream = 0;
     if (inf) {
         struct stat ist2;

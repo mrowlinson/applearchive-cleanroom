@@ -1793,10 +1793,14 @@ static stream *stream_create(alg_kind ak, const char *magic,
     st->magic = magic;
     st->blocksize = blocksize;
     st->out = out;
-    /* A11#10: queue depth follows the capped spawn count. */
+    /* A11#10: queue depth follows the capped spawn count. Refusal
+     * algs (lzraven/lzbitmap) cap q at 2: their speculation gate
+     * (stream_worker) keeps at most 2 blocks in encode past the
+     * write frontier, so deeper slots only presize idle in-bufs. */
     st->q = nthreads < 1 ? 1
             : (nthreads > MAX_THREADS ? (size_t)MAX_THREADS
                                       : (size_t)nthreads);
+    if ((ak == ALG_LZRAVEN || ak == ALG_LZBITMAP) && st->q > 2) st->q = 2;
     st->slots = calloc(st->q, sizeof *st->slots);
     st->tids = calloc(MAX_THREADS, sizeof *st->tids);
     if (!st->slots || !st->tids) die("malloc");
