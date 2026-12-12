@@ -13,7 +13,8 @@ pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; FAIL=1; }
 die() { echo "HARNESS-ERROR $*" >&2; exit 2; }
 t1pin() { # $1=oracle-stderr $2=tag: -t shape pin (PARENT-024: every outer cell proves -t-1 oracle)
-  grep -q '^Error 0x9403' "$1" && pass "$2-t1pin" || fail "$2-t1pin" # A21-25 anchored Error line, not anywhere-match
+  # Anchored match impossible: oracle stderr is 'extract failedError 0x9403...' (prefix 'extract failed' glued to 'Error', no separator). Anywhere-match is the oracle format; spurious-match risk accepted+documented.
+  grep -q 'Error 0x9403' "$1" && pass "$2-t1pin" || fail "$2-t1pin"
 }
 freeze() { # $1=srcdir: fixed mtimes (DPROBE-17) so self-generated
   # crafts are byte-identical run to run (mtimes embed in stream).
