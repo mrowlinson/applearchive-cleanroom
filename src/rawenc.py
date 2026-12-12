@@ -3,10 +3,13 @@
 Usage: rawenc.py SRCDIR OUT.aar
 Emits -a raw equivalent bytes for dir/file/symlink trees.
 """
+import contextlib
 import ctypes
+import mmap
 import os
 import stat
 import sys
+import tempfile
 from itertools import chain
 
 PROV_NAME = b"com.apple.provenance"
@@ -180,13 +183,19 @@ def _full(rootb, relb):
     return rootb if relb == b"" else os.path.join(rootb, relb)
 
 
-def encode_entry(rel, st, typ, rootb=None):
+_FILE_CHUNK = 1024 * 1024
+
+
+def iter_entry_parts(rel, st, typ, rootb=None):
+    """Yield one entry as pieces: prefix, file chunks, xat blob.
+    Concatenation is byte-identical to encode_entry; a regular
+    file's DAT payload is streamed in _FILE_CHUNK reads (DAT length
+    from seek-end size at open) instead of one whole-file bytes."""
     root = ROOTB if rootb is None else rootb
     if root is None:
         raise ValueError("encode_entry: rootb unset "
                          "(pass rootb or call through build_inner)")
     h = b""
-    payloads = []
     h += b"TYP1" + typ
     h += b"PATP" + _u16len("PATP path", rel) + rel
     if typ == b"L":
@@ -205,23 +214,45 @@ def encode_entry(rel, st, typ, rootb=None):
     mns = st.st_mtime_ns
     h = put_time(h, b"CTM", cns // 1_000_000_000, cns % 1_000_000_000)
     h = put_time(h, b"MTM", mns // 1_000_000_000, mns % 1_000_000_000)
-    if typ == b"F":
-        with open(full, "rb") as f:
-            data = f.read()
-        k, lb = dat_kind(len(data))
-        h += b"DAT" + k + lb
-        payloads.append(data)
-    if typ in (b"D", b"F", b"L"):
-        recs = xat_records(full, typ == b"L")
+    f = None
+    try:
+        if typ == b"F":
+            f = open(full, "rb")
+            f.seek(0, os.SEEK_END)
+            n = f.tell()
+            f.seek(0)
+            k, lb = dat_kind(n)
+            h += b"DAT" + k + lb
         xat = b""
-        for nm, val in recs:
-            rec = len(nm) + 1 + len(val) + 4
-            xat += rec.to_bytes(4, "little") + nm + b"\x00" + val
-        h += b"XATA" + _u16len("XATA blob", xat)
-        payloads.append(xat)
-    if typ == b"F" and st.st_nlink > 1:
-        h += b"HLC1\x00"
-    return entry(h, payloads)
+        if typ in (b"D", b"F", b"L"):
+            recs = xat_records(full, typ == b"L")
+            for nm, val in recs:
+                rec = len(nm) + 1 + len(val) + 4
+                xat += rec.to_bytes(4, "little") + nm + b"\x00" + val
+            h += b"XATA" + _u16len("XATA blob", xat)
+        if typ == b"F" and st.st_nlink > 1:
+            h += b"HLC1\x00"
+        hdrsize = 6 + len(h)
+        if hdrsize > 0xFFFF:
+            raise ValueError("entry header too large: %d bytes" % hdrsize)
+        yield b"AA01" + hdrsize.to_bytes(2, "little") + h
+        if f is not None:
+            remaining = n
+            while remaining > 0:
+                chunk = f.read(min(_FILE_CHUNK, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+        if xat:
+            yield xat
+    finally:
+        if f is not None:
+            f.close()
+
+
+def encode_entry(rel, st, typ, rootb=None):
+    return b"".join(iter_entry_parts(rel, st, typ, rootb))
 
 
 def _typ_of(mode):
@@ -241,13 +272,11 @@ def _typ_of(mode):
     # (ruling-grade negative); never silently omit such an entry.
 
 
-def walk(dirb, relb, rootb=None):
-    """Yield encoded entries pre-order (dir before children, names
-    sorted). Iterative (explicit stack): depth is bounded by memory,
-    not the Python recursion limit. Unreadable dirs raise OSError
-    (never a silently truncated archive); an entry vanishing
-    between listdir and lstat/readlink/open is skipped with a
-    stderr warning naming it."""
+def walk_parts(dirb, relb, rootb=None):
+    """Yield per-entry part-iterators pre-order (dir before children,
+    names sorted); same traversal/vanish semantics as walk(), but
+    entries are not materialized. The vanish check forces the first
+    part (prefix) before anything is yielded for that entry."""
     stack = [(dirb, relb, iter(sorted(os.listdir(dirb))))]
     while stack:
         curdirb, currelb, it = stack[-1]
@@ -268,21 +297,36 @@ def walk(dirb, relb, rootb=None):
         if typ is None:
             raise ValueError("unsupported file type (fifo/unknown): %s"
                              % os.fsdecode(fb))
+        parts = iter_entry_parts(rb, st, typ, rootb)
         try:
-            ent = encode_entry(rb, st, typ, rootb)
+            first = next(parts)
         except FileNotFoundError as e:
             sys.stderr.write("rawenc: skipping vanished entry %s: %s\n"
                              % (os.fsdecode(fb), e))
             continue
-        yield ent
+        yield chain([first], parts)
         if typ == b"D":
             stack.append((fb, rb, iter(sorted(os.listdir(fb)))))
+
+
+def walk(dirb, relb, rootb=None):
+    """Yield encoded entries pre-order (dir before children, names
+    sorted). Iterative (explicit stack): depth is bounded by memory,
+    not the Python recursion limit. Unreadable dirs raise OSError
+    (never a silently truncated archive); an entry vanishing
+    between listdir and lstat/readlink/open is skipped with a
+    stderr warning naming it."""
+    for parts in walk_parts(dirb, relb, rootb):
+        yield b"".join(parts)
 
 
 ROOTB = None
 
 
-def build_inner(rootb):
+def iter_inner_parts(rootb):
+    """Yield inner-archive pieces for the rootb tree (root entry,
+    then walk_parts) without materializing entries or the inner
+    bytes. ROOTB is set for the duration of iteration."""
     global ROOTB
     prev = ROOTB
     ROOTB = rootb
@@ -293,18 +337,66 @@ def build_inner(rootb):
             raise ValueError("unsupported root file type (fifo/unknown): %s"
                              % os.fsdecode(rootb))
         if typ == b"D":
-            root_ent = encode_entry(b"", st0, b"D", rootb)
-            return b"".join(chain([root_ent], walk(rootb, b"", rootb)))
-        return encode_entry(b"", st0, typ, rootb)
+            yield from iter_entry_parts(b"", st0, b"D", rootb)
+            for parts in walk_parts(rootb, b"", rootb):
+                yield from parts
+        else:
+            yield from iter_entry_parts(b"", st0, typ, rootb)
     finally:
         ROOTB = prev
 
 
-def script_main(wrap, alg=None):
+def build_inner(rootb):
+    return b"".join(iter_inner_parts(rootb))
+
+
+def write_inner_to(f, rootb):
+    """Stream inner(rootb) pieces into binary file obj f."""
+    n = 0
+    for part in iter_inner_parts(rootb):
+        f.write(part)
+        n += len(part)
+    return n
+
+
+@contextlib.contextmanager
+def spooled_inner(rootb, dirpath=None):
+    """Stream inner(rootb) to a temp file; yield a read-only mmap
+    of it (b"" when empty). Temp lives in dirpath when given and
+    creatable, else the default temp dir; unlinked on exit."""
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".aae-inner-", dir=dirpath)
+    except OSError:
+        fd, tmp = tempfile.mkstemp(prefix=".aae-inner-")
+    mm = None
+    fh = None
+    try:
+        with os.fdopen(fd, "wb") as f:
+            write_inner_to(f, rootb)
+        fh = open(tmp, "rb")
+        if os.fstat(fh.fileno()).st_size:
+            mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            yield mm
+        else:
+            yield b""
+    finally:
+        if mm is not None:
+            mm.close()
+        if fh is not None:
+            fh.close()
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def script_main(wrap, alg=None, stream_wrap=None):
     """Shared __main__ for the single-alg wrapper scripts (pbze/pbzx/
     pbzb/pbz4): build_inner(SRCDIR) -> wrap(inner) -> OUTFILE.
     alg="raw" (rawenc only) also accepts legacy trailing `--alg raw`;
-    any other trailing form/value is a usage exit 2 before any work."""
+    any other trailing form/value is a usage exit 2 before any work.
+    stream_wrap(inner_mm, f) instead spools the inner to a temp file,
+    mmaps it, streams the wrapped output to a temp file, renames."""
     argv = sys.argv[1:]
     if alg is not None and len(argv) == 4:
         if argv[2] != "--alg" or argv[3] != alg:
@@ -316,6 +408,22 @@ def script_main(wrap, alg=None):
         sys.stderr.write("usage: %s SRCDIR OUT.aar\n"
                          % os.path.basename(sys.argv[0] or "rawenc.py"))
         raise SystemExit(2)
+    if stream_wrap is not None:
+        out = argv[1]
+        d = os.path.dirname(os.path.abspath(out))
+        with spooled_inner(os.fsencode(argv[0]), dirpath=d) as imm:
+            fd, tmp = tempfile.mkstemp(prefix=".aae-encode-", dir=d)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    stream_wrap(imm, f)
+                os.replace(tmp, out)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        return
     data = build_inner(os.fsencode(argv[0]))
     out = wrap(data)  # evaluated BEFORE open: a wrap failure must
     # never truncate a pre-existing OUTFILE.

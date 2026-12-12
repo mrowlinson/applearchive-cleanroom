@@ -207,7 +207,9 @@ KNOWN_PBZ = (b"pbze", b"pbz4", b"pbzm", b"pbzb", b"pbzx", b"pbzz")
 
 
 def parse_chain(data):
-    """-> (inner_bytes, metas, mid). mid=None ok; else (blob)-path dict."""
+    """-> (inner, metas, mid). mid=None ok; else (blob)-path dict.
+    inner is a bytearray (raw path: bytes alias of data) -- callers
+    must not resize it while memoryview blobs from parse_inner live."""
     if len(data) == 0:
         return b"", [{"alg": "raw", "stored": True,
                       "unc": 0, "comp": 0}], None
@@ -234,7 +236,7 @@ def parse_chain(data):
         if off + 16 > len(data):
             if not blob:
                 raise FmtErr(_trunc("header"))
-            return bytes(inner), metas, {"kind": "trunchdr",
+            return inner, metas, {"kind": "trunchdr",
                                          "a": len(data) - off, "b": 16,
                                          "c": 0, "whole": len(inner),
                                          "kcut": k}
@@ -242,14 +244,14 @@ def parse_chain(data):
         if raw > bsize or pay > bsize:
             if not blob:
                 raise FmtErr(_badval())
-            return bytes(inner), metas, {"kind": "badval", "a": pay,
+            return inner, metas, {"kind": "badval", "a": pay,
                                          "b": raw, "c": bsize,
                                          "whole": len(inner), "kcut": k}
         unc, comp = raw, pay
         if off + 16 + comp > len(data):
             if not blob:
                 raise FmtErr(_trunc("payload"))
-            return bytes(inner), metas, {"kind": "truncpay",
+            return inner, metas, {"kind": "truncpay",
                                          "a": len(data) - off - 16,
                                          "b": comp, "c": 0,
                                          "whole": len(inner), "kcut": k}
@@ -260,7 +262,7 @@ def parse_chain(data):
             have2 = len(data) - off - 16 - comp
             if not blob:
                 raise FmtErr(_decfail(0))
-            return bytes(inner), metas, {"kind": "decfail", "a": k,
+            return inner, metas, {"kind": "decfail", "a": k,
                                          "b": comp, "c": unc,
                                          "whole": len(inner), "kcut": k,
                                          "out": out, "h2": have2,
@@ -271,7 +273,7 @@ def parse_chain(data):
                       "unc": unc, "comp": comp, "bsize": bsize})
         off += 16 + comp
         k += 1
-    return bytes(inner), metas, None
+    return inner, metas, None
 
 
 def parse_header(data, pos):
@@ -328,7 +330,10 @@ def parse_header(data, pos):
 
 def parse_inner(data):
     """-> (items, fcls, fsub, shortidx, shortavail, shortend). Short item
-    appended flagged; shortavail/end = its blob-region bytes/start."""
+    appended flagged; shortavail/end = its blob-region bytes/start.
+    Blob values are memoryview slices of data (no per-blob copy);
+    data must stay alive + unresized while items are in use."""
+    mv = memoryview(data)
     items, pos, fcls, fsub = [], 0, PF_OK, 0
     shortidx, shortavail, shortend = -1, 0, 0
     while pos < len(data):
@@ -349,7 +354,7 @@ def parse_inner(data):
                 # duplicate blob keys: first wins (C first-match);
                 # bp still advances per duplicate blob in the region.
                 if key not in blobs:
-                    blobs[key] = bytes(data[bp:bp + val])
+                    blobs[key] = mv[bp:bp + val]
                 bp += val
         if bad:
             shortidx = len(items)
@@ -433,7 +438,7 @@ def apply_xattr_blob(target, blob, islink):
         size = int.from_bytes(blob[pos:pos + 4], "little")
         if size < 4 or pos + size > len(blob):
             raise FmtErr("bad xattr record at %d" % pos)
-        rec = blob[pos + 4:pos + size]
+        rec = bytes(blob[pos + 4:pos + size])
         nul = rec.find(b"\0")
         if nul < 0:
             raise FmtErr("xattr name unterminated at %d" % pos)
