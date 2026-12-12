@@ -5,8 +5,8 @@
 # (src/lzbitmap.py + src/encode.py) and C, and C verdict matches the
 # oracle-bedded pins in vectors/lzbitmap-PINS.csv (C-vs-oracle) with live
 # /usr/bin/aa + libcompression-probe byte-compare on top.
-# Covers: all 21 .bm .aar corpus cells (1 parity + 2 C stored-fallback
-# + 18 refusal, refusal markers asserted py-vs-C), the 6 pinned stream cells, and
+# Covers: all 21 .bm .aar corpus cells (1 parity + 5 C stored-fallback
+# + 15 refusal, refusal markers asserted py-vs-C), the 6 pinned stream cells, and
 # 4 adversarial refusal stream cells.
 # Mapping to tests/test_lzbitmap.sh cells: every X.bm cell here replays the
 # identical corpus builder with C backend (in test_lzbitmap.sh the same
@@ -17,11 +17,16 @@
 # UNIFIED MAPPING (cport-unify): old `"$AAE_C" <dir> <out> --alg lzbitmap ...`
 # .aar corpus cells are now
 # `"$CLI" aar-encode --alg lzbitmap ... <dir> <out>` — same ae_main code
-# path. Success cells: identical bytes/exits. Refusal cells: the CLI wraps
-# the backend's exit-1 + raw marker into exit 2 + "aae-cli: aar-encode
-# --alg lzbitmap: <marker>" (same wrap the Python CLI and test_cli.sh
-# assert), so py rc=1/C rc=2 with marker grep on both sides replaces the old
-# raw-stderr cmp. Cell count and oracle comparisons unchanged.
+# path. Refusal semantics (true, both CLIs): the Python CLI
+# (src/encode.py _fail) wraps the backend refusal into rc=2 + "aae-cli:
+# aar-encode --alg lzbitmap: lzbitmap match-class input: <class> ..." —
+# the same rc=2 wrap the C CLI emits. There is no py rc=1 on this path
+# (rc=1 is only the raw backend, never the CLI). The stored fallback is
+# C-only (lzbitmapc.c wave7 bands; py has none since wave5 F1), so the
+# .aar cells take exactly three rc shapes: py=0/C=0 parity, py=2/C=2
+# both-refuse (marker grep on both stderrs), py=2/C=0 C stored-fallback
+# (C bytes == oracle + extract; py refusal tolerated with marker).
+# Cell count and oracle comparisons unchanged.
 # Usage: TMPDIR=<nvme-scratch> sh tests/test_lzbitmap_c.sh [workdir]
 # Needs: CLI (default WS unified build). Exit 0 GREEN/1 RED/2 setup.
 set -u
@@ -136,21 +141,24 @@ cell() { # $1=name $2=block
     chk "$_n.bm" sha "$(sha "$W/$_n.c.aar")" "$(sz "$W/$_n.c.aar")"
     rm -rf "$W/rt/$_n"; mkdir -p "$W/rt/$_n"
     "$ORACLE" extract -i "$W/$_n.c.aar" -d "$W/rt/$_n" 2>>"$W/$_n.ora.err" || { echo "FAIL $_n roundtrip-exit=$?"; fail=1; }
-  elif [ "$prc" = 1 ] && [ "$crc" = 2 ]; then
-    # Unified CLI wrap: exit 2 + "aae-cli: aar-encode --alg lzbitmap: <marker>".
-    if ! grep -q "lzbitmap match-class" "$W/$_n.py.err"; then
-      echo "FAIL $_n py refusal without marker"; fail=1; return
+  elif [ "$prc" = 2 ] && [ "$crc" = 2 ]; then
+    # Both CLIs refuse at rc=2 with the same wrap (py encode.py _fail,
+    # C cli.c die_msg): "aae-cli: aar-encode --alg lzbitmap: lzbitmap
+    # match-class input: <class> ...". Marker grep on both stderrs.
+    if ! grep -q "^aae-cli: aar-encode --alg lzbitmap: lzbitmap match-class input:" "$W/$_n.py.err"; then
+      echo "FAIL $_n py refusal without marker: [$(cat "$W/$_n.py.err")]"; fail=1; return
     fi
     if ! grep -q "^aae-cli: aar-encode --alg lzbitmap: .*lzbitmap match-class" "$W/$_n.c.err"; then
       echo "FAIL $_n C refusal without wrapped marker: [$(cat "$W/$_n.c.err")]"; fail=1; return
     fi
     chk "$_n.bm" refuse "refused" "$(sz "$W/$_n.expect.aar")"
-  elif [ "$prc" = 1 ] && [ "$crc" = 0 ]; then
-    # C stored-fallback for tiny lz-savings blocks (lzbitmapc.c): py
-    # still refuses (shared refuse pins unchanged for test_lzbitmap.sh);
-    # accept iff C bytes == oracle (beds-proven class: clean6 Q1).
+  elif [ "$prc" = 2 ] && [ "$crc" = 0 ]; then
+    # C-only stored fallback (lzbitmapc.c wave7 bands; py has no
+    # fallback and refuses rc=2): accept iff C bytes == oracle and the
+    # py refusal carries the match-class marker. Shared refuse pins
+    # stay unchanged for test_lzbitmap.sh (oracle verdicts).
     cmp -s "$W/$_n.expect.aar" "$W/$_n.c.aar" || { echo "FAIL $_n C-fallback!=oracle"; fail=1; return; }
-    if ! grep -q "lzbitmap match-class" "$W/$_n.py.err"; then echo "FAIL $_n py refusal without marker (stored-fallback branch, A24-25)"; fail=1; return; fi
+    if ! grep -q "^aae-cli: aar-encode --alg lzbitmap: lzbitmap match-class input:" "$W/$_n.py.err"; then echo "FAIL $_n py refusal without marker (stored-fallback branch): [$(cat "$W/$_n.py.err")]"; fail=1; return; fi
     echo "PASS $_n.bm (C stored-fallback, py refuse superseded by beds)"
     rm -rf "$W/rt/$_n"; mkdir -p "$W/rt/$_n"
     "$ORACLE" extract -i "$W/$_n.c.aar" -d "$W/rt/$_n" 2>>"$W/$_n.ora.err" || { echo "FAIL $_n roundtrip-exit=$?"; fail=1; }
