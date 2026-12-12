@@ -284,8 +284,9 @@ static uint32_t f2_expected(uint64_t rawlen) {
  * Black-box model of the oracle stream grammar (decoder-verified):
  * a slice is split into frames of <=524288 raw bytes; per frame,
  * chunk<64 stores raw, else an optimal-parse (forward DP with
- * per-position model snapshots in a ring, match lengths maximal
- * per candidate dist) token stream is ANS-coded (8 interleaved
+ * parent-pointer backpointers; the best-path model per position
+ * is materialized lazily from its parent at sweep time, match
+ * lengths maximal per candidate dist) token stream is ANS-coded (8 interleaved
  * lanes, reverse-encoded from the frame tail) and kept iff the
  * coded payload is smaller than the chunk, else stored.  Frame
  * disposition is per chunk (tail chunks <64 store even when the
@@ -295,8 +296,10 @@ static uint32_t f2_expected(uint64_t rawlen) {
  * walk (nearest-first, stop at len>=10 else longest; source 0
  * only within dist<=65536, sources 1..3 never indexed), and the
  * latest gram2 occurrence with source>=4 (short matches).  Parse:
- * forward DP with per-position model snapshots (ring) and
- * maximal match lengths per candidate dist. */
+ * forward DP with parent-pointer reconstruction and maximal
+ * match lengths per candidate dist.  For slices up to 2MiB the
+ * walks skip via prefix-k chains, reproducing the walk result
+ * and its 4096-step cap exactly (seq/counter ordinals). */
 typedef struct {
     uint16_t is_match[14][4];
     uint16_t cmd[14][16];
@@ -591,6 +594,17 @@ typedef struct {
     int32_t *heads; /* gram4 online heads (latest inserted per bucket) */
     int32_t *prev2; /* gram2 chain prev, size n (src>=4 only) */
     int32_t *heads2; /* gram2 online heads, 65536 buckets by gram value */
+    /* prefix-k skip indexes (fastk only, n<=RV_FAST_MAX_N): one chain
+     * family over {0} U [4..] for k=3..10, per-position gram4/gram2
+     * bucket sequence numbers, online heads + insert counters.  The
+     * seq/counter pair gives each candidate's exact ordinal in the
+     * gram4/gram2 chain (steps cap) in O(1). */
+    int32_t *seq4, *seq2;
+    int32_t *prevk;   /* 8*n, index (k-3)*n+p */
+    int32_t *headsK;  /* 8*RV_KHEADSIZE online heads */
+    int32_t *cnt4;    /* online gram4 insert counts per bucket */
+    int32_t *cnt2;    /* online gram2 insert counts per gram value */
+    int fastk;
     size_t n;
 } RvOcc;
 
@@ -601,6 +615,31 @@ static uint32_t rv_rd32(const uint8_t *p) {
 static uint32_t rv_hash32(uint32_t x) {
     x *= 0x9E3779B1u;
     return x ^ (x >> 16);
+}
+/* prefix-k skip indexes: enabled for slices up to 2MiB (prevk costs
+ * 32 bytes/byte); larger slices keep the plain chain walks. */
+#define RV_FAST_MAX_N 2097152u
+#define RV_KHEADSIZE 65536u
+#define RV_KHEADMASK (RV_KHEADSIZE - 1u)
+/* masked first k bytes at p as (w0,w1); caller ensures p+k<=n. */
+static void rv_prefix_words(const uint8_t *d, int32_t p, int32_t k, size_t n,
+                            uint64_t *w0, uint64_t *w1) {
+    uint64_t a = 0, b = 0;
+    if ((size_t)p + 8 <= n) {
+        memcpy(&a, d + p, 8);
+    } else {
+        for (int32_t i = 0; i < k && i < 8; i++)
+            a |= (uint64_t)d[p + i] << (8 * i);
+    }
+    if (k > 8) {
+        b = (uint64_t)d[p + 8] | ((k > 9) ? ((uint64_t)d[p + 9] << 8) : 0);
+    }
+    if (k < 8) a &= (1ULL << (8 * k)) - 1;
+    *w0 = a; *w1 = b;
+}
+static uint32_t rv_kbucket(uint64_t w0, uint64_t w1) {
+    uint64_t h = (w0 ^ (w1 * 0x9E3779B97F4A7C15ULL)) * 0x9E3779B97F4A7C15ULL;
+    return (uint32_t)(h >> 48) & RV_KHEADMASK;
 }
 static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
     occ->n = n;
@@ -631,6 +670,57 @@ static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
             occ->heads2[g] = (int32_t)p;
         }
     }
+    occ->fastk = 0;
+    if (n > 0 && n <= RV_FAST_MAX_N) {
+        occ->seq4 = calloc(n, sizeof(int32_t));
+        occ->seq2 = calloc(n, sizeof(int32_t));
+        occ->prevk = malloc(8 * n * sizeof(int32_t));
+        occ->headsK = malloc(8 * RV_KHEADSIZE * sizeof(int32_t));
+        occ->cnt4 = calloc(RV_HEADSIZE, sizeof(int32_t));
+        occ->cnt2 = calloc(65536, sizeof(int32_t));
+        if (occ->seq4 && occ->seq2 && occ->prevk && occ->headsK &&
+            occ->cnt4 && occ->cnt2) {
+            int32_t *thead = malloc(RV_KHEADSIZE * sizeof(int32_t));
+            if (thead) {
+                for (size_t p = 0; p + 4 <= n; p++) {
+                    if (p >= 1 && p <= 3) continue;
+                    uint32_t b = rv_hash32(rv_rd32(d + p)) & RV_HEADMASK;
+                    occ->seq4[p] = ++occ->cnt4[b];
+                }
+                if (n >= 6) {
+                    for (size_t p = 4; p + 2 <= n; p++) {
+                        uint32_t g = ((uint32_t)d[p] << 8) | d[p + 1];
+                        occ->seq2[p] = ++occ->cnt2[g];
+                    }
+                }
+                for (int32_t kk = 0; kk < 8; kk++) {
+                    int32_t k = kk + 3;
+                    memset(thead, 0xFF, RV_KHEADSIZE * sizeof(int32_t));
+                    for (size_t p = 0; p < n; p++) {
+                        if (!(p == 0 || p >= 4)) continue;
+                        if (p + (size_t)k > n) continue;
+                        uint64_t w0, w1;
+                        rv_prefix_words(d, (int32_t)p, k, n, &w0, &w1);
+                        uint32_t b = rv_kbucket(w0, w1);
+                        occ->prevk[(size_t)kk * n + p] = thead[b];
+                        thead[b] = (int32_t)p;
+                    }
+                }
+                free(thead);
+                memset(occ->headsK, 0xFF,
+                       8 * RV_KHEADSIZE * sizeof(int32_t));
+                memset(occ->cnt4, 0, RV_HEADSIZE * sizeof(int32_t));
+                memset(occ->cnt2, 0, 65536 * sizeof(int32_t));
+                occ->fastk = 1;
+            }
+        }
+        if (!occ->fastk) {
+            free(occ->seq4); free(occ->seq2); free(occ->prevk);
+            free(occ->headsK); free(occ->cnt4); free(occ->cnt2);
+            occ->seq4 = occ->seq2 = occ->prevk = NULL;
+            occ->headsK = occ->cnt4 = occ->cnt2 = NULL;
+        }
+    }
     memset(occ->heads, 0xFF, RV_HEADSIZE * sizeof(int32_t));
     memset(occ->heads2, 0xFF, 65536 * sizeof(int32_t));
     return 0;
@@ -640,7 +730,11 @@ static void rv_occ_free(RvOcc *occ) {
     free(occ->heads);
     free(occ->prev2);
     free(occ->heads2);
+    free(occ->seq4); free(occ->seq2); free(occ->prevk);
+    free(occ->headsK); free(occ->cnt4); free(occ->cnt2);
     occ->prev = occ->heads = occ->prev2 = occ->heads2 = NULL;
+    occ->seq4 = occ->seq2 = occ->prevk = NULL;
+    occ->headsK = occ->cnt4 = occ->cnt2 = NULL;
 }
 /* online finder state: heads hold latest inserted position < sweep.
  * Insert rules mirror the offline index: gram4 positions {0} U [4..],
@@ -650,15 +744,31 @@ static void rv_find_insert(RvOcc *occ, const uint8_t *d, int32_t pos) {
     if ((pos == 0 || pos >= 4) && (size_t)pos + 4 <= n) {
         uint32_t b = rv_hash32(rv_rd32(d + pos)) & RV_HEADMASK;
         occ->heads[b] = pos;
+        if (occ->fastk) occ->cnt4[b]++;
     }
     if (pos >= 4 && (size_t)pos + 2 <= n) {
         uint32_t g = ((uint32_t)d[pos] << 8) | d[pos + 1];
         occ->heads2[g] = pos;
+        if (occ->fastk) occ->cnt2[g]++;
+    }
+    if (occ->fastk && (pos == 0 || pos >= 4)) {
+        for (int32_t kk = 0; kk < 8; kk++) {
+            int32_t k = kk + 3;
+            if ((size_t)pos + (size_t)k > n) break;
+            uint64_t w0, w1;
+            rv_prefix_words(d, pos, k, n, &w0, &w1);
+            occ->headsK[(size_t)kk * RV_KHEADSIZE + rv_kbucket(w0, w1)] = pos;
+        }
     }
 }
 static void rv_find_reset(RvOcc *occ, const uint8_t *d, int32_t upto) {
     memset(occ->heads, 0xFF, RV_HEADSIZE * sizeof(int32_t));
     memset(occ->heads2, 0xFF, 65536 * sizeof(int32_t));
+    if (occ->fastk) {
+        memset(occ->headsK, 0xFF, 8 * RV_KHEADSIZE * sizeof(int32_t));
+        memset(occ->cnt4, 0, RV_HEADSIZE * sizeof(int32_t));
+        memset(occ->cnt2, 0, 65536 * sizeof(int32_t));
+    }
     for (int32_t p = 0; p < upto; p++) rv_find_insert(occ, d, p);
 }
 /* gram2 chain walk: see rv_gram2_dist after rv_mlen below. */
@@ -666,6 +776,19 @@ static int rv_mlen(const uint8_t *d, int32_t pos, int32_t dist, int32_t cap,
                    int32_t endpos) {
     int32_t lim = cap < endpos - pos ? cap : endpos - pos;
     int32_t l = 0;
+    /* word-at-a-time lcp (little-endian ctz gives first diff byte);
+     * loads stay within [0,endpos) as l+8<=lim<=endpos-pos. */
+    while (l + 8 <= lim) {
+        uint64_t a, b;
+        memcpy(&a, d + pos + l, 8);
+        memcpy(&b, d + pos + l - dist, 8);
+        uint64_t x = a ^ b;
+        if (x) {
+            l += (int32_t)(__builtin_ctzll(x) >> 3);
+            return l;
+        }
+        l += 8;
+    }
     while (l < lim && d[pos + l] == d[pos + l - dist]) l++;
     return l;
 }
@@ -678,10 +801,15 @@ static int32_t rv_gram2_dist(const RvOcc *occ, const uint8_t *d,
     int32_t bestd = -1;
     int bestl = 0;
     int steps = 0;
+    int32_t lim = endpos - pos < 332 ? endpos - pos : 332;
     while (p0 >= 4 && steps < 4096) {
         steps++;
         int32_t nxt = occ->prev2[p0];
+        if (bestl >= lim) break;
         int32_t dist = pos - p0;
+        /* l>bestl requires a match at offset bestl; skip full lcp
+         * otherwise (bestl<lim here, so offsets stay in range). */
+        if (bestl > 0 && d[p0 + bestl] != d[pos + bestl]) { p0 = nxt; continue; }
         int l = rv_mlen(d, pos, dist, 332, endpos);
         if (l >= 10) return dist;
         if (l > bestl) { bestl = l; bestd = dist; }
@@ -698,11 +826,15 @@ static int32_t rv_gram4_dist(const RvOcc *occ, const uint8_t *d,
     int32_t bestd = -1;
     int bestl = 0;
     int steps = 0;
+    int32_t lim = endpos - pos < 332 ? endpos - pos : 332;
     while (p0 >= 0 && steps < 4096) {
         steps++;
         int32_t nxt = occ->prev[p0];
+        if (bestl >= lim) break;
         if (p0 < pos && rv_rd32(d + p0) == key &&
             !(p0 == 0 && pos > 65536)) {
+            /* l>bestl requires a match at offset bestl (as above). */
+            if (bestl > 0 && d[p0 + bestl] != d[pos + bestl]) { p0 = nxt; continue; }
             int32_t dist = pos - p0;
             int l = rv_mlen(d, pos, dist, 332, endpos);
             if (l >= 10) return dist;
@@ -713,7 +845,108 @@ static int32_t rv_gram4_dist(const RvOcc *occ, const uint8_t *d,
     return bestd;
 }
 
-/* --- forward DP (maxlen tokens, snapshot ring) --- */
+/* Fast gram4 walk (exact same result as rv_gram4_dist): the
+ * nearest gram-equal candidate is located on the gram4 chain with
+ * its ordinal from seq4/cnt4; any candidate beating bestl must
+ * match the (bestl+1)-byte prefix, so the remainder is scanned on
+ * the prefix-k chain (hash-bucket chain filtered by exact prefix,
+ * ordinal cap applied to exact matches only, where seq4 is
+ * monotone).  Falls back to the plain walk when lim<10. */
+static int32_t rv_gram4_fast(const RvOcc *occ, const uint8_t *d,
+                             int32_t pos, int32_t endpos) {
+    int32_t lim = endpos - pos < 332 ? endpos - pos : 332;
+    if (lim < 10) return rv_gram4_dist(occ, d, pos, endpos);
+    uint32_t key = rv_rd32(d + pos);
+    uint32_t b4 = rv_hash32(key) & RV_HEADMASK;
+    int32_t total4 = occ->cnt4[b4];
+    int32_t p0 = occ->heads[b4];
+    int32_t c1 = -1;
+    while (p0 >= 0) {
+        int32_t ord = total4 - occ->seq4[p0] + 1;
+        if (occ->seq4[p0] == 0 || ord > 4096) return -1;
+        if (p0 < pos && rv_rd32(d + p0) == key &&
+            !(p0 == 0 && pos > 65536)) { c1 = p0; break; }
+        p0 = occ->prev[p0];
+    }
+    if (c1 < 0) return -1;
+    int l = rv_mlen(d, pos, pos - c1, 332, endpos);
+    if (l >= 10) return pos - c1;
+    int32_t bestd = pos - c1;
+    int bestl = l;
+    int32_t k = bestl + 1;
+    if (k > 10 || bestl >= lim) return bestd;
+    size_t n = occ->n;
+    uint64_t pw0, pw1;
+    rv_prefix_words(d, pos, k, n, &pw0, &pw1);
+    int32_t kk = k - 3;
+    const int32_t *pk = occ->prevk + (size_t)kk * n;
+    int32_t q = occ->headsK[(size_t)kk * RV_KHEADSIZE + rv_kbucket(pw0, pw1)];
+    while (q >= 0) {
+        uint64_t qw0, qw1;
+        rv_prefix_words(d, q, k, n, &qw0, &qw1);
+        if (qw0 == pw0 && qw1 == pw1 && occ->seq4[q] > 0) {
+            if (total4 - occ->seq4[q] + 1 > 4096) break;
+            if (!(q == 0 && pos > 65536) &&
+                d[q + bestl] == d[pos + bestl]) {
+                int lq = rv_mlen(d, pos, pos - q, 332, endpos);
+                if (lq >= 10) return pos - q;
+                if (lq > bestl) {
+                    bestl = lq; bestd = pos - q;
+                    if (bestl >= lim) return bestd;
+                }
+            }
+        }
+        q = pk[q];
+    }
+    return bestd;
+}
+/* Fast gram2 walk (exact same result as rv_gram2_dist): nearest
+ * candidate is the online head; beaters of bestl match the
+ * (bestl+1)-byte prefix and are scanned on the prefix-k chain with
+ * the gram2 ordinal cap (seq2/cnt2) on exact matches. */
+static int32_t rv_gram2_fast(const RvOcc *occ, const uint8_t *d,
+                             int32_t pos, int32_t endpos) {
+    int32_t lim = endpos - pos < 332 ? endpos - pos : 332;
+    if (lim < 10) return rv_gram2_dist(occ, d, pos, endpos);
+    uint32_t g = ((uint32_t)d[pos] << 8) | d[pos + 1];
+    int32_t c1 = occ->heads2[g];
+    if (c1 < 4) return -1;
+    int32_t total2 = occ->cnt2[g];
+    if (occ->seq2[c1] == 0 || total2 - occ->seq2[c1] + 1 > 4096) return -1;
+    int l = rv_mlen(d, pos, pos - c1, 332, endpos);
+    if (l >= 10) return pos - c1;
+    int32_t bestd = pos - c1;
+    int bestl = l;
+    int32_t k = bestl + 1;
+    if (k > 10 || bestl >= lim) return bestd;
+    size_t n = occ->n;
+    uint64_t pw0, pw1;
+    rv_prefix_words(d, pos, k, n, &pw0, &pw1);
+    int32_t kk = k - 3;
+    const int32_t *pk = occ->prevk + (size_t)kk * n;
+    int32_t q = occ->headsK[(size_t)kk * RV_KHEADSIZE + rv_kbucket(pw0, pw1)];
+    while (q >= 0) {
+        if (q >= 4) {
+            uint64_t qw0, qw1;
+            rv_prefix_words(d, q, k, n, &qw0, &qw1);
+            if (qw0 == pw0 && qw1 == pw1 && occ->seq2[q] > 0) {
+                if (total2 - occ->seq2[q] + 1 > 4096) break;
+                if (d[q + bestl] == d[pos + bestl]) {
+                    int lq = rv_mlen(d, pos, pos - q, 332, endpos);
+                    if (lq >= 10) return pos - q;
+                    if (lq > bestl) {
+                        bestl = lq; bestd = pos - q;
+                        if (bestl >= lim) return bestd;
+                    }
+                }
+            }
+        }
+        q = pk[q];
+    }
+    return bestd;
+}
+
+/* --- forward DP (maxlen tokens, parent-pointer ring) --- */
 #define RV_RING 512
 typedef struct {
     int32_t prev;
@@ -724,7 +957,6 @@ typedef struct {
     int32_t fs;
     double *dp;
     RvBack *back;
-    RvModel *ring;
 } RvDpCtx;
 
 static void rv_relax(RvDpCtx *cx, const uint8_t *d, int32_t pos,
@@ -735,12 +967,13 @@ static void rv_relax(RvDpCtx *cx, const uint8_t *d, int32_t pos,
     double nc = cx->dp[pos - cx->fs] + cost;
     double *slot = &cx->dp[np - cx->fs];
     if (nc < *slot - 1e-12) {
+        /* parent-pointer only: the model snapshot for np is
+         * materialized lazily at sweep time from back[np] (once,
+         * instead of a full copy+apply per improving relax). */
         *slot = nc;
         cx->back[np - cx->fs].prev = pos;
         cx->back[np - cx->fs].tok = *t;
-        RvModel *snap = &cx->ring[(size_t)np & (RV_RING - 1)];
-        *snap = *m;
-        rv_apply(snap, NULL, t, d, pos);
+        (void)m; (void)d;
     }
 }
 static int rv_in_rep(const RvModel *m, int32_t dist) {
@@ -805,7 +1038,8 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
         rv_relax(cx, d, pos, m, &t, c);
     }
     /* new matches: gram4 walk + gram2 walk (src>=4) */
-    int32_t gw = rv_gram4_dist(occ, d, pos, cx->endpos);
+    int32_t gw = occ->fastk ? rv_gram4_fast(occ, d, pos, cx->endpos)
+                            : rv_gram4_dist(occ, d, pos, cx->endpos);
     if (gw >= 0 && !rv_in_rep(m, gw)) {
         int l = rv_mlen(d, pos, gw, 332, cx->endpos);
         if (l >= 2) {
@@ -825,7 +1059,8 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
     }
     {
         /* gram2-walk candidate (src>=4; short matches) */
-        int32_t dist = rv_gram2_dist(occ, d, pos, cx->endpos);
+        int32_t dist = occ->fastk ? rv_gram2_fast(occ, d, pos, cx->endpos)
+                                  : rv_gram2_dist(occ, d, pos, cx->endpos);
         if (dist >= 0) {
             if (dist != gw && !rv_in_rep(m, dist)) {
                 int l = rv_mlen(d, pos, dist, 332, cx->endpos);
@@ -951,8 +1186,9 @@ typedef struct {
     RvTok tok;
 } RvTokNode;
 
-/* forward DP parse of one frame (snapshot-cost DP: candidates
- * costed from the best-path model snapshot at each position).
+/* forward DP parse of one frame (parent-pointer DP: candidates
+ * costed from the best-path model at each position, materialized
+ * lazily from back[np] at sweep time).
  * On success the out params hold the malloc'd token list
  * (forward order).  Returns 0/-1. */
 static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
@@ -971,7 +1207,6 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
     {
         RvDpCtx cx;
         cx.endpos = endpos; cx.fs = fs; cx.dp = dp; cx.back = back;
-        cx.ring = ring;
         dp[startpos - fs] = 0.0;
         ring[(size_t)startpos & (RV_RING - 1)] = *m_in;
         rv_find_reset(occ, d, fs);
@@ -982,6 +1217,15 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
                 rv_find_insert(occ, d, pos);
                 continue;
             }
+            /* materialize this position's best-path model once:
+             * parent slot is still live (parent >= pos-348 and the
+             * ring holds 512 slots, overwritten in sweep order). */
+            if (pos != startpos) {
+                RvModel *snap = &ring[(size_t)pos & (RV_RING - 1)];
+                const RvBack *bk = &back[pos - fs];
+                *snap = ring[(size_t)bk->prev & (RV_RING - 1)];
+                rv_apply(snap, NULL, &bk->tok, d, bk->prev);
+            }
             const RvModel *m = &ring[(size_t)pos & (RV_RING - 1)];
             rv_candidates(&cx, occ, d, pos, m);
             rv_find_insert(occ, d, pos);
@@ -989,7 +1233,7 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
     }
     if (dp[endpos - fs] == INFINITY) goto done;
     {
-        size_t cap = 1024, cnt = 0;
+        size_t cap = (size_t)chunk, cnt = 0;
         nodes = malloc(cap * sizeof *nodes);
         if (!nodes) goto done;
         int32_t p = endpos;
@@ -1025,7 +1269,7 @@ done:
 
 /* forward-sim + validate + reverse-encode one token list.
  * Validation: every match token must really match the data at its
- * position under the simulated rep stack (defensive; snapshot-DP
+ * position under the simulated rep stack (defensive; DP
  * tokens are valid by construction).
  * Returns payload or NULL (invalid/OOM); *m_out set on success. */
 static uint8_t *rv_sim_encode(const RvTokNode *nodes, size_t cnt,
@@ -1072,8 +1316,9 @@ done:
 }
 
 /* DP-parse + encode one frame chunk [fs, fs+chunk).
- * Forward snapshot DP (path snapshots in a ring; the finder heads
- * are maintained online as the sweep advances).  On success
+ * Forward parent-pointer DP (best-path models materialized lazily
+ * from backpointers; the finder heads are maintained online as
+ * the sweep advances).  On success
  * returns payload (malloc'd, *plen) and sets *m_out; NULL on
  * failure (caller stores the chunk raw; model unchanged). */
 static uint8_t *rv_encode_frame(const uint8_t *d, RvOcc *occ,
