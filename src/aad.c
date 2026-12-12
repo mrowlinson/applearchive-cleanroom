@@ -1173,6 +1173,20 @@ typedef struct {
     uint32_t unc;
     size_t inner_off;
 } SBlock;
+/* perf7f: streaming ordered-prefetch ring slot. Decoded bytes stay
+ * in the slot until the consumer adopts them (cache view aliases
+ * buf); claim reserves unc against the retention cap before decode
+ * so live decoded-but-unconsumed bytes stay bounded. */
+enum { PF_EMPTY = 0, PF_FILLING, PF_READY, PF_FAILED };
+typedef struct {
+    size_t idx; /* block index, (size_t)-1 when EMPTY */
+    size_t unc; /* claimed unc (retention accounting) */
+    int state;
+    int rc; /* decode_one_block rc when FAILED */
+    Buf buf;
+    size_t cap;
+} PfSlot;
+#define PF_CAP_BYTES (32u * 1024u * 1024u)
 typedef struct Src {
     int fd;
     int kind;
@@ -1188,6 +1202,29 @@ typedef struct Src {
     unsigned char *validated;
     int decfailed;
     int oom; /* a decode failed with -2 (OOM) vs undecodable/read */
+    /* perf7f prefetch (active only when g_threads>1 and started by
+     * try_streaming; inactive Src is exactly the serial path).
+     * Workers decode upcoming compressed blocks into ring slots;
+     * the main thread consumes strictly in block order in
+     * src_block_decode and sets validated/decfailed/oom there,
+     * mirroring serial timing. Workers never touch validated,
+     * cache, decfailed or oom (blocks/kind/fd are read-only). */
+    int pf_active;
+    int pf_stop;
+    pthread_mutex_t pf_mu;
+    pthread_cond_t pf_cv;
+    PfSlot *pf_slots;
+    size_t pf_nslots;
+    pthread_t *pf_tids;
+    int *pf_created;
+    int pf_ntids; /* allocated tids entries */
+    size_t pf_next; /* next block index to claim */
+    size_t pf_retained; /* sum unc of FILLING/READY/held slots */
+    long pf_held; /* slot held as cache view, -1 none */
+    long pf_last_idx; /* last adopted block index, -1 none */
+    size_t pf_floor; /* consumer jumped past blocks < floor (parse
+                        * skips DAT-only blocks); their slots are
+                        * released, never adopted, in this phase */
 } Src;
 
 static int pread_exact(int fd, unsigned char *buf, size_t n, size_t off) {
@@ -1235,10 +1272,325 @@ static int decode_one_block(int fd, const SBlock *b, int kind,
     return dr == -2 ? -2 : dr ? -1 : 0;
 }
 
+/* perf7f worker: claim compressed blocks in order, decode outside
+ * the lock (pread + compression_decode_buffer with per-worker
+ * scratch/paybuf, allocated once, freed at exit like val_worker).
+ * Stored blocks are skipped: the consumer preads them directly
+ * (src_range_iter never calls src_block_decode for them). Claim
+ * reserves unc against PF_CAP_BYTES so FILLING+READY+held decoded
+ * bytes stay <= the cap (one oversize block may exceed it alone:
+ * the retained==0 clause). Failures land in the slot verbatim;
+ * only the consumer reports them, in block order. */
+static void *pf_worker(void *argp) {
+    Src *s = (Src *)argp;
+    unsigned char *pay = NULL;
+    size_t paycap = 0;
+    void *scr = NULL;
+    for (;;) {
+        size_t idx;
+        const SBlock *b;
+        PfSlot *slot;
+        int rc;
+        pthread_mutex_lock(&s->pf_mu);
+        for (;;) {
+            if (s->pf_stop) {
+                pthread_mutex_unlock(&s->pf_mu);
+                free(pay);
+                free(scr);
+                return NULL;
+            }
+            if (s->pf_next >= s->nblocks) {
+                pthread_cond_wait(&s->pf_cv, &s->pf_mu);
+                continue;
+            }
+            idx = s->pf_next;
+            b = &s->blocks[idx];
+            if (b->comp == b->unc) {
+                s->pf_next++;
+                continue;
+            }
+            slot = &s->pf_slots[idx % s->pf_nslots];
+            if (slot->state != PF_EMPTY ||
+                (s->pf_retained &&
+                 s->pf_retained + b->unc > (size_t)PF_CAP_BYTES)) {
+                pthread_cond_wait(&s->pf_cv, &s->pf_mu);
+                continue;
+            }
+            s->pf_next++;
+            s->pf_retained += b->unc;
+            slot->idx = idx;
+            slot->unc = b->unc;
+            slot->state = PF_FILLING;
+            slot->rc = 0;
+            break;
+        }
+        pthread_mutex_unlock(&s->pf_mu);
+        rc = decode_one_block(s->fd, b, s->kind, &pay, &paycap,
+                              &slot->buf, &slot->cap, &scr);
+        pthread_mutex_lock(&s->pf_mu);
+        slot->rc = rc;
+        if (slot->idx < s->pf_floor) {
+            /* Consumer jumped past this block (parse DAT skip):
+             * release reservation instead of retaining forever. */
+            slot->state = PF_EMPTY;
+            slot->idx = (size_t)-1;
+            s->pf_retained -= slot->unc;
+        } else {
+            slot->state = rc ? PF_FAILED : PF_READY;
+        }
+        pthread_cond_broadcast(&s->pf_cv);
+        pthread_mutex_unlock(&s->pf_mu);
+    }
+}
+
+/* Start the prefetch pool; 1 active, 0 = stay serial (t1, <2 blocks,
+ * alloc/init failure, or no worker created). Mirrors the legacy
+ * parse_chain_par -2 fallback idiom. */
+static int src_pf_start(Src *s) {
+    int nw, t, created = 0;
+    size_t nslots, i;
+    int mu_ok = 0, cv_ok = 0;
+    if (g_threads <= 1 || s->nblocks < 2)
+        return 0;
+    nw = g_threads;
+    if ((size_t)nw > s->nblocks)
+        nw = (int)s->nblocks;
+    nslots = 2 * (size_t)nw + 2;
+    if (nslots > s->nblocks)
+        nslots = s->nblocks;
+    s->pf_slots = (PfSlot *)calloc(nslots, sizeof *s->pf_slots);
+    s->pf_tids = (pthread_t *)calloc((size_t)nw, sizeof *s->pf_tids);
+    s->pf_created = (int *)calloc((size_t)nw, sizeof *s->pf_created);
+    if (!s->pf_slots || !s->pf_tids || !s->pf_created)
+        goto fail;
+    if (pthread_mutex_init(&s->pf_mu, NULL) != 0)
+        goto fail;
+    mu_ok = 1;
+    if (pthread_cond_init(&s->pf_cv, NULL) != 0)
+        goto fail;
+    cv_ok = 1;
+    for (i = 0; i < nslots; i++)
+        s->pf_slots[i].idx = (size_t)-1;
+    s->pf_nslots = nslots;
+    s->pf_ntids = nw;
+    s->pf_next = 0;
+    s->pf_retained = 0;
+    s->pf_stop = 0;
+    s->pf_held = -1;
+    s->pf_last_idx = -1;
+    s->pf_floor = 0;
+    for (t = 0; t < nw; t++) {
+        if (pthread_create(&s->pf_tids[t], NULL, pf_worker, s) == 0) {
+            s->pf_created[t] = 1;
+            created++;
+        }
+    }
+    if (!created)
+        goto fail;
+    s->pf_active = 1;
+    return 1;
+fail:
+    if (cv_ok)
+        pthread_cond_destroy(&s->pf_cv);
+    if (mu_ok)
+        pthread_mutex_destroy(&s->pf_mu);
+    free(s->pf_slots);
+    free(s->pf_tids);
+    free(s->pf_created);
+    s->pf_slots = NULL;
+    s->pf_tids = NULL;
+    s->pf_created = NULL;
+    s->pf_nslots = 0;
+    s->pf_ntids = 0;
+    return 0;
+}
+
+/* Stop + join + free everything pool-owned. Idempotent (inactive
+ * Src is a no-op); called explicitly before src_validate_rest and
+ * from src_free so every try_streaming exit joins workers first. */
+static void src_pf_stop(Src *s) {
+    int t;
+    size_t i;
+    if (!s->pf_active)
+        return;
+    pthread_mutex_lock(&s->pf_mu);
+    s->pf_stop = 1;
+    pthread_cond_broadcast(&s->pf_cv);
+    pthread_mutex_unlock(&s->pf_mu);
+    for (t = 0; t < s->pf_ntids; t++)
+        if (s->pf_created[t])
+            pthread_join(s->pf_tids[t], NULL);
+    if (s->pf_held >= 0) { /* drop the cache view into the slot */
+        s->cache.data = NULL;
+        s->cache.len = 0;
+        s->cache_cap = 0;
+        s->cache_idx = -1;
+        s->cache.borrowed = 0;
+        s->pf_held = -1;
+    }
+    for (i = 0; i < s->pf_nslots; i++)
+        free(s->pf_slots[i].buf.data);
+    free(s->pf_slots);
+    free(s->pf_tids);
+    free(s->pf_created);
+    pthread_mutex_destroy(&s->pf_mu);
+    pthread_cond_destroy(&s->pf_cv);
+    s->pf_slots = NULL;
+    s->pf_tids = NULL;
+    s->pf_created = NULL;
+    s->pf_nslots = 0;
+    s->pf_ntids = 0;
+    s->pf_next = 0;
+    s->pf_retained = 0;
+    s->pf_last_idx = -1;
+    s->pf_floor = 0;
+    s->pf_stop = 0;
+    s->pf_active = 0;
+}
+
+/* Pool consumer (main thread). Adopts the READY slot for idx as
+ * the cache view (zero copy; emits read s->cache as today) and
+ * applies the serial body's bookkeeping at the same instant:
+ * validated[idx] on success, decfailed/oom + cache_idx=-1 on
+ * failure, first failure in block order wins because consumption
+ * is strictly in order. Backward re-reads (behind the ring) fall
+ * back to inline serial decode instead of waiting forever. */
+static int src_block_decode_pf(Src *s, size_t idx) {
+    PfSlot *slot;
+    pthread_mutex_lock(&s->pf_mu);
+    if (s->cache_idx == (long)idx) {
+        pthread_mutex_unlock(&s->pf_mu);
+        return 0;
+    }
+    if ((long)idx <= s->pf_last_idx) {
+        if (s->pf_held >= 0) {
+            PfSlot *h = &s->pf_slots[s->pf_held];
+            h->state = PF_EMPTY;
+            h->idx = (size_t)-1;
+            s->pf_retained -= h->unc;
+            s->pf_held = -1;
+            s->cache.data = NULL;
+            s->cache.len = 0;
+            s->cache_cap = 0;
+            s->cache_idx = -1;
+            s->cache.borrowed = 0;
+            pthread_cond_broadcast(&s->pf_cv);
+        }
+        pthread_mutex_unlock(&s->pf_mu);
+        {
+            int rc = decode_one_block(s->fd, &s->blocks[idx], s->kind,
+                                      &s->paybuf, &s->paycap, &s->cache,
+                                      &s->cache_cap, &s->scr);
+            if (rc != 0) {
+                s->decfailed = 1;
+                s->cache_idx = -1;
+                if (rc == -2)
+                    s->oom = 1;
+                return rc == -2 ? -2 : -1;
+            }
+        }
+        s->cache_idx = (long)idx;
+        s->pf_last_idx = (long)idx;
+        s->validated[idx] = 1;
+        return 0;
+    }
+    if (s->pf_held >= 0) {
+        PfSlot *h = &s->pf_slots[s->pf_held];
+        h->state = PF_EMPTY;
+        h->idx = (size_t)-1;
+        s->pf_retained -= h->unc;
+        s->pf_held = -1;
+        s->cache.data = NULL; /* view into slot: never freed here */
+        s->cache.len = 0;
+        s->cache_cap = 0;
+        s->cache_idx = -1;
+        s->cache.borrowed = 0;
+        pthread_cond_broadcast(&s->pf_cv);
+    }
+    /* cache now holds nothing adoptable: drop any serial-owned
+     * buffer (backward decode) before aliasing a slot. */
+    free(s->cache.data);
+    s->cache.data = NULL;
+    s->cache.len = 0;
+    s->cache_cap = 0;
+    s->cache_idx = -1;
+    s->cache.borrowed = 0;
+    /* Forward jump: blocks in (last, idx) are skipped this phase
+     * (parse jumps over DAT spans). Release their READY slots so
+     * retention cannot fill with blocks nobody will adopt. */
+    s->pf_floor = idx;
+    {
+        size_t si;
+        for (si = 0; si < s->pf_nslots; si++) {
+            PfSlot *q = &s->pf_slots[si];
+            if ((q->state == PF_READY || q->state == PF_FAILED) &&
+                q->idx < idx) {
+                q->state = PF_EMPTY;
+                q->idx = (size_t)-1;
+                s->pf_retained -= q->unc;
+            }
+        }
+        pthread_cond_broadcast(&s->pf_cv);
+    }
+    for (;;) {
+        slot = &s->pf_slots[idx % s->pf_nslots];
+        if (slot->idx == idx && slot->state == PF_READY) {
+            s->pf_held = (long)(idx % s->pf_nslots);
+            s->cache.data = slot->buf.data;
+            s->cache.len = slot->buf.len;
+            s->cache.borrowed = 1;
+            s->cache_idx = (long)idx;
+            s->pf_last_idx = (long)idx;
+            s->validated[idx] = 1;
+            pthread_mutex_unlock(&s->pf_mu);
+            return 0;
+        }
+        if (slot->idx == idx && slot->state == PF_FAILED) {
+            int rc = slot->rc;
+            slot->state = PF_EMPTY;
+            slot->idx = (size_t)-1;
+            s->pf_retained -= slot->unc;
+            s->decfailed = 1;
+            s->cache_idx = -1;
+            if (rc == -2)
+                s->oom = 1;
+            pthread_cond_broadcast(&s->pf_cv);
+            pthread_mutex_unlock(&s->pf_mu);
+            return rc == -2 ? -2 : -1;
+        }
+        if (idx < s->pf_next && slot->idx != idx) {
+            /* Already claimed once and released (backward re-read
+             * then forward resume over released blocks): the ring
+             * never revisits idx, so waiting would deadlock. Fall
+             * back to inline serial decode, same bookkeeping. */
+            pthread_mutex_unlock(&s->pf_mu);
+            {
+                int rc = decode_one_block(s->fd, &s->blocks[idx], s->kind,
+                                          &s->paybuf, &s->paycap, &s->cache,
+                                          &s->cache_cap, &s->scr);
+                if (rc != 0) {
+                    s->decfailed = 1;
+                    s->cache_idx = -1;
+                    if (rc == -2)
+                        s->oom = 1;
+                    return rc == -2 ? -2 : -1;
+                }
+            }
+            s->cache_idx = (long)idx;
+            s->pf_last_idx = (long)idx;
+            s->validated[idx] = 1;
+            return 0;
+        }
+        pthread_cond_wait(&s->pf_cv, &s->pf_mu);
+    }
+}
+
 /* 0 ok; -1 undecodable/read; -2 OOM (s->oom set). Callers on the
  * range paths collapse either failure to -1; try_streaming falls
  * back to legacy, whose serial loop is the reporting authority. */
 static int src_block_decode(Src *s, size_t idx) {
+    if (s->pf_active)
+        return src_block_decode_pf(s, idx);
     const SBlock *b = &s->blocks[idx];
     int rc;
     if (s->cache_idx == (long)idx)
@@ -3200,6 +3552,7 @@ static void cap_replay(FILE *tmp, int saved) {
  * NULL-cache failure, not use-after-free; s->fd is caller-owned
  * and closed by the caller (try_streaming), never here. */
 static void src_free(Src *s) {
+    src_pf_stop(s); /* join workers before anything they read is freed */
     free(s->blocks);
     s->blocks = NULL;
     free(s->cache.data);
@@ -3303,6 +3656,7 @@ static int try_streaming(const char *path, const char *root) {
     s.validated = (unsigned char *)calloc(s.nblocks ? s.nblocks : 1, 1);
     if (!s.validated)
         goto fallback;
+    (void)src_pf_start(&s); /* perf7f: no-op serial when g_threads<=1 */
     if (parse_stream_pass(&s, &items, &nitems, &arena) != 0)
         goto fallback;
     if (snap_walk(root, &snap) != 0) {
@@ -3316,9 +3670,15 @@ static int try_streaming(const char *path, const char *root) {
         ps_free(&snap);
         goto fallback_items;
     }
+    /* perf7f: fresh pool for the extract sweep (consumer index
+     * restarts at block 0; the parse pool's retained slots are
+     * discarded, validated[] marks it set are kept). */
+    src_pf_stop(&s);
+    (void)src_pf_start(&s);
     erc = extract(items, nitems, root, 0, 0, (size_t)-1, 0, 0,
                   (unsigned long long)s.inner_total, 0, &s);
     bad = s.decfailed;
+    src_pf_stop(&s); /* before validate_rest's own workers */
     if (!bad && src_validate_rest(&s) != 0)
         bad = 1;
     /* bad covers undecodable and OOM (s.oom) alike: both fall back
