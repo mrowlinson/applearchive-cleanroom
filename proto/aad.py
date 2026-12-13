@@ -375,14 +375,25 @@ def _get(entries, key):
 
 
 def safe_join(root, rel):
-    # C safe_join contract (aad.c): reject empty rel, leading '/',
-    # '..' segments, embedded NUL, and targets at/over the 4096 cap.
-    if not rel or rel[:1] == b"/" or b"\x00" in rel:
+    # C safe_join contract (aad.c) + fx4 clusters E+D: truncate rel
+    # at the first NUL before segment processing (oracle strlen
+    # semantics); reject empty-after-truncation, leading '/', '..'
+    # segments, a trailing '/', interior '.' segments (not first,
+    # not last) and interior empty segments ('//'); leading './'
+    # and a trailing '/.' segment are stripped.
+    _nul = rel.find(b"\x00")
+    if _nul >= 0:
+        rel = rel[:_nul]
+    if not rel or rel[:1] == b"/" or rel.endswith(b"/"):
         raise FmtErr("path traversal")
     parts = rel.split(b"/")
     out = os.path.abspath(root)
-    for part in parts:
-        if part in (b"", b"."):
+    for _idx, part in enumerate(parts):
+        if part == b"":
+            raise FmtErr("path traversal")
+        if part == b".":
+            if _idx != 0 and _idx != len(parts) - 1:
+                raise FmtErr("path traversal")
             continue
         if part == b"..":
             raise FmtErr("path traversal")
@@ -555,9 +566,18 @@ def eisdir_err(done, path):
           % (b, a, a), file=sys.stderr)
 
 
-def _mkparents(path, repl, boundary=None):
+class _BlockedParent(Exception):
+    """fx4 cluster A: a non-dir parent component strictly below the
+    extraction root. The occupant is left untouched (never
+    unlinked/replaced) and nothing is created beneath it; repl
+    records the prefix purely as modal taint for the child."""
+
+
+def _mkparents(path, repl, boundary=None, block_below=False):
     """Gated parents (G9 modal, NOTE-048): missing -> mkdir 0755;
-    non-dir occupant -> unlink + mkdir 0755 + record in repl.
+    non-dir occupant -> unlink + mkdir 0755 + record in repl,
+    unless block_below (fx4 cluster A: strictly-below-root non-dir
+    occupants raise _BlockedParent instead of being replaced).
     With boundary (the extraction root): the climb stops at the
     boundary and a non-dir occupant strictly above it is refused
     (OSError) instead of replaced — never destroy outside root."""
@@ -588,6 +608,11 @@ def _mkparents(path, repl, boundary=None):
         else:
             if stat.S_ISDIR(st.st_mode):
                 continue
+        if bnd is not None and block_below and prefix != bnd and \
+                prefix.startswith(bnd + os.sep):
+            if prefix not in repl:
+                repl.append(prefix)
+            raise _BlockedParent(prefix)
         if bnd is not None and prefix != bnd and \
                 not prefix.startswith(bnd + os.sep):
             raise OSError("refusing to replace non-directory above "
@@ -599,12 +624,45 @@ def _mkparents(path, repl, boundary=None):
 
 
 def _try_mkparents(path, repl, boundary=None):
-    """-> True if _mkparents raised OSError (caller aborts)."""
+    """-> 0 ok, 2 blocked-parent (fx4 cluster A: fall through to
+    the modal under-repl check), 1 on OSError (caller aborts)."""
     try:
-        _mkparents(path, repl, boundary)
+        _mkparents(path, repl, boundary, block_below=True)
+    except _BlockedParent:
+        return 2
     except OSError:
-        return True
-    return False
+        return 1
+    return 0
+
+
+def _dup_fail(nk, prev, pat, target, hdr):
+    """fx4 cluster C: type-changing duplicate keeps first; oracle
+    stanza per attempted new kind (C dup_fail mirror). prev 'P' ->
+    F is the deterministic-modal deliberate divergence (oracle
+    hangs in a blocking fifo open; see report)."""
+    rel = _show(pat)
+    if nk == "D":
+        print_hdr(hdr, 0xc804d800)
+        print("mkdir failed: %s\ncreating fs object: %s" % (rel, rel),
+              file=sys.stderr)
+    elif nk == "L":
+        print_hdr(hdr, 0xc8050011)
+        print("File exists: symlink %s\ncreating fs object: %s"
+              % (rel, rel), file=sys.stderr)
+    elif nk == "P":
+        print_hdr(hdr, 0xc8051c11)
+        print("File exists: mkfifo %s\ncreating fs object: %s"
+              % (rel, rel), file=sys.stderr)
+    elif prev == "L":  # F on archive symlink: ELOOP
+        print_hdr(hdr, 0xc305ac3e)
+        print("Too many levels of symbolic links: %s\n"
+              "Too many levels of symbolic links: %s\n"
+              "opening output file: %s" % (rel, target, target),
+              file=sys.stderr)
+    else:  # F on archive fifo: deterministic modal
+        print_hdr(hdr, 0x83058800)
+        print("a parent of path is not a directory: %s\ninvalid path: %s"
+              % (rel, rel), file=sys.stderr)
 
 
 def _under_repl_cfail(pat, target, repl, islink, cfails, htargets=None):
@@ -679,14 +737,15 @@ def _extract_htargets(items):
         _, typ0 = _get(entries0, b"TYP")
         lst0, lnk0 = _get(entries0, b"LNK")
         if typ0 == ord("H") and lst0 == ord("P") and lnk0:
-            htargets.add(bytes(lnk0))
+            # fx4 cluster E: LNK truncates at first NUL (both sides).
+            htargets.add(bytes(lnk0).split(b"\x00")[0])
     return htargets
 
 
 def _extract_phase1(items, root, midchain, shortidx, shortpresent,
                     whole, shortend, inner, repl, htargets, files,
                     dirs, scols, fsts, eis, hlc_first, hlinks, cfails,
-                    hdr, failed, scount, aborted, shortstop):
+                    hdr, failed, scount, aborted, shortstop, seen=None):
     # phase 1: create everything, forward. aborts stop creation only.
     for k, (entries, blobs) in enumerate(items):
         if aborted or shortstop:
@@ -695,7 +754,7 @@ def _extract_phase1(items, root, midchain, shortidx, shortpresent,
             k, entries, blobs, items, root, midchain, shortidx,
             shortpresent, whole, shortend, inner, repl, htargets,
             files, dirs, scols, fsts, eis, hlc_first, hlinks, cfails,
-            hdr, failed, scount, aborted, shortstop)
+            hdr, failed, scount, aborted, shortstop, seen=seen)
         if _stop:
             break
     return failed, scount, aborted, shortstop
@@ -704,7 +763,8 @@ def _extract_phase1(items, root, midchain, shortidx, shortpresent,
 def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
                   shortpresent, whole, shortend, inner, repl, htargets,
                   files, dirs, scols, fsts, eis, hlc_first, hlinks,
-                  cfails, hdr, failed, scount, aborted, shortstop):
+                  cfails, hdr, failed, scount, aborted, shortstop,
+                  seen=None):
     def abort(msg):
         if msg:
             print(msg, file=sys.stderr)
@@ -741,11 +801,20 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
         return (True, failed, scount, aborted, shortstop)
     if pat is None or pst != ord("P"):
         return (False, failed, scount, aborted, shortstop)
+    # fx4 cluster E: PAT truncates at first NUL (all-NUL -> empty).
+    pat = bytes(pat).split(b"\x00")[0]
     if len(pat) == 0:
         if typ == ord("D"):
             dirs.append((root, entries, blobs, k))
         elif typ == ord("F"):
             eis.append(root)
+            failed += 1
+            scount += 1
+        elif typ == ord("L"):
+            # fx4 probe Z2: empty-PAT L fails File-exists (rc1).
+            print_hdr(hdr, 0xc8050011)
+            print("File exists: symlink \ncreating fs object: ",
+                  file=sys.stderr)
             failed += 1
             scount += 1
         return (False, failed, scount, aborted, shortstop)
@@ -758,10 +827,24 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
         return (True, failed, scount, aborted, shortstop)
     if midchain and shortidx == -1 and items and k == len(items) - 1:
         return (False, failed, scount, aborted, shortstop)  # midchain clean parse: last item dropped (E4)
+    # fx4 cluster C: type-changing duplicate keeps first.
+    if seen is not None and typ in (ord("F"), ord("D"), ord("L"),
+                                    ord("P")):
+        _prev = seen.get(target)
+        if _prev is not None:
+            _nk = chr(typ)
+            _proceed = ((_prev == _nk and _nk in ("F", "D")) or
+                        (_prev == "D" and _nk == "F"))
+            if not _proceed:
+                _dup_fail(_nk, _prev, pat, target, hdr)
+                failed += 1
+                scount += 1
+                return (False, failed, scount, aborted, shortstop)
     _act, failed, scount, aborted, shortstop = _extract_short(
         k, shortidx, midchain, typ, entries, blobs, shortend, inner,
         shortpresent, whole, target, pat, repl, htargets, hdr, failed,
-        scount, aborted, shortstop, eis, files, cfails, fsts, root)
+        scount, aborted, shortstop, eis, files, cfails, fsts, root,
+        seen=seen)
     if _act == 1:
         return (False, failed, scount, aborted, shortstop)
     if _act == 2:
@@ -770,17 +853,18 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
         # Modal check BEFORE creating anything (C parent-only ensure
         # then check): a D under an already-replaced prefix must not
         # leave real dirs behind (fails cfail without creation).
-        if _under_repl_cfail(pat, target, repl, False, cfails) == 2:
+        # fx4 probe E08: D takes the non-F triple (islink=True).
+        if _under_repl_cfail(pat, target, repl, True, cfails) == 2:
             failed += 1
             scount += 1
             return (False, failed, scount, aborted, shortstop)
         parent = os.path.dirname(target)
-        if parent and _try_mkparents(parent, repl, root):
+        if parent and _try_mkparents(parent, repl, root) == 1:
             aborted = abort("mkdir failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
-        if _under_repl_cfail(pat, target, repl, False, cfails) == 2:
+        if _under_repl_cfail(pat, target, repl, True, cfails) == 2:
             failed += 1
             scount += 1
             return (False, failed, scount, aborted, shortstop)
@@ -788,20 +872,23 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             os.mkdir(target, 0o755)
         except FileExistsError:
             if not os.path.isdir(target) or os.path.islink(target):
+                # fx4 cluster B: D-replaced dir carries no repl
+                # taint; children extract rc0 (oracle E12/E12b).
                 os.unlink(target)
                 os.mkdir(target, 0o755)
-                if target not in repl:
-                    repl.append(target)
         except OSError:
             aborted = abort("mkdir failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         dirs.append((target, entries, blobs, k))
+        if seen is not None:
+            seen[target] = "D"
     elif typ == ord("F"):
         _stop, failed, scount, aborted = _extract_item_F(
             target, entries, blobs, k, pat, repl, htargets, hlc_first,
-            files, fsts, eis, cfails, hdr, failed, scount, aborted, root)
+            files, fsts, eis, cfails, hdr, failed, scount, aborted, root,
+            seen=seen)
         return (_stop, failed, scount, aborted, shortstop)
     elif typ == ord("L"):
         lst, lnk = _get(entries, b"LNK")
@@ -812,7 +899,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         parent = os.path.dirname(target)
-        if parent and _try_mkparents(parent, repl, root):
+        if parent and _try_mkparents(parent, repl, root) == 1:
             aborted = abort("mkdir failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
@@ -824,16 +911,21 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
         try:
             if os.path.lexists(target):
                 os.remove(target)
-            os.symlink(lnk.decode("utf-8", "surrogateescape"), target)
+            # fx4 cluster E: LNK truncates at first NUL (no
+            # embedded-null ValueError traceback).
+            _tgt = bytes(lnk).split(b"\x00")[0]
+            os.symlink(_tgt.decode("utf-8", "surrogateescape"), target)
         except OSError:
             aborted = abort("symlink failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         files.append((target, entries, blobs, True, k))
+        if seen is not None:
+            seen[target] = "L"
     elif typ == ord("P"):
         parent = os.path.dirname(target)
-        if parent and _try_mkparents(parent, repl, root):
+        if parent and _try_mkparents(parent, repl, root) == 1:
             aborted = abort("mkdir failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
@@ -853,6 +945,8 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         files.append((target, entries, blobs, False, k))
+        if seen is not None:
+            seen[target] = "P"
     elif typ == ord("S"):
         scols.append(entries)
         failed += 1
@@ -865,7 +959,9 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
-        hlinks.append((target, lnk, _show(pat)))
+        # fx4 cluster E: H LNK truncates at first NUL.
+        hlinks.append((target, bytes(lnk).split(b"\x00")[0],
+                       _show(pat)))
     elif typ == ord("B") or typ == ord("C"):
         dst_, dev = _get(entries, b"DEV")
         if dst_ is None:
@@ -885,7 +981,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
 def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                    inner, shortpresent, whole, target, pat, repl, htargets,
                    hdr, failed, scount, aborted, shortstop, eis, files,
-                   cfails, fsts, rootb):
+                   cfails, fsts, rootb, seen=None):
     def abort(msg):
         if msg:
             print(msg, file=sys.stderr)
@@ -943,7 +1039,7 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                                   shortend + doff + wlen])
                       if doff is not None else b"")
             parent = os.path.dirname(target)
-            if parent and _try_mkparents(parent, repl, rootb):
+            if parent and _try_mkparents(parent, repl, rootb) == 1:
                 aborted = abort("mkdir failed: %s" % _show(pat))
                 failed += 1
                 hdr[0] = True
@@ -969,6 +1065,8 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                 hdr[0] = True
                 return (2, failed, scount, aborted, shortstop)
             files.append((target, entries, blobs, False, k))
+            if seen is not None:
+                seen[target] = "F"
             return (2, failed, scount, aborted, shortstop)
         shortstop = True
     return (0, failed, scount, aborted, shortstop)
@@ -976,14 +1074,14 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
 
 def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
                     hlc_first, files, fsts, eis, cfails, hdr, failed,
-                    scount, aborted, rootb=None):
+                    scount, aborted, rootb=None, seen=None):
     def abort(msg):
         if msg:
             print(msg, file=sys.stderr)
         return True
 
     parent = os.path.dirname(target)
-    if parent and _try_mkparents(parent, repl, rootb):
+    if parent and _try_mkparents(parent, repl, rootb) == 1:
         aborted = abort("mkdir failed: %s" % _show(pat))
         failed += 1
         hdr[0] = True
@@ -1031,6 +1129,8 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         if hlc is not None:
             hlc_first[hlc] = target
     files.append((target, entries, blobs, False, k))
+    if seen is not None:
+        seen[target] = "F"
     return (False, failed, scount, aborted)
 
 
@@ -1138,7 +1238,7 @@ def _extract_flush_fsts(fsts, hdr):
               file=sys.stderr)
 
 
-def _extract_hlinks(hlinks, root, repl, hdr, failed, scount):
+def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
     # H pass (runs even on abort; trailer iff failure)
     hfailed = False
     for target, lnk, rel in hlinks:
@@ -1176,12 +1276,14 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount):
             hfailed = True
             continue
         parent = os.path.dirname(target)
-        if parent and _try_mkparents(parent, repl, root):
+        if parent and _try_mkparents(parent, repl, root) == 1:
             print_hdr(hdr, 0xc8104800)
             print("link failed: %s" % rel, file=sys.stderr)
             failed += 1
             hfailed = True
             continue
+        # fx4 cluster A: blocked parent (==2) falls through to the
+        # under-repl PATH-side check below via the repl taint.
         if _under_repl(target, repl):
             # H PATH-side: inline pair (hypothesis; A-027#2
             # covers target-side only).
@@ -1190,6 +1292,16 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount):
                   % (rel, rel), file=sys.stderr)
             failed += 1
             scount += 1
+            hfailed = True
+            continue
+        # fx4 cluster C: archive-created occupant keeps the target
+        # (oracle link EEXIST, D9/D10 probes); pre-planted
+        # occupants are replaced as before.
+        if seen is not None and target in seen:
+            print_hdr(hdr, 0xc8102411)
+            print("File exists: link %s ->%s" % (target, src),
+                  file=sys.stderr)
+            failed += 1
             hfailed = True
             continue
         try:
@@ -1202,6 +1314,8 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount):
             failed += 1
             hfailed = True
             continue
+        if seen is not None:
+            seen[target] = "H"
     if hfailed:
         print("process hlinks", file=sys.stderr)
     return failed, scount
@@ -1246,6 +1360,7 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
     hlinks = []
     repl = []
     cfails = []
+    seen = {}  # fx4 cluster C: archive-created target kinds
     # H-target PATs pre-scanned (A-027#2: H-target F fails silently).
     htargets = _extract_htargets(items)
     failed = 0
@@ -1258,7 +1373,7 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
         items, root, midchain, shortidx, shortpresent, whole,
         shortend, inner, repl, htargets, files, dirs, scols, fsts,
         eis, hlc_first, hlinks, cfails, hdr, failed, scount,
-        aborted, shortstop)
+        aborted, shortstop, seen=seen)
     _extract_flush_cfails(cfails, hdr)
     failed, scount = _extract_parsefail(fcls, aborted, midchain,
                                          fsub, hdr, failed, scount)
@@ -1270,7 +1385,7 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
     _extract_flush_eis(eis, hdr)
     _extract_flush_fsts(fsts, hdr)
     failed, scount = _extract_hlinks(hlinks, root, repl, hdr,
-                                      failed, scount)
+                                      failed, scount, seen=seen)
     failed = _extract_dirs_meta(dirs, shortidx, hdr, failed)
     if scount and not midchain:
         print("%d entries failed to extract" % scount, file=sys.stderr)
