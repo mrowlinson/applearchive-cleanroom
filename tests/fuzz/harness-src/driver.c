@@ -56,7 +56,10 @@ int main(int argc,char**argv){
   if(argc<4){ fprintf(stderr,"usage: driver SECONDS CURFILE SAVEDIR SEEDS...\n"); return 2; }
   long secs=atol(argv[1]); curpath=argv[2];
   const char *savedir=argv[3];
-  rngs=(uint64_t)time(NULL)^((uint64_t)getpid()<<32)^0x9e3779b97f4a7c15ULL; if(!rngs) rngs=1;
+  { const char *se=getenv("FUZZ_SEED"); /* fx19 C1: env seed, default fixed 1 */
+    rngs=se&&*se ? (uint64_t)strtoull(se,NULL,0)^0x9e3779b97f4a7c15ULL : 1ULL^0x9e3779b97f4a7c15ULL; }
+  if(!rngs) rngs=1;
+  printf("seed=%llu\n",(unsigned long long)rngs); fflush(stdout);
   struct stat st; if(mkdir(savedir,0755)!=0){}
   curfd=open(curpath,O_WRONLY|O_CREAT|O_TRUNC,0644);
   long iters=0;

@@ -187,6 +187,18 @@ run_impl aar-encode --alg lzraven --block 1k --threads 1 "$WORK/zerosdir" "$WORK
 grep -q "unclosed" "$WORK/ref-rav.stderr" && fail "accept-rav-marker" || pass "accept-rav-marker"
 [ -s "$WORK/x-rav.aar" ] && pass "accept-rav-output" || fail "accept-rav-output"
 if run_impl aar-decode "$WORK/x-rav.aar" "$WORK/rt-rav" 2>/dev/null && diff -r "$WORK/zerosdir" "$WORK/rt-rav" >/dev/null 2>&1; then pass "accept-rav-roundtrip"; else fail "accept-rav-roundtrip"; fi
+# fx19 C2c: C bytes == oracle bytes on this fixture (r16 spot-check:
+# live cmp here instead of a literal sha so the pin is portable; cmp
+# equality is sha equality). PY leg is stored-guess PROTO GAP by
+# design (src/lzraven.py has no general encoder): pin rc0+roundtrip
+# above and assert bytes still diverge from oracle -- a ratchet that
+# fails loudly if py ever reaches parity and this note must die.
+sh "$ORACLE" aar-encode --alg lzraven --block 1k --threads 1 "$WORK/zerosdir" "$WORK/o-rav1k.aar" >/dev/null 2>&1; _orc=$?
+if [ "$IS_C" = 1 ]; then
+  if [ "$_orc" -eq 0 ] && cmp -s "$WORK/x-rav.aar" "$WORK/o-rav1k.aar"; then pass "accept-rav-oraclesha"; else fail "accept-rav-oraclesha"; fi
+else
+  if [ "$_orc" -eq 0 ] && ! cmp -s "$WORK/x-rav.aar" "$WORK/o-rav1k.aar"; then pass "accept-rav-py-protogap"; else fail "accept-rav-py-protogap"; fi
+fi
 # lzbitmap: zeros file trips the order0-hot1 guard -> LzBitmapMatchFound
 run_impl aar-encode --alg lzbitmap --threads 1 "$WORK/zerosdir" "$WORK/x-lzbm.aar" 2>"$WORK/ref-lzbm.stderr"; rc=$?
 [ "$rc" -eq 2 ] && pass "refuse-lzbm-exit" || fail "refuse-lzbm-exit"
@@ -237,24 +249,42 @@ if run_impl aea-encrypt --profile 1 --key "hex:$EKEYHEX" --threads 1 - - <"$WORK
 # usage: missing --profile is exit 2
 run_impl aea-encrypt "$WORK/msg-aea.txt" "$WORK/x-nousage.aea" 2>"$WORK/enc-usage.stderr"; rc=$? # A22-32 stderr retained (was /dev/null)
 [ "$rc" -eq 2 ] && pass "enc-usage-exit2" || fail "enc-usage-exit2"
-# --threads validation (int > 0, else exit 2; Python-reference surface.
-# The C binary forwards --threads unvalidated, so these cells SKIP in C
-# mode until the C lane adds validation.)
-threads_cell() { # name...
-  _tn=$1; shift
-  if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); TOTAL=$((TOTAL+1)); echo "KNOWN-DIFF $_tn (C forwards --threads unvalidated)"; return; fi # A22-4 denominator kept
-  run_impl "$@" 2>/dev/null; _trc=$?
-  if [ "$_trc" -eq 2 ]; then pass "$_tn"; else fail "$_tn"; fi
+# --threads / bare --key validation: RUN in both modes with per-impl
+# pinned rc + exact stderr text (fx19 C2a; was wholesale KNOWN-DIFF
+# skip in C mode -- r16 corrupt-wrapper proof hit 0/97 calls, so the
+# old cells could never go red). Pins probed at 825cd6ce5 (C, py,
+# oracle /usr/bin/aa + /usr/bin/aea):
+# - aea-encrypt --threads 0|abc: C==py rc2, exact text below. Oracle
+#   aea has no --threads flag at all (rc1 "Invalid argument:
+#   -threads"); the unified-CLI surface diverges from oracle here by
+#   design -- ours is pinned, oracle text recorded in this comment.
+# - aar-encode --threads 0|nope: C rc0 silent == oracle `aa -t 0|nope`
+#   rc0 silent (output bytes cmp-pinned for 0 below); py rc2
+#   "invalid threads: ..." is the oracle-FALSE side -- documented
+#   diff PER CELL, py text pinned exactly so a py fix flips loudly.
+# - bare --key <hex>: C==py rc1, exact "key-value must be hex:..."
+#   text (no silent hex: prefixing, like the oracle).
+exact_stderr() { # file line-or-EMPTY
+  if [ "$2" = "EMPTY" ]; then [ ! -s "$1" ]; else printf '%s\n' "$2" > "$WORK/expect.stderr" && cmp -s "$1" "$WORK/expect.stderr"; fi
 }
-threads_cell "enc-threads0-exit2" aea-encrypt --profile 1 --key "hex:$EKEYHEX" --threads 0 "$WORK/msg-aea.txt" "$WORK/x-t0.aea"
-threads_cell "enc-threadsabc-exit2" aea-encrypt --profile 1 --key "hex:$EKEYHEX" --threads abc "$WORK/msg-aea.txt" "$WORK/x-tabc.aea"
-threads_cell "encode-threadsabc-exit2" aar-encode --alg raw --threads nope "$WORK/src" "$WORK/x-tnope.aar"
-# bare --key rejected like the oracle (no silent hex: prefixing;
-# Python-reference surface — the C binary accepts bare hex, so SKIP in C
-# mode until the C lane matches oracle strictness).
-if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); TOTAL=$((TOTAL+1)); echo "KNOWN-DIFF enc-barekey-reject (C accepts bare --key)";
-else run_impl aea-encrypt --profile 1 --key "$EKEYHEX" "$WORK/msg-aea.txt" "$WORK/x-bare.aea" 2>"$WORK/bare.stderr"; rc=$?
-if [ "$rc" -ne 0 ] && grep -q "key-value must be hex:" "$WORK/bare.stderr"; then pass "enc-barekey-reject"; else fail "enc-barekey-reject"; fi; fi
+cell_pin() { # name wantrc wanterrline errfile -- cmd...
+  _cn2=$1; _cwrc=$2; _cwe=$3; _cef=$4; shift 4
+  [ "${1:-}" = "--" ] && shift
+  run_impl "$@" 2>"$_cef"; _crc2=$?
+  if [ "$_crc2" -eq "$_cwrc" ] && exact_stderr "$_cef" "$_cwe"; then pass "$_cn2"; else fail "$_cn2"; fi
+}
+cell_pin "enc-threads0-pin" 2 "aae-cli: aea-encrypt: invalid threads: '0' (want int > 0)" "$WORK/t0.stderr" -- \
+  aea-encrypt --profile 1 --key "hex:$EKEYHEX" --threads 0 "$WORK/msg-aea.txt" "$WORK/x-t0.aea"
+cell_pin "enc-threadsabc-pin" 2 "aae-cli: aea-encrypt: invalid threads: 'abc' (want int > 0)" "$WORK/tabc.stderr" -- \
+  aea-encrypt --profile 1 --key "hex:$EKEYHEX" --threads abc "$WORK/msg-aea.txt" "$WORK/x-tabc.aea"
+if [ "$IS_C" = 1 ]; then _tw=0; _te=EMPTY; else _tw=2; _te="invalid threads: 'nope' (want int > 0)"; fi
+cell_pin "encode-threadsabc-pin" "$_tw" "$_te" "$WORK/tnope.stderr" -- \
+  aar-encode --alg raw --threads nope "$WORK/src" "$WORK/x-tnope.aar"
+if [ "$IS_C" = 1 ]; then
+  if [ -s "$WORK/x-tnope.aar" ]; then pass "encode-threadsabc-output"; else fail "encode-threadsabc-output"; fi
+fi
+cell_pin "enc-barekey-pin" 1 "aead: key-value must be hex:... or base64:... (oracle rejects bare)" "$WORK/bare.stderr" -- \
+  aea-encrypt --profile 1 --key "$EKEYHEX" "$WORK/msg-aea.txt" "$WORK/x-bare.aea"
 
 echo "== cells aea-encrypt flag forwarding (aea-encrypt flag table in cli.c) =="
 # forwarded flags take effect where oracle-decryptable: oracle decrypts with -key only below;
@@ -314,9 +344,18 @@ canon_cell "encode-badblock-upper" 4M "aae-cli: aar-encode --alg raw: invalid bl
 canon_cell "encode-badblock-range" 99999999999999999999 "aae-cli: aar-encode --alg raw: invalid block size: 99999999999999999999"
 run_impl aar-encode --alg raw "$WORK/does-not-exist-xyz" "$WORK/x-missing.aar" 2>"$WORK/missing.stderr"; rc=$?
 if [ "$rc" -eq 1 ] && grep -q "does-not-exist-xyz" "$WORK/missing.stderr"; then pass "encode-missing-src"; else fail "encode-missing-src"; fi
-if [ "$IS_C" = 1 ]; then KDIFF=$((KDIFF+1)); TOTAL=$((TOTAL+1)); echo "KNOWN-DIFF encode-threads0-exit2 (C forwards --threads unvalidated)";
-else run_impl aar-encode --alg raw --threads 0 "$WORK/src" "$WORK/x-t0b.aar" 2>/dev/null; rc=$?
-[ "$rc" -eq 2 ] && pass "encode-threads0-exit2" || fail "encode-threads0-exit2"; fi
+# aar-encode --threads 0 (fx19 C2a RUN+pinned; was KNOWN-DIFF skip in
+# C mode): C rc0 silent == oracle `aa -t 0` rc0 (bytes cmp-pinned in
+# C mode below); py rc2 exact text is the oracle-false side, pinned.
+if [ "$IS_C" = 1 ]; then _tw=0; _te=EMPTY; else _tw=2; _te="invalid threads: '0' (want int > 0)"; fi
+cell_pin "encode-threads0-pin" "$_tw" "$_te" "$WORK/t0b.stderr" -- \
+  aar-encode --alg raw --threads 0 "$WORK/src" "$WORK/x-t0b.aar"
+if [ "$IS_C" = 1 ]; then
+  if [ -s "$WORK/x-t0b.aar" ]; then pass "encode-threads0-output"; else fail "encode-threads0-output"; fi
+  freeze "$WORK/src"
+  sh "$ORACLE" aar-encode --alg raw --threads 0 "$WORK/src" "$WORK/o-t0.aar" >/dev/null 2>&1; _orc=$?
+  if [ "$_orc" -eq 0 ] && cmp -s "$WORK/x-t0b.aar" "$WORK/o-t0.aar"; then pass "encode-threads0-oraclebytes"; else fail "encode-threads0-oraclebytes"; fi
+fi
 
 echo "== cells exit-code parity on corrupt input =="
 printf 'not-an-archive-at-all' > "$WORK/garbage.aar"

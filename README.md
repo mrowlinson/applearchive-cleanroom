@@ -27,7 +27,9 @@ Prereqs: macOS with Xcode command-line tools (`cc`), Homebrew `xz`
 Python-battery deps live in a venv (e.g.
 `/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv` with
 `cryptography` + `lz4`); system `python3` alone is not enough for the
-AEA proto legs. Set `AEAD_PY` to that venv's python.
+AEA proto legs. Set `AEAD_PY` to that venv's python. Stock
+`/usr/bin/python3` (CLT 3.9.x) is unsupported for the aead py path: it
+lacks `lz4` and `cryptography`, so `proto/aead.py` dies at import.
 Apple's `/usr/bin/aa` and `/usr/bin/aea` are only needed to run the
 verification batteries, not to use the tools.
 

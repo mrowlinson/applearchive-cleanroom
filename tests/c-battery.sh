@@ -780,10 +780,24 @@ EOF
 [ "$(stat -f %p "$WORK/g6o/dd")" = "40700" ] && pass "g6o-repl" || fail "g6o-repl"
 if { [ "$ORC" -eq 0 ] && [ ! -s "$WORK/g6-o.err" ] && cmp -s "$WORK/g6o/dd/kid" "$WORK/g6src/dd/kid"; } || { [ "$ORC" -eq 1 ] && diff "$WORK/g6modal.err" "$WORK/g6-o.err" >/dev/null 2>&1 && [ ! -e "$WORK/g6o/dd/kid" ]; }; then pass "g6o-shape"; else fail "g6o-shape"; fi
 [ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "g6cp-exit" || fail "g6cp-exit"
-[ ! -s "$WORK/g6.err" ] && pass "g6c-modal" || fail "g6c-modal"
+# fx19 C2c: exact oracle stderr where oracle deterministic (full-clean
+# silent branch -> byte cmp vs oracle stderr); race branch keeps the
+# C deterministic-silent pin. Was absence-only in both branches.
+if [ "$ORC" -eq 0 ] && [ ! -s "$WORK/g6-o.err" ]; then
+  cmp -s "$WORK/g6.err" "$WORK/g6-o.err" && pass "g6c-modal" || fail "g6c-modal"
+else [ ! -s "$WORK/g6.err" ] && pass "g6c-modal" || fail "g6c-modal"; fi
 grep -v '^blocks:' "$WORK/g6p.err" | diff "$WORK/g6.err" - >/dev/null 2>&1 && pass "g6p-mirror" || fail "g6p-mirror"
 [ "$(stat -f %p "$WORK/g6c/dd")" = "40700" ] && cmp -s "$WORK/g6c/dd/kid" "$WORK/g6src/dd/kid" && pass "g6c-tree" || fail "g6c-tree"
 [ "$(stat -f %p "$WORK/g6p/dd")" = "40700" ] && cmp -s "$WORK/g6p/dd/kid" "$WORK/g6src/dd/kid" && pass "g6p-tree" || fail "g6p-tree"
+# fx19 C2c: explicit C==py tree equality (was only each-vs-source).
+diff -r "$WORK/g6c" "$WORK/g6p" >/dev/null 2>&1 && pass "g6cp-tree" || fail "g6cp-tree"
+# fx19 C2c: oracle tree cmp where oracle deterministic (full-clean
+# branch); modal-fail branch pins the exact oracle stanza instead.
+if [ "$ORC" -eq 0 ] && [ ! -s "$WORK/g6-o.err" ]; then
+  diff -r "$WORK/g6o" "$WORK/g6c" >/dev/null 2>&1 && pass "g6oc-tree" || fail "g6oc-tree"
+elif [ "$ORC" -eq 1 ] && diff "$WORK/g6modal.err" "$WORK/g6-o.err" >/dev/null 2>&1; then
+  pass "g6oc-tree"
+else fail "g6oc-tree"; fi
 
 echo "== cell m3-exactness (unclo/unchi/paylo/stored decoder shapes) =="
 mkm3() { # $1=base $2=rawd $3=payd $4=name
@@ -855,7 +869,11 @@ for shape in sym file dangling; do
   PRC=0; python3 "$ROOT/proto/aad.py" "$WORK/g9.aar" "$WORK/gp-$shape" 2>"$WORK/gp-$shape.err" >/dev/null || PRC=$?
   [ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "g9$shape-exit" || fail "g9$shape-exit"
   [ "$(ls -A "$WORK/gv-$shape")" = "marker" ] && [ "$(ls -A "$WORK/gw-$shape")" = "marker" ] && [ "$(ls -A "$WORK/gx-$shape")" = "marker" ] && pass "g9$shape-victim" || fail "g9$shape-victim"
-  [ ! -s "$WORK/gc-$shape.err" ] && pass "g9$shape-cmodal" || fail "g9$shape-cmodal"
+  # fx19 C2c: exact oracle stderr where deterministic (full-clean);
+  # race branches keep the C deterministic-silent pin (was absence-only).
+  if g9_orafull "$WORK/go-$shape.err" "$WORK/go-$shape"; then
+    cmp -s "$WORK/gc-$shape.err" "$WORK/go-$shape.err" && pass "g9$shape-cmodal" || fail "g9$shape-cmodal"
+  else [ ! -s "$WORK/gc-$shape.err" ] && pass "g9$shape-cmodal" || fail "g9$shape-cmodal"; fi
   grep -v '^blocks:' "$WORK/gp-$shape.err" | diff "$WORK/gc-$shape.err" - >/dev/null 2>&1 && pass "g9$shape-pmirror" || fail "g9$shape-pmirror"
   OSET=0
   if g9_orafull "$WORK/go-$shape.err" "$WORK/go-$shape"; then OSET=1; fi
@@ -878,6 +896,13 @@ for shape in sym file dangling; do
   [ ! -L "$WORK/gc-$shape/a" ] && [ -d "$WORK/gc-$shape/a" ] && [ "$(stat -f %p "$WORK/gc-$shape/a")" = "40755" ] && cmp -s "$WORK/gc-$shape/a/f.txt" "$WORK/g9src/a/f.txt" && [ -L "$WORK/gc-$shape/a/l.lnk" ] && [ "$(readlink "$WORK/gc-$shape/a/l.lnk")" = "f.txt" ] && pass "g9$shape-ctree" || fail "g9$shape-ctree"
   cmp -s "$WORK/gc-$shape/b/deep/g.txt" "$WORK/g9src/b/deep/g.txt" && pass "g9$shape-sib" || fail "g9$shape-sib"
   diff -r "$WORK/gc-$shape" "$WORK/gp-$shape" >/dev/null 2>&1 && pass "g9$shape-cplock" || fail "g9$shape-cplock"
+  # fx19 C2c: C tree == oracle tree where oracle deterministic
+  # (full-clean branch, reusing go/gc dirs); race branches are the
+  # oshape set above, where C full-clean is pinned vs source (ctree).
+  if g9_orafull "$WORK/go-$shape.err" "$WORK/go-$shape"; then
+    diff -r "$WORK/go-$shape" "$WORK/gc-$shape" >/dev/null 2>&1 && pass "g9$shape-cotree" || fail "g9$shape-cotree"
+  elif [ "$OSET" = "1" ]; then pass "g9$shape-cotree"
+  else fail "g9$shape-cotree"; fi
   [ "$(ls -A "$WORK/gc-$shape" | tr '\n' ',')" = "a,b," ] && pass "g9$shape-top" || fail "g9$shape-top"
 done
 
@@ -904,7 +929,11 @@ PRC=0; python3 "$ROOT/proto/aad.py" "$WORK/g9p.aar" "$WORK/pp" 2>"$WORK/pp.err" 
 # (P a/f.txt) + link extract rc0 silent (g9p_orafull branch above).
 [ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "g9p-exit" || fail "g9p-exit"
 [ "$(ls -A "$WORK/pv")" = "marker" ] && [ "$(ls -A "$WORK/pw")" = "marker" ] && [ "$(ls -A "$WORK/px")" = "marker" ] && pass "g9p-victim" || fail "g9p-victim"
-[ ! -s "$WORK/pc.err" ] && pass "g9p-cmodal" || fail "g9p-cmodal"
+# fx19 C2c: exact oracle stderr where deterministic (full-clean);
+# race branches keep the C deterministic-silent pin.
+if g9p_orafull "$WORK/po.err" "$WORK/po"; then
+  cmp -s "$WORK/pc.err" "$WORK/po.err" && pass "g9p-cmodal" || fail "g9p-cmodal"
+else [ ! -s "$WORK/pc.err" ] && pass "g9p-cmodal" || fail "g9p-cmodal"; fi
 grep -v '^blocks:' "$WORK/pp.err" | diff "$WORK/pc.err" - >/dev/null 2>&1 && pass "g9p-pmirror" || fail "g9p-pmirror"
 POSET=0
 if g9p_orafull "$WORK/po.err" "$WORK/po"; then POSET=1; fi
@@ -928,6 +957,13 @@ fi
 [ "$POSET" = "1" ] && pass "g9p-oshape" || fail "g9p-oshape"
 [ ! -L "$WORK/pc/a" ] && [ -d "$WORK/pc/a" ] && [ "$(stat -f %p "$WORK/pc/a")" = "40755" ] && [ -p "$WORK/pc/a/f.txt" ] && [ -L "$WORK/pc/a/l.lnk" ] && [ "$(readlink "$WORK/pc/a/l.lnk")" = "f.txt" ] && pass "g9p-ctree" || fail "g9p-ctree"
 diff -r "$WORK/pc" "$WORK/pp" >/dev/null 2>&1 && pass "g9p-cplock" || fail "g9p-cplock"
+# fx19 C2c: C tree == oracle tree where oracle deterministic
+# (full-clean branch, reusing po/pc dirs); race branches are the
+# oshape set above (POSET), C full-clean pinned vs source (ctree).
+if g9p_orafull "$WORK/po.err" "$WORK/po"; then
+  diff -r "$WORK/po" "$WORK/pc" >/dev/null 2>&1 && pass "g9p-cotree" || fail "g9p-cotree"
+elif [ "$POSET" = "1" ]; then pass "g9p-cotree"
+else fail "g9p-cotree"; fi
 
 echo "== cell g9H-hlink-target (pair+H-line+trailer+N1, A-027#2) =="
 cat > "$WORK/g9hmodal.err" <<'EOF'
@@ -949,7 +985,11 @@ PRC=0; python3 "$ROOT/proto/aad.py" "$V/aar/hlink-basic.aar" "$WORK/hp" 2>"$WORK
 # extracts + H repeat.txt links rc0 silent (g9h-oshape full branch).
 [ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "g9h-cp-exit" || fail "g9h-cp-exit"
 [ "$(ls -A "$WORK/hv")" = "marker" ] && [ "$(ls -A "$WORK/hw")" = "marker" ] && [ "$(ls -A "$WORK/hx")" = "marker" ] && pass "g9h-victim" || fail "g9h-victim"
-[ ! -s "$WORK/hc.err" ] && pass "g9h-cmodal" || fail "g9h-cmodal"
+# fx19 C2c: exact oracle stderr where deterministic (full-clean);
+# race branches keep the C deterministic-silent pin.
+if [ "$ORC" -eq 0 ] && [ ! -s "$WORK/ho.err" ]; then
+  cmp -s "$WORK/hc.err" "$WORK/ho.err" && pass "g9h-cmodal" || fail "g9h-cmodal"
+else [ ! -s "$WORK/hc.err" ] && pass "g9h-cmodal" || fail "g9h-cmodal"; fi
 grep -v '^blocks:' "$WORK/hp.err" | diff "$WORK/hc.err" - >/dev/null 2>&1 && pass "g9h-pmirror" || fail "g9h-pmirror"
 HOSET=0
 if [ "$ORC" -eq 1 ] && diff "$WORK/g9hmodal.err" "$WORK/ho.err" >/dev/null 2>&1 && [ -z "$(ls -A "$WORK/ho/hello")" ]; then HOSET=1; fi
@@ -957,6 +997,13 @@ if [ "$ORC" -eq 0 ] && [ ! -s "$WORK/ho.err" ] && [ -f "$WORK/ho/hello/greet.txt
 [ "$HOSET" = "1" ] && pass "g9h-oshape" || fail "g9h-oshape"
 [ ! -L "$WORK/hc/hello" ] && [ -d "$WORK/hc/hello" ] && [ "$(stat -f %p "$WORK/hc/hello")" = "40755" ] && [ -f "$WORK/hc/hello/greet.txt" ] && [ -f "$WORK/hc/hello/repeat.txt" ] && [ "$(stat -f %i "$WORK/hc/hello/greet.txt")" = "$(stat -f %i "$WORK/hc/hello/repeat.txt")" ] && [ "$(stat -f %l "$WORK/hc/hello/greet.txt")" = "2" ] && pass "g9h-ctree" || fail "g9h-ctree"
 diff -r "$WORK/hc" "$WORK/hp" >/dev/null 2>&1 && pass "g9h-cplock" || fail "g9h-cplock"
+# fx19 C2c: C tree == oracle tree where oracle deterministic
+# (full-clean branch, reusing ho/hc dirs); modal race branch is the
+# oshape set above (HOSET), C full-clean pinned vs source (ctree).
+if [ "$ORC" -eq 0 ] && [ ! -s "$WORK/ho.err" ] && [ -f "$WORK/ho/hello/greet.txt" ] && [ -f "$WORK/ho/hello/repeat.txt" ]; then
+  diff -r "$WORK/ho" "$WORK/hc" >/dev/null 2>&1 && pass "g9h-cotree" || fail "g9h-cotree"
+elif [ "$HOSET" = "1" ]; then pass "g9h-cotree"
+else fail "g9h-cotree"; fi
 
 echo "== cell typ5-abc (CR-053 class-5 + desync cascade, PRE-009) =="
 python3 "$HERE/craft.py" settyprec "$V/aar/hello-raw.aar" "$WORK/ta0.aar" 1 545950410000 || die "craft-ta0"

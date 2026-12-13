@@ -1,8 +1,12 @@
 #!/bin/sh
 # run-smoke.sh — `make fuzz-smoke` driver: seeds-once smoke (gated) +
-# short timed bursts (gated) + repro replay table (report-only).
+# short timed bursts (gated, FUZZ_SEED) + repro replay table (GATED:
+# repro_replay.py asserts pinned rc/stderr-first-line/sha per repro,
+# fx19 C1; it exited 0 unasserted before and missed fx9 reversions).
 # Env (set by the Makefile target): FUZZ_BIN_ABS, OUTDIR_ABS,
-# FUZZ_BURST_SECS (1..10, default 5), FUZZ_PY.
+# FUZZ_BURST_SECS (1..10, default 5), FUZZ_SEED (default 1, fixed),
+# FUZZ_PY. AEAD_PY must point at the venv python (lz4+cryptography)
+# or the py replay legs fail closed RED (C12).
 # Exit 0 = all gated legs green; 1 = a gated leg failed; 2 = harness error.
 # NOTE: seed-dir words are split on spaces below; keep OUTDIR/repo paths
 # space-free (true for the usual NVME workspace layout).
@@ -14,7 +18,12 @@ REPROS="$ROOT/tests/fuzz/repros"
 BIN=${FUZZ_BIN_ABS:?set FUZZ_BIN_ABS to the harness build dir}
 OUTDIR=${OUTDIR_ABS:?set OUTDIR_ABS}
 SECS=${FUZZ_BURST_SECS:-5}
+FUZZ_SEED=${FUZZ_SEED:-1}
+export FUZZ_SEED
 PY=${FUZZ_PY:-python3}
+case "$FUZZ_SEED" in
+  ''|*[!0-9]*) echo "run-smoke: FUZZ_SEED='$FUZZ_SEED' not an unsigned integer" >&2; exit 2 ;;
+esac
 case "$SECS" in
   ''|*[!0-9]*) echo "run-smoke: FUZZ_BURST_SECS='$SECS' not an integer" >&2; exit 2 ;;
 esac
@@ -66,11 +75,13 @@ HARNESSES="fuzz_pbz fuzz_decode fuzz_decblock fuzz_aea fuzz_aead_codecs"
 for h in $HARNESSES; do run_harness "$h" 0 smoke; done
 for h in $HARNESSES; do run_harness "$h" "$SECS" burst; done
 
-echo "== repro replay (report-only, NOT gated)"
+echo "== repro replay (GATED: pinned rc/stderr/sha asserted, fx19 C1)"
 if "$PY" "$ROOT/tests/fuzz/harness-src/repro_replay.py" "$OUTDIR" "$REPROS"; then
-  echo "REPLAY ok (rows above are informational)"
+  echo "REPLAY ok (all rows match pinned EXPECTED tables)"
 else
-  echo "REPLAY-SCRIPT-ERR rc=$? (report-only leg; gated legs unaffected)" >&2
+  _rrc=$?
+  echo "FAIL repro-replay rc=$_rrc (see rows above)" >&2
+  FAIL=1
 fi
 
 echo "elapsed=$(( $(date +%s) - T0 ))s"
