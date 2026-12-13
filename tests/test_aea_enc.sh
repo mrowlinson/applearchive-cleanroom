@@ -217,28 +217,27 @@ errcell "adapad" --profile 1 --key "$K" --padding adaptive
 errcell "smallpad" --profile 1 --key "$K" --padding 5
 errcell "nosign" --profile 2 --key "$K"
 
-# 6. p5 short-password gate (oracle: >= 20 UTF-8 bytes, else "Password is too short")
-pwcell() { # tag password -- proto must reject with oracle text
-  tag=$1; pw=$2
+# 6. p5 short-password gate (fx16pw oracle texts: argv len<8 ->
+# "Invalid password"; 8..19 bytes enc -> "Error 0xb9076000")
+pwcell() { # tag password expected-text -- backend must reject with oracle text
+  tag=$1; pw=$2; exp=$3
   if "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 5 --password "$pw" -a none \
        --checksum sha256 --padding none -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>"$WORK/e.txt"; then
     bad "err-pwenc-$tag" "exit 0"
-  elif grep -q "Password is too short" "$WORK/e.txt"; then
+  elif grep -qF "$exp" "$WORK/e.txt"; then
     ok "err-pwenc-$tag"
   else
     bad "err-pwenc-$tag" "$(cat "$WORK/e.txt")"
   fi
 }
-# empty CLI arg: rc1 both backends, message differs by backend (fx3 note:
-# pre-existing base mismatch, no src change here — py check_password:
-# "" is not None -> "Password is too short"; C: "password required").
-case "$AEAD_PY" in *aeadc-shim*) _pwexp="password required";; *) _pwexp="Password is too short";; esac
+# empty CLI arg: rc1 both backends with oracle "Invalid password".
+_pwexp="Invalid password"
 if "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 5 --password "" -a none \
      --checksum sha256 --padding none -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>"$WORK/e.txt"; then
-  bad "err-pwenc-empty" "exit 0"; elif [ $? -eq 1 ] && grep -q "$_pwexp" "$WORK/e.txt"; then ok "err-pwenc-empty"; else bad "err-pwenc-empty" "$(cat "$WORK/e.txt")"; fi # A22-65 rc1+msg pinned
-pwcell "short" "short"
-pwcell "19" "xxxxxxxxxxxxxxxxxxx"
-pwcell "19B" "$(python3 -c "print('é'*9+'x',end='')")"
+  bad "err-pwenc-empty" "exit 0"; elif [ $? -eq 1 ] && grep -qF "$_pwexp" "$WORK/e.txt"; then ok "err-pwenc-empty"; else bad "err-pwenc-empty" "$(cat "$WORK/e.txt")"; fi # A22-65 rc1+msg pinned
+pwcell "short" "short" "Invalid password"
+pwcell "19" "xxxxxxxxxxxxxxxxxxx" "Error 0xb9076000"
+pwcell "19B" "$(python3 -c "print('é'*9+'x',end='')")" "Error 0xb9076000"
 ours_ora "pw20" "$WORK/msg.txt" -password-value "xxxxxxxxxxxxxxxxxxxx" -- --profile 5 --password "xxxxxxxxxxxxxxxxxxxx" -a none --checksum sha256 --padding none -i "$WORK/msg.txt"
 ours_ora "pw20B" "$WORK/msg.txt" -password-value "$(python3 -c "print('x'*18+'é',end='')")" -- --profile 5 --password "$(python3 -c "print('x'*18+'é',end='')")" -a none --checksum sha256 --padding none -i "$WORK/msg.txt"
 

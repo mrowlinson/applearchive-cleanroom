@@ -1474,8 +1474,15 @@ static int ecdsa_sign(const u256 *d, const uint8_t hash[32],
         jpt R; pt_mul(&G, &k, &R);
         if (pt_isinf(&R)) { memset(&k, 0, sizeof k); continue; }
         u256 rx, ry; if (pt_to_aff(&R, &rx, &ry)) { memset(&k, 0, sizeof k); continue; }
-        u512 re; u512_from_u256(&re, &rx);
-        u256 r; u512_mod(&re, &P256_N, &r);
+        /* fx16pw B1-R1: rx is secret-derived (k*G x-coordinate);
+         * u512_mod is variable-time in bitlen(x). Reduce via the CT
+         * Montgomery dispatch instead: rx mod n == mod_mul(rx,1,n),
+         * bit-identical (kernels are value-branchless). */
+        u256 r;
+        {
+            u256 one_n = u256_from_u64(1);
+            mod_mul(&r, &rx, &one_n, &P256_N);
+        }
         if (u256_iszero(&r)) { memset(&k, 0, sizeof k); continue; }
         /* kinv via Fermat */
         u256 kinv;
@@ -2044,6 +2051,10 @@ static const uint32_t AEAD_MAX_SEG_SIZE = 256u << 20;
  * pwbuf pointer with another caller's pwlen. */
 static _Thread_local const uint8_t *g_pw_bytes = NULL;
 static _Thread_local size_t g_pw_len = 0;
+/* fx16pw: pw origin for per-source gate texts (check_password).
+ * Direct library passwords (pw != g_pw_bytes) are argv-origin. */
+enum pw_origin { PW_ORIGIN_ARGV = 0, PW_ORIGIN_FILE = 1, PW_ORIGIN_STDIN = 2 };
+static _Thread_local int g_pw_origin = PW_ORIGIN_ARGV;
 static size_t pw_len_of(const char *pw) {
     if (g_pw_bytes && (const uint8_t *)pw == g_pw_bytes) return g_pw_len;
     return strlen(pw);
@@ -2133,28 +2144,39 @@ static int slice_range(const uint8_t *full, size_t fl,
     *out = p; *ol = n; return 0;
 }
 
-/* Oracle pw max (bisected fx1): stripped length <= 256 accepted,
- * 257+ rc1 "Password is too long" (file: after rstrip_crnl; direct
- * value: raw length). MIN 20 below; both gates enc+dec. */
+/* Oracle pw gates by origin+mode (fx16pw, oracle-probed):
+ * argv: len<8 or >256 "Invalid password" (enc+dec); 8..19 enc
+ * "Error 0xb9076000"; dec argv derives (no min gate). file/stdin:
+ * empty -> required-text (mode-specific); 1..19 enc
+ * "Error 0xb9076000"; file >256 "Password is too long" (enc+dec);
+ * dec derives at any 1..256 (stdin pre-truncated <=255 at load).
+ * NULL (no pw flag / library NULL) -> required-text by mode. */
 #define AEAD_MAX_PASSWORD_BYTES 256
-static int check_password(const char *pw) {
-    if (!pw) return fail("password required");
+#define AEAD_ARGV_MIN_PASSWORD_BYTES 8
+static int check_password(const char *pw, int is_decrypt) {
+    const char *req = is_decrypt
+        ? "-password or -password-value is required"
+        : "-password or -password-value or -password-gen is required";
+    if (!pw) return fail("%s", req);
     if (g_pw_bytes && (const uint8_t *)pw == g_pw_bytes) {
-        /* file bytes: explicit length (NUL-safe; bed Q4) */
-        if (g_pw_len == 0) return fail("password required");
-        if (g_pw_len < 20) return fail("Password is too short");
-        if (g_pw_len > AEAD_MAX_PASSWORD_BYTES)
+        /* file/stdin bytes: explicit length (NUL-safe; bed Q4) */
+        if (g_pw_len == 0) return fail("%s", req);
+        if (g_pw_origin == PW_ORIGIN_FILE &&
+            g_pw_len > AEAD_MAX_PASSWORD_BYTES)
             return fail("Password is too long");
+        if (is_decrypt) return 0;
+        if (g_pw_len < 20) return fail("Error 0xb9076000");
         return 0;
     }
-    /* B5-14: no empty special-case -- library "" falls through to
-     * "Password is too short" (proto parity). CLI "" never arrives
-     * here as "": falsy-masked to NULL upstream (pwlen==0), so the
-     * CLI "password required" contract is unchanged. */
-    if (strlen(pw) < 20) return fail("Password is too short");
-    if (strlen(pw) > AEAD_MAX_PASSWORD_BYTES)
-        return fail("Password is too long");
-    return 0;
+    {
+        size_t n = strlen(pw);
+        if (n < AEAD_ARGV_MIN_PASSWORD_BYTES ||
+            n > AEAD_MAX_PASSWORD_BYTES)
+            return fail("Invalid password");
+        if (is_decrypt) return 0;
+        if (n < 20) return fail("Error 0xb9076000");
+        return 0;
+    }
 }
 
 static void err_capture(char (*errs)[256], size_t i) {
@@ -2326,7 +2348,7 @@ static int dec_key_setup(const aead_dec_opt *o, int prof, int sstr,
         symlen = 32;
         memset(&d, 0, sizeof d);
     } else if (prof == 5) {
-        if (check_password(o->password)) return -1;
+        if (check_password(o->password, 1)) return -1;
         if (scrypt_derive(o->password, salt, sstr, symkey, kdsalt)) return -1;
         symlen = 32;
     }
@@ -2370,7 +2392,8 @@ static int dec_sig_verify(int prof, const uint8_t *sig, const uint8_t *blob,
             uint8_t *sp = NULL; size_t sl = 0;
             int rc = dec_ver(sk, 80, sig, 128, NULL, 0, sig + 128, &sp, &sl);
             memset(sk, 0, sizeof sk);
-            if (rc) return -1;
+            /* fx16pw D10: sig MAC is unlock phase (oracle text). */
+            if (rc) return fail("Failed to unlock container");
             /* A5-14: sl==128 guaranteed (dec_ver sets *plen=dn on
              * success); the old sl!=128 check could never fire. */
             memcpy(s, sp, 128); free(sp);
@@ -2391,7 +2414,9 @@ static int dec_sig_verify(int prof, const uint8_t *sig, const uint8_t *blob,
             .cmac = pubf + PROF_INFO[prof].psz + 112 };
         (void)prologue_end; /* tail fields are contiguous to prologue_end */
         uint8_t h[32]; prologue_hash(&pf, 1, h);
-        if (ecdsa_verify(&spub, h, s, derlen)) return -1;
+        /* fx16pw D10: sig verify is unlock phase (oracle text). */
+        if (ecdsa_verify(&spub, h, s, derlen))
+            return fail("Failed to unlock container");
     }
     return 0;
 }
@@ -2413,8 +2438,11 @@ static int dec_root_parse(KD kd, const uint8_t *cmac, const uint8_t *auth,
     uint8_t *rh = NULL; size_t rhl = 0;
     int rrc = dec_ver(rk, kd.ks, rdata, 48, csalt, 32 + auth_sz, rmac, &rh, &rhl);
     free(csalt);
+    /* fx16pw D10: root MAC is the unlock gate (oracle wrong-key text);
+     * segment/cluster dec_ver failures keep "HMAC mismatch". */
     if (rrc) {
-        memset(rk, 0, sizeof rk); return -1;
+        memset(rk, 0, sizeof rk);
+        return fail("Failed to unlock container");
     }
     memset(rk, 0, sizeof rk);
     /* A5-14: rhl==48 guaranteed by dec_ver success (dn=48). */
@@ -3043,7 +3071,7 @@ static int enc_profile_setup(const aead_enc_opt *o, int profile, int sstr,
         memset(&epriv, 0, sizeof epriv);
         symlen = 32;
     } else if (profile == 5) {
-        if (check_password(o->password)) return -1;
+        if (check_password(o->password, 0)) return -1;
         symlen = 32; /* filled below after salt */
     }
     uint8_t salt[32];
@@ -4154,19 +4182,22 @@ int aead_selftest(void) {
         ST(aead_encrypt((uint8_t *)"x", 1, &e, &b, &bl) &&
            !strcmp(aead_err, "sign_priv required"), "rej-enc-nosign");
         e.profile = 5; e.symkey = NULL; e.password = "short";
+        /* fx16pw: argv len<8 -> "Invalid password" (oracle-probed) */
         ST(aead_encrypt((uint8_t *)"x", 1, &e, &b, &bl) &&
-           !strcmp(aead_err, "Password is too short"), "rej-enc-pwshort");
+           !strcmp(aead_err, "Invalid password"), "rej-enc-pwshort");
         e.password = NULL;
         ST(aead_encrypt((uint8_t *)"x", 1, &e, &b, &bl) &&
-           !strcmp(aead_err, "password required"), "rej-enc-pwnone");
+           !strcmp(aead_err, "-password or -password-value or -password-gen is required"), "rej-enc-pwnone");
         aead_dec_opt d; memset(&d, 0, sizeof d);
         d.password = "short";
         uint8_t pb[200]; memcpy(pb, "AEA1", 4);
         pb[4] = 5; pb[5] = pb[6] = 0; pb[7] = 0; put32le(pb + 8, 0);
         memset(pb + 12, 0, 188);
         uint8_t *p = NULL; size_t pl = 0;
+        /* fx16pw: dec argv len<8 -> "Invalid password" (oracle-probed;
+         * dec has no 20B min gate, derives at 8..19) */
         ST(aead_decrypt(pb, sizeof pb, &d, &p, &pl) &&
-           !strcmp(aead_err, "Password is too short"), "rej-dec-pwshort");
+           !strcmp(aead_err, "Invalid password"), "rej-dec-pwshort");
     }
     printf("SELFTEST %d/%d %s\n", st_n - st_fail, st_n,
            st_fail ? "FAIL" : "PASS");
@@ -4906,7 +4937,7 @@ static int senc_setup(FILE *inf, const aead_enc_opt *o, int *profile_out,
         memset(&epriv, 0, sizeof epriv);
         symlen = 32;
     } else if (profile == 5) {
-        if (check_password(o->password)) return -1;
+        if (check_password(o->password, 0)) return -1;
         symlen = 32;
     }
     uint8_t salt[32];
@@ -5617,7 +5648,7 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
         symlen = 32;
         memset(&d, 0, sizeof d);
     } else if (prof == 5) {
-        if (check_password(o->password)) return -1;
+        if (check_password(o->password, 1)) return -1;
         if (scrypt_derive(o->password, salt, hdr_byte7, symkey, kdsalt)) return -1;
         symlen = 32;
     }
@@ -5642,8 +5673,9 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
             uint8_t *sp = NULL; size_t sl = 0;
             int rc = dec_ver(sk, 80, sig, 128, NULL, 0, sig + 128, &sp, &sl);
             memset(sk, 0, sizeof sk);
-            if (rc) return -1;
-            if (sl != 128) { free(sp); fail("signature invalid"); return -1; }
+            /* fx16pw D10 twin: sig MAC is unlock phase (oracle text). */
+            if (rc) return fail("Failed to unlock container");
+            if (sl != 128) { free(sp); fail("Failed to unlock container"); return -1; }
             memcpy(s, sp, 128); free(sp);
         } else memcpy(s, sig, 128);
         size_t derlen = (size_t)s[1] + 2;
@@ -5651,7 +5683,8 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
         prologue_fields pf = { hdr, auth, auth_sz, NULL, PROF_INFO[prof].ssz,
                                pub, PROF_INFO[prof].psz, salt, rmac, rdata, cmac_cur };
         uint8_t h[32]; prologue_hash(&pf, 1, h);
-        if (ecdsa_verify(&spub, h, s, derlen)) return -1;
+        if (ecdsa_verify(&spub, h, s, derlen))
+            return fail("Failed to unlock container");
     }
     uint8_t rk[AEAD_KEY_MAX]; kd_rootkey(&kd, rk);
     uint8_t *csalt = malloc(32 + auth_sz);
@@ -5662,8 +5695,9 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
     int rrc = dec_ver(rk, kd.ks, rdata, 48, csalt, 32 + auth_sz, rmac,
                       &rh, &rhl);
     free(csalt); memset(rk, 0, sizeof rk);
-    if (rrc) return -1;
-    if (rhl < 26) { free(rh); fail("HMAC mismatch"); return -1; }
+    /* fx16pw D10 twin: root MAC is the unlock gate (oracle text). */
+    if (rrc) return fail("Failed to unlock container");
+    if (rhl < 26) { free(rh); fail("Failed to unlock container"); return -1; }
     uint64_t orig = get64le(rh);
     uint64_t arc = get64le(rh + 8);
     uint32_t segper = get32le(rh + 20);
@@ -6275,17 +6309,39 @@ static int load_password_file(const char *path, char **pw_out,
     /* No text gate (bed Q4): any bytes are the password; CRNL strip
      * rules unchanged, length threaded explicitly (NUL-safe). */
     rstrip_crnl(raw, &n);
-    /* fx1pwargv D1: oracle max is on the STRIPPED length (256+LF and
-     * 256+CRLF accepted, 257 stripped rc1). Fail at load, enc+dec;
-     * check_password carries the same gate for direct values. */
-    if (n > AEAD_MAX_PASSWORD_BYTES) {
-        free(raw);
-        return fail("Password is too long");
-    }
+    /* fx16pw: >256 gate deferred to check_password (prof5 only, so a
+     * pwfile alongside key profiles is ignored like oracle decrypt;
+     * oracle validates checksum/algorithm before pw gates). Max is
+     * on the STRIPPED length (256+LF accepted, 257 stripped rc1). */
     /* A7-14: reuse the read_all buffer (already n+1 writable bytes;
      * n only shrank under rstrip) instead of malloc+memcpy+free. */
     raw[n] = 0;
     *pw_out = (char *)raw; *pw_len = n; return 0;
+}
+/* fx16pw D2: oracle -password - == fgets(buf,256,stdin) as C string:
+ * consume <=255 bytes stopping after LF (raw read(0) byte loop, so no
+ * stdio buffering disturbs a following archive-stdin read on the same
+ * fd), key stops at first CR/LF/NUL, no too-long gate. */
+static int load_password_stdin(char **pw_out, size_t *pw_len) {
+    uint8_t *raw = malloc(256 + 1);
+    if (!raw) return fail("out of memory");
+    size_t n = 0;
+    while (n < 255) {
+        uint8_t c;
+        ssize_t r = read(0, &c, 1);
+        if (r == 0) break; /* EOF */
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break; /* read error: treat as EOF (empty remainder) */
+        }
+        raw[n++] = c;
+        if (c == '\n') break;
+    }
+    size_t eff = n;
+    for (size_t i = 0; i < n; i++)
+        if (raw[i] == 0 || raw[i] == '\r' || raw[i] == '\n') { eff = i; break; }
+    raw[eff] = 0;
+    *pw_out = (char *)raw; *pw_len = eff; return 0;
 }
 /* fx1pwargv D3: oracle decrypt accepts global -profile/-checksum,
  * validates SYNTAX only, then ignores the values (header wins:
@@ -6356,7 +6412,13 @@ static int do_decrypt(int argc, char **argv) {
     uint8_t *blob = NULL; size_t bl = 0;
     FILE *inf = NULL;
     const char *inname = in;
-    if (acquire_input(in, outp, &inf, &blob, &bl, &inname)) { fprintf(stderr, "aead: %s\n", aead_err); return 1; }
+    /* fx16pw D2: pw-stdin consumed before archive-stdin acquire. */
+    char *pwstdin_buf = NULL; size_t pwstdin_len = 0;
+    if (pwfile && !strcmp(pwfile, "-") &&
+        load_password_stdin(&pwstdin_buf, &pwstdin_len)) {
+        fprintf(stderr, "aead: %s\n", aead_err); return 1;
+    }
+    if (acquire_input(in, outp, &inf, &blob, &bl, &inname)) { free(pwstdin_buf); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
     /* Decrypt streams whenever the input is seekable/spooled
      * (inf set, via acquire_input); otherwise the whole-buffer
      * path below runs on the acquired blob. */
@@ -6370,12 +6432,19 @@ static int do_decrypt(int argc, char **argv) {
     if (keyval && parse_key_value(keyval, &kvb, &kvn)) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
     if (sk) { o.symkey = sk; o.symkey_len = skl; }
     if (kvb) { o.symkey = kvb; o.symkey_len = kvn; } /* key_value wins (proto order) */
-    if (pw && pw[0]) o.password = pw;
+    if (pw) o.password = pw; /* even "" (argv-origin gate texts) */
     if (pwfile) {
-        if (load_password_file(pwfile, &pwbuf, &pwlen)) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+        if (pwstdin_buf) {
+            pwbuf = pwstdin_buf; pwlen = pwstdin_len;
+            g_pw_origin = PW_ORIGIN_STDIN;
+        } else {
+            if (load_password_file(pwfile, &pwbuf, &pwlen)) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+            g_pw_origin = PW_ORIGIN_FILE;
+        }
         g_pw_bytes = (const uint8_t *)pwbuf; g_pw_len = pwlen;
-        /* file wins (proto order); empty-after-strip -> absent below */
-        o.password = pwlen ? pwbuf : NULL;
+        /* nonempty file wins; empty file/stdin keeps argv pw if any,
+         * else the empty buffer (required-text in check_password). */
+        o.password = pwlen ? pwbuf : (o.password ? o.password : pwbuf);
     }
     if (recpriv) {
         if (read_all(recpriv, &rpl, &rpln)) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
@@ -6465,7 +6534,7 @@ derr:
     drc = 1;
     goto ddone;
 ddone:
-    g_pw_bytes = NULL; g_pw_len = 0;
+    g_pw_bytes = NULL; g_pw_len = 0; g_pw_origin = PW_ORIGIN_ARGV;
     free(blob); free(sk); free(kvb); free(pwbuf); free(rpl); free(spl);
     close_input_stream(inf);
     return drc;
@@ -6548,6 +6617,9 @@ static int do_encrypt(int argc, char **argv) {
       if (pend == prof || !pend || *pend || pv < 0 || pv > 5) { fail("bad profile"); goto efin; }
       profl = pv; }
     inname = in;
+    /* fx16pw D2: pw-stdin consumed before archive-stdin acquire. */
+    if (pwfile && !strcmp(pwfile, "-") &&
+        load_password_stdin(&pwbuf, &pwlen)) goto efin;
     if (acquire_input(in, outp, &inf, &data, &dl, &inname)) goto efin;
     aead_enc_opt o; memset(&o, 0, sizeof o);
     o.profile = (int)profl;
@@ -6580,11 +6652,18 @@ static int do_encrypt(int argc, char **argv) {
     if (keyval && parse_key_value(keyval, &kvb, &kvn)) goto efin;
     if (sk) { o.symkey = sk; o.symkey_len = skl; }
     if (kvb) { o.symkey = kvb; o.symkey_len = kvn; }
-    if (pw && pw[0]) o.password = pw;
+    if (pw) o.password = pw; /* even "" (argv-origin gate texts) */
     if (pwfile) {
-        if (load_password_file(pwfile, &pwbuf, &pwlen)) goto efin;
+        if (pwbuf) {
+            g_pw_origin = PW_ORIGIN_STDIN; /* preloaded above */
+        } else {
+            if (load_password_file(pwfile, &pwbuf, &pwlen)) goto efin;
+            g_pw_origin = PW_ORIGIN_FILE;
+        }
         g_pw_bytes = (const uint8_t *)pwbuf; g_pw_len = pwlen;
-        o.password = pwlen ? pwbuf : NULL;
+        /* nonempty file wins; empty keeps argv pw if any, else the
+         * empty buffer (required-text in check_password). */
+        o.password = pwlen ? pwbuf : (o.password ? o.password : pwbuf);
     }
     if (recpub && read_all(recpub, &rpb, &rpn)) goto efin;
     if (rpb) { o.recip_pub = rpb; o.recip_pub_len = rpn; }
@@ -6656,7 +6735,7 @@ static int do_encrypt(int argc, char **argv) {
     }
     rc = 0;
 efin:
-    g_pw_bytes = NULL; g_pw_len = 0;
+    g_pw_bytes = NULL; g_pw_len = 0; g_pw_origin = PW_ORIGIN_ARGV;
     if (rc == 1) fprintf(stderr, "aead: %s\n", aead_err);
     free(adF); free(adV); free(adK); free(data);
     close_input_stream(inf);

@@ -556,21 +556,21 @@ for shape in happy:p5.aea:good wrongpw:p5.aea:bad trunc8:tr8.aea:good segflip:t1
   if [ $e1 -eq $e2 ] && cmp -s "$WORK/t1-s1" "$WORK/t1-s2" && cmp -s "$WORK/t1-o1.bin" "$WORK/t1-o2.bin" 2>/dev/null; then ok "ora-t1-ident-$nm"; else bad "ora-t1-ident-$nm"; fi
 done
 
-# p5 short-password gate (decrypt): oracle rejects <20 UTF-8 bytes with
-# "Password is too short" before checking correctness; proto must match.
-pwdec() { # tag password
-  tag=$1; pw=$2
-  if aea decrypt -password-value "$pw" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>/dev/null; then ora=0; else ora=1; fi
+# p5 short-password decrypt (fx16pw oracle texts: argv len<8 ->
+# "Invalid password"; 8..19 derives -> "Failed to unlock container").
+pwdec() { # tag password expected-text
+  tag=$1; pw=$2; exp=$3
+  if aea decrypt -password-value "$pw" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>"$WORK/err-ora.txt"; then ora=0; else ora=1; fi
   if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$pw" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>"$WORK/err.txt"; then pro=0; else pro=1; fi
-  if [ $ora -eq 1 ] && [ $pro -eq 1 ] && grep -q "Password is too short" "$WORK/err.txt"; then ok "err-pwdec-$tag"; else bad "err-pwdec-$tag"; fi
+  if [ $ora -eq 1 ] && [ $pro -eq 1 ] && grep -qF "$exp" "$WORK/err.txt" && grep -qF "$exp" "$WORK/err-ora.txt"; then ok "err-pwdec-$tag"; else bad "err-pwdec-$tag"; fi
 }
-# empty CLI arg is falsy -> "password required"; oracle also rejects (rc 1)
+# empty CLI arg -> oracle "Invalid password" (rc 1 both sides below)
 if aea decrypt -password-value "" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>/dev/null; then _ora=0; else _ora=1; fi
 if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>"$WORK/err.txt"; then _pro=0; else _pro=1; fi # A24-9 oracle leg added (was proto-only)
 if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ]; then ok "err-pwdec-empty"; else bad "err-pwdec-empty(ora=$_ora pro=$_pro)"; fi
-pwdec "short" "short"
-pwdec "19" "xxxxxxxxxxxxxxxxxxx"
-pwdec "19B" "$(python3 -c "print('é'*9+'x',end='')")"
+pwdec "short" "short" "Invalid password"
+pwdec "19" "xxxxxxxxxxxxxxxxxxx" "Failed to unlock container"
+pwdec "19B" "$(python3 -c "print('é'*9+'x',end='')")" "Failed to unlock container"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] && [ "$PASS" -gt 0 ] # A24-10 zero-cell green refused
