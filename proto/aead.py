@@ -158,23 +158,49 @@ def scrypt_key(pw, salt, n):
     return Scrypt(salt, 32, n, 8, 1).derive(_pw_bytes(pw))
 
 
-# Oracle bed APROBE-pw: profile-5 passwords must be >= 20 UTF-8 bytes on
-# BOTH encrypt and decrypt; shorter -> "Password is too short"
-# (oracle error 0xb9076000). Other profiles take keys, not passwords.
+# Oracle pw gates by origin+mode (fx16pw, oracle-probed vs /usr/bin/aea):
+# argv (-password-value): len<8 or len>256 -> "Invalid password" (enc+dec);
+#   8..19 enc -> "Error 0xb9076000"; 8..256 dec derives (no min gate,
+#   wrong key -> unlock fail). pwfile/stdin: empty -> required-text;
+#   1..19 enc -> "Error 0xb9076000"; file len>256 -> "Password is too long"
+#   (enc+dec); dec derives at any 1..256. stdin is file-like for gates
+#   but truncated to first 255 bytes / first line at load (see
+#   _stdin_pw_effective). No-pw (None) -> required-text by mode.
+# Other profiles take keys, not passwords (gates run prof5 only).
 MIN_PASSWORD_BYTES = 20
-# Oracle pw max (bisected fx1): stripped/file length <= 256 accepted,
-# 257+ -> "Password is too long" rc1 (file counted after trailing
-# CR/LF strip; direct value counted raw). C check_password mirror.
 MAX_PASSWORD_BYTES = 256
+ARGV_MIN_PASSWORD_BYTES = 8
+PW_ORIGIN_ARGV = "argv"
+PW_ORIGIN_FILE = "file"
+PW_ORIGIN_STDIN = "stdin"
+PW_REQUIRED_ENC = "-password or -password-value or -password-gen is required"
+PW_REQUIRED_DEC = "-password or -password-value is required"
 
 
-def check_password(password):
+def _pw_required(decrypt):
+    return PW_REQUIRED_DEC if decrypt else PW_REQUIRED_ENC
+
+
+def check_password(password, origin=PW_ORIGIN_ARGV, decrypt=False):
     if password is None:
-        raise FmtErr("password required")
-    if len(_pw_bytes(password)) < MIN_PASSWORD_BYTES:
-        raise FmtErr("Password is too short")
-    if len(_pw_bytes(password)) > MAX_PASSWORD_BYTES:
+        raise FmtErr(_pw_required(decrypt))
+    n = len(_pw_bytes(password))
+    if origin == PW_ORIGIN_ARGV:
+        if n < ARGV_MIN_PASSWORD_BYTES or n > MAX_PASSWORD_BYTES:
+            raise FmtErr("Invalid password")
+        if decrypt:
+            return password
+        if n < MIN_PASSWORD_BYTES:
+            raise FmtErr("Error 0xb9076000")
+        return password
+    if n == 0:
+        raise FmtErr(_pw_required(decrypt))
+    if origin == PW_ORIGIN_FILE and n > MAX_PASSWORD_BYTES:
         raise FmtErr("Password is too long")
+    if decrypt:
+        return password
+    if n < MIN_PASSWORD_BYTES:
+        raise FmtErr("Error 0xb9076000")
     return password
 
 
@@ -359,7 +385,7 @@ def _decrypt_prologue(blob):
 
 
 def _resolve_symkey(prof, sstr, pub, salt, symkey, recip_priv,
-                    password, sign_pub):
+                    password, sign_pub, pw_origin=PW_ORIGIN_ARGV):
     sender = recip = spub = None
     if prof == 0:
         symkey = pub
@@ -378,7 +404,7 @@ def _resolve_symkey(prof, sstr, pub, salt, symkey, recip_priv,
         except (ValueError, IndexError):
             raise FmtErr("bad sender point") from None
     elif prof == 5:
-        check_password(password)
+        check_password(password, pw_origin, decrypt=True)
         ext = hkdf(64, salt, b"AEA_SCRYPT")
         salt = ext[32:]
         symkey = scrypt_key(password, ext[:32], SCRYPT_N[sstr])
@@ -402,18 +428,28 @@ def _verify_signature(prof, blob, sig, sig_start, sig_end,
         return
     s = sig
     if prof != 0:
-        s = dec_ver(kd.sigkey(), sig[:128], b"", sig[128:])
+        # fx16pw D10: sig MAC is in the unlock phase (oracle: wrong key /
+        # prologue tamper at any signed profile -> unlock text).
+        try:
+            s = dec_ver(kd.sigkey(), sig[:128], b"", sig[128:])
+        except FmtErr:
+            raise FmtErr("Failed to unlock container") from None
     try:
         der = s[:s[1] + 2]
         pro = blob[:sig_start] + bytes(sig_end - sig_start) + blob[sig_end:prologue_end]
         spub.verify(der, pro, ec.ECDSA(hashes.SHA256()))
     except (InvalidSignature, IndexError, ValueError):
-        raise FmtErr("signature invalid") from None
+        raise FmtErr("Failed to unlock container") from None
 
 
 def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
                       prologue_end, range_off, range_size):
-    rh = dec_ver(kd.rootkey(), rdata, cmac + auth, rmac)
+    # fx16pw D10: root-header MAC is the unlock gate (oracle wrong-key
+    # text); segment/cluster dec_ver failures below keep "HMAC mismatch".
+    try:
+        rh = dec_ver(kd.rootkey(), rdata, cmac + auth, rmac)
+    except FmtErr:
+        raise FmtErr("Failed to unlock container") from None
     orig, arc, segsz, segper, comp, ckalg = struct.unpack("<QQIIcB", rh[:26])
     try:
         comp = comp.decode("ascii")
@@ -470,7 +506,7 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
                     data = decomp(comp, data, osz)
                 if len(data) != osz:
                     raise FmtErr("segment size wrong")
-                if cksum(ckalg, data) != want_ck:
+                if not hmac.compare_digest(cksum(ckalg, data), want_ck):
                     raise FmtErr("checksum wrong")
                 out.write(data)
             if plain_pos >= orig:
@@ -492,11 +528,12 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
 
 
 def decrypt_aea(blob, symkey=None, recip_priv=None, password=None, sign_pub=None,
-                range_off=None, range_size=None):
+                range_off=None, range_size=None, pw_origin=PW_ORIGIN_ARGV):
     (f, hdr, prof, sstr, auth, sig_start, sig, sig_end, pub,
      salt, rmac, rdata, cmac, prologue_end) = _decrypt_prologue(blob)
     sender, recip, spub, symkey, salt = _resolve_symkey(
-        prof, sstr, pub, salt, symkey, recip_priv, password, sign_pub)
+        prof, sstr, pub, salt, symkey, recip_priv, password, sign_pub,
+        pw_origin)
     info = _amk_info(bytes(hdr[4:8]), sender, recip, spub)
     kd = KD(hkdf(32, symkey, info, salt), KEY_SIZE[prof])
     _verify_signature(prof, blob, sig, sig_start, sig_end,
@@ -571,7 +608,7 @@ def _encrypt_validate(profile, alg, checksum, block_size, padding):
 
 
 def _encrypt_profile_keys(profile, sign_priv, recip_pub, eph_priv,
-                            symkey, password):
+                            symkey, password, pw_origin=PW_ORIGIN_ARGV):
     sender = recip = spub = None
     sp = None
     pub = b""
@@ -610,7 +647,7 @@ def _encrypt_profile_keys(profile, sign_priv, recip_pub, eph_priv,
             sp = load_priv(sign_priv, "sign_priv")
             spub = sp.public_key()
     elif profile == 5:
-        check_password(password)
+        check_password(password, pw_origin)
     else:
         raise FmtErr("bad profile")  # unreachable (KEY_SIZE gate)
     return sender, recip, spub, pub, symkey, sp
@@ -823,11 +860,12 @@ def _encrypt_assemble(profile, sstr, auth_sz, auth, sig, pub, salt, rmac,
 def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
                 sign_priv=None, alg="none", block_size=1 << 20,
                 checksum="sha256", padding="none", auth=b"", salt=None,
-                nmacs=None, smacs=None, eph_priv=None, fixed_pad=None):
+                nmacs=None, smacs=None, eph_priv=None, fixed_pad=None,
+                pw_origin=PW_ORIGIN_ARGV):
     comp, ckalg, padq, sstr, ks, block_size = _encrypt_validate(
         profile, alg, checksum, block_size, padding)
     sender, recip, spub, pub, symkey, sp = _encrypt_profile_keys(
-        profile, sign_priv, recip_pub, eph_priv, symkey, password)
+        profile, sign_priv, recip_pub, eph_priv, symkey, password, pw_origin)
     salt, main, kd = _encrypt_salt_kd(
         profile, salt, password, sstr, sender, recip, spub, symkey, ks)
     _encrypt_check_macs(nmacs, smacs)
@@ -920,12 +958,24 @@ def _strip_trailing_eol(raw):
     return raw.rstrip(b"\r\n")
 
 
+def _stdin_pw_effective(raw):
+    # fx16pw D2: oracle -password - is fgets(buf,256,stdin) + C-string
+    # use: consumption stops at LF/255/EOF (readline(255) at the call
+    # site), key stops at first CR/LF/NUL. Oracle-probed: 20x+LF+tail
+    # -> 20x; 20x+CR+tail -> 20x; 20x+NUL+tail -> 20x; 256+LF -> 255.
+    for i, b in enumerate(raw):
+        if b in (0, 10, 13):
+            return raw[:i]
+    return raw
+
+
 def load_key_args(a, recip_name, sign_name, defer_sign=False):
     """Shared encrypt/decrypt key loading -> (symkey, pw, recip, sign).
     key-file then key-value (later wins), password then password-file.
     Empty-string flag values are errors at the flag, not silently
     ignored (is-not-None checks)."""
     symkey = recip = pw = sign = None
+    pw_origin = PW_ORIGIN_ARGV
     if a.key is not None:
         if not a.key:
             raise FmtErr("empty key path")
@@ -937,12 +987,28 @@ def load_key_args(a, recip_name, sign_name, defer_sign=False):
     if a.password_file is not None:
         if not a.password_file:
             raise FmtErr("empty password-file path")
-        with open(a.password_file, "rb") as fh:
-            praw = _strip_trailing_eol(fh.read())
-        # Raw bytes, no text gate (C load_password_file mirror);
-        # empty file -> pw stays None -> "password required" downstream.
-        if praw:
-            pw = praw.decode("utf-8", "surrogateescape")
+        if a.password_file == "-":
+            # fx16pw D2: stdin pw (main() pre-reads the line before
+            # _read_input so archive-stdin remainder stays intact).
+            raw = getattr(a, "_pw_stdin_raw", None)
+            if raw is None:
+                raw = sys.stdin.buffer.readline(255)
+            praw = _stdin_pw_effective(raw)
+            if praw:
+                pw = praw.decode("utf-8", "surrogateescape")
+                pw_origin = PW_ORIGIN_STDIN
+            elif pw is None:
+                pw_origin = PW_ORIGIN_STDIN
+        else:
+            with open(a.password_file, "rb") as fh:
+                praw = _strip_trailing_eol(fh.read())
+            # Raw bytes, no text gate (C load_password_file mirror);
+            # empty file -> pw stays None -> required-text downstream.
+            if praw:
+                pw = praw.decode("utf-8", "surrogateescape")
+                pw_origin = PW_ORIGIN_FILE
+            elif pw is None:
+                pw_origin = PW_ORIGIN_FILE
     recip_path = getattr(a, recip_name, None)
     if recip_path is not None:
         if not recip_path:
@@ -960,7 +1026,7 @@ def load_key_args(a, recip_name, sign_name, defer_sign=False):
                 raise FmtErr("empty key path")
             with open(sign_path, "rb") as fh:
                 sign = fh.read()
-    return symkey, pw, recip, sign
+    return symkey, pw, recip, sign, pw_origin
 
 
 
@@ -1069,7 +1135,7 @@ def _read_input(a):
 
 
 def _encrypt_cmd(a, data):
-    symkey, pw, recip_pub, sign_priv = load_key_args(
+    symkey, pw, recip_pub, sign_priv, pw_origin = load_key_args(
         a, "recipient_pub", "sign_priv")
     auth = _auth_from_tokens(a.auth_toks or [])
     # fx3/D5: --fixed-* args are registered only under AAE_TEST_FLAGS
@@ -1079,6 +1145,13 @@ def _encrypt_cmd(a, data):
     fixed_smacs = getattr(a, "fixed_smacs", None)
     fixed_eph = getattr(a, "fixed_eph", None)
     fixed_pad = getattr(a, "fixed_pad", None)
+    # fx16pw D1: loud warning whenever determinism flags actually used.
+    if any(v is not None for v in (fixed_salt, fixed_nmac, fixed_smacs,
+                                   fixed_eph, fixed_pad)):
+        sys.stderr.write(
+            "warning: --fixed-* test-only determinism flags in use "
+            "(AAE_TEST_FLAGS=1); deterministic output, not for "
+            "production use\n")
     out = encrypt_aea(
         data, a.profile, symkey, pw, recip_pub, sign_priv, a.a,
         parse_size(a.b), a.checksum, parse_size(a.padding)
@@ -1088,7 +1161,8 @@ def _encrypt_cmd(a, data):
         parse_key_value(fixed_nmac) if fixed_nmac else None,
         parse_key_value(fixed_smacs) if fixed_smacs else None,
         parse_key_value(fixed_eph) if fixed_eph else None,
-        parse_key_value(fixed_pad) if fixed_pad else None)
+        parse_key_value(fixed_pad) if fixed_pad else None,
+        pw_origin=pw_origin)
     _write_output(a.o, out)
     return 0
 
@@ -1130,7 +1204,7 @@ def _validate_decrypt_argv(a):
 
 def _decrypt_cmd(a, blob):
     _validate_decrypt_argv(a)  # D3: syntax only; values unused below
-    symkey, pw, recip, spub = load_key_args(
+    symkey, pw, recip, spub, pw_origin = load_key_args(
         a, "recipient_priv", "sign_pub", defer_sign=True)
     if a.range_offset is not None and a.range_offset < 0:
         # bed Q3 (aeadc.c do_decrypt): bare 'Decryption' (no prefix/NL),
@@ -1142,7 +1216,7 @@ def _decrypt_cmd(a, blob):
         sys.stderr.write("Decryption")
         return 1
     out = decrypt_aea(blob, symkey, recip, pw, spub,
-                      a.range_offset, a.range_size)
+                      a.range_offset, a.range_size, pw_origin=pw_origin)
     _write_output(a.o, out)
     return 0
 
@@ -1190,7 +1264,9 @@ def main(argv):
     # C release fall-through and the aea-encrypt wrapper) and no usage
     # or -h text advertises them. Library encrypt_aea(salt=/...) params
     # are unchanged (module API, not CLI surface).
-    if os.environ.get("AAE_TEST_FLAGS"):
+    # fx16pw D1: value-checked -- only exactly "1" registers --fixed-*;
+    # "0"/"00"/"false"/"" stay release (argparse rc2). Batteries export =1.
+    if os.environ.get("AAE_TEST_FLAGS") == "1":
         e.add_argument("--fixed-salt", default=None)  # hex: (test-only determinism)
         e.add_argument("--fixed-nmac", default=None)  # hex: (test-only)
         e.add_argument("--fixed-smacs", default=None)  # hex: (test-only)
@@ -1202,6 +1278,11 @@ def main(argv):
             blob, _data = _read_input(a)
             sys.stdout.write(archive_id(blob).hex() + "\n")
             return 0
+        # fx16pw D2: pw-stdin line is consumed BEFORE archive stdin
+        # (oracle enc order): readline(255) mirrors fgets(buf,256);
+        # _read_input then sees the remainder of the same stream.
+        if getattr(a, "password_file", None) == "-":
+            a._pw_stdin_raw = sys.stdin.buffer.readline(255)
         blob, data = _read_input(a)
         if a.cmd == "encrypt":
             return _encrypt_cmd(a, data)
