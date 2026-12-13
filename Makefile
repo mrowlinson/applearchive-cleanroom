@@ -67,9 +67,41 @@ test: $(OUTDIR)/aae-cli-test
 	AAE_TEST_FLAGS=1 sh tests/test_aea_enc.sh
 
 # Test-only verifier (NOT in all, NOT shipped).
-rgramc: $(OUTDIR)/rgramc
+# C10-1: $(OUTDIR)/rgramc carries the generated files + generator
+# inputs as prereqs (was zero-prereq: a touched input never fired
+# this recipe, so root `make rgramc` built stale tables silently).
+# Regen itself lives in src/c/Makefile (canonical-chain, GNU make
+# 3.81-safe); root rules only delegate. RGRAMC_GEN mirrors
+# SHARD_SRCS there, canonical rgramc_tab.c FIRST (keep in step;
+# src/c regen file-set guard fails loud on drift). lzraventab.h
+# regen mirrors the src/c/Makefile verify-tables invocation
+# (python3 src/c/gen_lzraventab.py > file, via temp+mv); python3
+# gate is recipe-time-only, pristine builds need no python3
+# (see src/c/Makefile C10-1 block).
+rgramc: $(OUTDIR)/rgramc src/c/lzraventab.h
 
-$(OUTDIR)/rgramc:
+RGRAMC_GEN := src/c/rgramc_tab.c src/c/rgramc.c src/c/rgramc_tab.h \
+	src/c/rgramc_shard00.c src/c/rgramc_shard01.c src/c/rgramc_shard02.c \
+	src/c/rgramc_shard03.c src/c/rgramc_shard04.c src/c/rgramc_shard05.c \
+	src/c/rgramc_shard06.c src/c/rgramc_shard07.c src/c/rgramc_shard08.c \
+	src/c/rgramc_shard09.c src/c/rgramc_shard10.c src/c/rgramc_shard11.c \
+	src/c/rgramc_shard12.c src/c/rgramc_shard13.c src/c/rgramc_shard14.c \
+	src/c/rgramc_shard15.c src/c/rgramc_shard16.c src/c/rgramc_shard17.c
+
+src/c/lzraventab.h: src/rgram.py src/c/gen_lzraventab.py
+	@command -v python3 >/dev/null 2>&1 || { echo "lzraventab.h regen: python3 not found in PATH; header stale vs src/rgram.py/src/c/gen_lzraventab.py - install python3 (or restore committed header) and re-run make" >&2; exit 1; }; \
+	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/aa-regen.XXXXXX") || exit 1; \
+	python3 src/c/gen_lzraventab.py > "$$tmp/lzraventab.h" || { echo "lzraventab.h regen: gen_lzraventab.py failed" >&2; rm -rf "$$tmp"; exit 1; }; \
+	mv "$$tmp/lzraventab.h" $@ || { echo "lzraventab.h regen: mv failed" >&2; rm -rf "$$tmp"; exit 1; }; \
+	rm -rf "$$tmp"
+
+src/c/rgramc_tab.c: src/rgram.py src/c/rgram_gen.py
+	$(MAKE) -C src/c rgramc_tab.c
+
+$(filter-out src/c/rgramc_tab.c,$(RGRAMC_GEN)): src/c/rgramc_tab.c
+	@if [ ! -f $@ ] || [ $@ -ot src/rgram.py ] || [ $@ -ot src/c/rgram_gen.py ] || [ $@ -ot src/c/rgramc_tab.c ]; then $(MAKE) -C src/c $(notdir $@); fi
+
+$(OUTDIR)/rgramc: $(RGRAMC_GEN) src/rgram.py src/c/rgram_gen.py
 	$(MAKE) -C src/c BUILDDIR=$(abspath $(OUTDIR)) rgramc
 
 # Test scaffolding for python-mode tests (NOT in all, NOT shipped).
