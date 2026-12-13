@@ -640,11 +640,56 @@ def _try_mkparents(path, repl, boundary=None):
     return 0
 
 
+class _Seen(dict):
+    """fx4 cluster C seen map (target -> kind) + fx15fs A1
+    inode mirror ((dev, ino) -> first archive-created kind)
+    and A9-4 warning count. Plain-dict callers keep byte-only
+    behavior via getattr fallbacks in the helpers below."""
+
+    def __init__(self):
+        super().__init__()
+        self.ino = {}
+        self.nwarn = 0
+
+
+def _seen_reg(seen, target, kind):
+    if seen is None:
+        return
+    seen[target] = kind
+    ino = getattr(seen, "ino", None)
+    if ino is None:
+        return
+    try:
+        st = os.lstat(target)
+    except OSError:
+        return
+    ino.setdefault((st.st_dev, st.st_ino), kind)
+
+
+def _seen_ino_get(seen, target):
+    if seen is None:
+        return None
+    ino = getattr(seen, "ino", None)
+    if not ino:
+        return None
+    try:
+        st = os.lstat(target)
+    except OSError:
+        return None
+    return ino.get((st.st_dev, st.st_ino))
+
+
 def _dup_fail(nk, prev, pat, target, hdr):
     """fx4 cluster C: type-changing duplicate keeps first; oracle
     stanza per attempted new kind (C dup_fail mirror). prev 'P' ->
     F is the deterministic-modal deliberate divergence (oracle
-    hangs in a blocking fifo open; see report)."""
+    hangs in a blocking fifo open; see report).
+    fx15fs A1-3: non-ASCII PAT dup stanza is a lone "\\n" in
+    oracle (no header, no scount; caller still counts failed).
+    Returns 1 when suppressed."""
+    if any(b >= 0x80 for b in bytes(pat)):
+        print("", file=sys.stderr)
+        return 1
     rel = _show(pat)
     if nk == "D":
         print_hdr(hdr, 0xc804d800)
@@ -668,6 +713,7 @@ def _dup_fail(nk, prev, pat, target, hdr):
         print_hdr(hdr, 0x83058800)
         print("a parent of path is not a directory: %s\ninvalid path: %s"
               % (rel, rel), file=sys.stderr)
+    return 0
 
 
 def _under_repl_cfail(pat, target, repl, islink, cfails, htargets=None):
@@ -806,6 +852,15 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
         return (True, failed, scount, aborted, shortstop)
     if pat is None or pst != ord("P"):
         return (False, failed, scount, aborted, shortstop)
+    # fx15fs A9-4: raw PAT len >= 1024 drops the entry (known
+    # TYPs; warn accumulated on seen, printed by extract() iff
+    # no Error header), evaluated BEFORE NUL truncation.
+    if len(pat) >= 1024 and typ in (ord("B"), ord("C"), ord("D"),
+                                     ord("F"), ord("H"), ord("L"),
+                                     ord("P"), ord("S")):
+        if seen is not None and hasattr(seen, "nwarn"):
+            seen.nwarn += 1
+        return (False, failed, scount, aborted, shortstop)
     # fx4 cluster E: PAT truncates at first NUL (all-NUL -> empty).
     pat = bytes(pat).split(b"\x00")[0]
     if len(pat) == 0:
@@ -836,14 +891,17 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
     if seen is not None and typ in (ord("F"), ord("D"), ord("L"),
                                     ord("P")):
         _prev = seen.get(target)
+        if _prev is None:
+            _prev = _seen_ino_get(seen, target)  # fx15fs A1: fs-folded dup
         if _prev is not None:
             _nk = chr(typ)
             _proceed = ((_prev == _nk and _nk in ("F", "D")) or
                         (_prev == "D" and _nk == "F"))
             if not _proceed:
-                _dup_fail(_nk, _prev, pat, target, hdr)
+                _supp = _dup_fail(_nk, _prev, pat, target, hdr)
                 failed += 1
-                scount += 1
+                if not _supp:
+                    scount += 1
                 return (False, failed, scount, aborted, shortstop)
     _act, failed, scount, aborted, shortstop = _extract_short(
         k, shortidx, midchain, typ, entries, blobs, shortend, inner,
@@ -886,9 +944,12 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
+        # fx15fs A10-1: D replacing the blocked occupant clears
+        # its repl taint so later children extract (C mirror).
+        if target in repl:
+            repl.remove(target)
         dirs.append((target, entries, blobs, k))
-        if seen is not None:
-            seen[target] = "D"
+        _seen_reg(seen, target, "D")
     elif typ == ord("F"):
         _stop, failed, scount, aborted = _extract_item_F(
             target, entries, blobs, k, pat, repl, htargets, hlc_first,
@@ -926,8 +987,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         files.append((target, entries, blobs, True, k))
-        if seen is not None:
-            seen[target] = "L"
+        _seen_reg(seen, target, "L")
     elif typ == ord("P"):
         parent = os.path.dirname(target)
         if parent and _try_mkparents(parent, repl, root) == 1:
@@ -950,8 +1010,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         files.append((target, entries, blobs, False, k))
-        if seen is not None:
-            seen[target] = "P"
+        _seen_reg(seen, target, "P")
     elif typ == ord("S"):
         scols.append(entries)
         failed += 1
@@ -1070,8 +1129,7 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                 hdr[0] = True
                 return (2, failed, scount, aborted, shortstop)
             files.append((target, entries, blobs, False, k))
-            if seen is not None:
-                seen[target] = "F"
+            _seen_reg(seen, target, "F")
             return (2, failed, scount, aborted, shortstop)
         shortstop = True
     return (0, failed, scount, aborted, shortstop)
@@ -1134,8 +1192,7 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         if hlc is not None:
             hlc_first[hlc] = target
     files.append((target, entries, blobs, False, k))
-    if seen is not None:
-        seen[target] = "F"
+    _seen_reg(seen, target, "F")
     return (False, failed, scount, aborted)
 
 
@@ -1290,19 +1347,26 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
         # fx4 cluster A: blocked parent (==2) falls through to the
         # under-repl PATH-side check below via the repl taint.
         if _under_repl(target, repl):
-            # H PATH-side: inline pair (hypothesis; A-027#2
-            # covers target-side only).
+            # H PATH-side (fx15fs A10-4a, probed): `invalid 'H'
+            # PAT` second line; failed counted but not scount.
             print_hdr(hdr, 0x83058800)
-            print("a parent of path is not a directory: %s\ninvalid path: %s"
-                  % (rel, rel), file=sys.stderr)
+            print("a parent of path is not a directory: %s\n"
+                  "invalid 'H' PAT" % rel, file=sys.stderr)
             failed += 1
-            scount += 1
             hfailed = True
             continue
         # fx4 cluster C: archive-created occupant keeps the target
         # (oracle link EEXIST, D9/D10 probes); pre-planted
         # occupants are replaced as before.
-        if seen is not None and target in seen:
+        _prevh = seen.get(target) if seen is not None else None
+        if _prevh is None:
+            _prevh = _seen_ino_get(seen, target)  # fx15fs A1 folded
+        if _prevh is not None:
+            # fx15fs A1-3: non-ASCII PAT H-dup stanza is lone "\n".
+            if any(b >= 0x80 for b in os.fsencode(rel)):
+                print("", file=sys.stderr)
+                failed += 1
+                continue
             print_hdr(hdr, 0xc8102411)
             print("File exists: link %s ->%s" % (target, src),
                   file=sys.stderr)
@@ -1319,8 +1383,7 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
             failed += 1
             hfailed = True
             continue
-        if seen is not None:
-            seen[target] = "H"
+        _seen_reg(seen, target, "H")
     if hfailed:
         print("process hlinks", file=sys.stderr)
     return failed, scount
@@ -1365,7 +1428,7 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
     hlinks = []
     repl = []
     cfails = []
-    seen = {}  # fx4 cluster C: archive-created target kinds
+    seen = _Seen()  # fx4 cluster C + fx15fs A1/A9-4 registries
     # H-target PATs pre-scanned (A-027#2: H-target F fails silently).
     htargets = _extract_htargets(items)
     failed = 0
@@ -1392,6 +1455,12 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
     failed, scount = _extract_hlinks(hlinks, root, repl, hdr,
                                       failed, scount, seen=seen)
     failed = _extract_dirs_meta(dirs, shortidx, hdr, failed)
+    # fx15fs A9-4: warnings once, comma-joined, only with no
+    # Error header (C mirror); suppressed on abort/midchain.
+    if getattr(seen, "nwarn", 0) and not hdr[0] and not aborted \
+            and not midchain:
+        print("Warnings:" + ",".join(["0xc8147000"] * seen.nwarn),
+              file=sys.stderr)
     if scount and not midchain:
         print("%d entries failed to extract" % scount, file=sys.stderr)
     return 1 if failed else 0
