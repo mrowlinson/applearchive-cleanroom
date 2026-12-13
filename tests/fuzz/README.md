@@ -1,0 +1,160 @@
+# tests/fuzz — fuzz harnesses, seeds, D-repros (landed fx11 from r9fuzz)
+
+Durable regression assets from the r9fuzz C2 probe (15 bursts x55s,
+49,558,430 iterations, 0 sanitizer crashes; 5 diff classes D1–D5 found
+mostly by the differential drivers, not coverage fuzzing). No `src/`
+changes ride along: the harnesses `#include` the real translation units
+via repo-relative paths (`../../../src/...`), so signature drift breaks
+the build loudly — that is intended. `AAE_CLI_UNIFIED` disables the
+`aad.c`/`aeadc.c` mains (cli.c has no such guard: `fuzz_decblock.c`
+renames its `main` and stubs `aad_main`/`ae_main`/`aead_main`).
+
+## libFuzzer is ABSENT on this host — standalone driver semantics
+
+Evidence (r9fuzz): `clang -fsanitize=fuzzer,address,undefined` fails —
+`libclang_rt.fuzzer_osx.a` is missing from the Xcode clang21 and CLT
+resource dirs (bounded search of /Applications, homebrew Cellar,
+/Library/Developer found no libFuzzer archive anywhere). Do not assume
+`-fsanitize=fuzzer` works here; the landed fallback is:
+
+- Build: `-fsanitize=address,undefined -fsanitize-coverage=trace-pc-guard
+  -fno-sanitize-recover=all` + `harness-src/driver.c` (defines the
+  `__sanitizer_cov_trace_pc_guard*` callbacks itself).
+- Driver usage: `driver SECONDS CURFILE SAVEDIR SEEDS...`
+  - `SECONDS=0`: run each seed once, print `SMOKE ok iters=N cov=C pool=P`.
+  - `SECONDS>0`: timed mutate loop (bitflip / setbyte / truncate /
+    insert / dictionary splice of pbz*/AEA1/AA01/YAA1 / cross-seed
+    splice), retaining inputs that grow the edge bitmap
+    (2^21 guards, pool cap 4096, retained copies also written to
+    `SAVEDIR/cov-<n>-<len>`). Prints periodic `iter=... cov=...` and a
+    final `DONE iters=N cov=C pool=P`.
+  - The current input is written to `CURFILE` before every iteration,
+    so a crash/hang preserves the exact repro input.
+  - RNG seed is time^pid based: runs are NOT reproducible. Replay a
+    crash from CURFILE with `harness-src/replay_min.py` instead.
+
+Honest limits (vs libFuzzer): no trace-cmp/value profiling (magic-byte
+learning is weak), no fork-mode per-input timeout (one hang ends the
+burst; CURFILE is the repro), coverage plateaued in burst 1–2 of every
+r9 harness. System libraries (libcompression/zlib/lzma) are
+uninstrumented — a crash inside them still aborts the driver, but earns
+no coverage. `fuzz_pbz` pins `g_threads=1` (no threaded-path fuzzing).
+`fuzz_aea` uses empty decrypt options, so profiles 3/4 (recipient key)
+and 5 (password/scrypt) stop at the key-setup gate; `fuzz_aead_codecs`
+covers the `decomp` entry directly instead.
+
+## Harnesses
+
+| binary | TU included | entry points exercised |
+|---|---|---|
+| `fuzz_pbz` | `src/aad.c` | `parse_chain` `src/aad.c:636`, `parse_inner` `src/aad.c:859` (stderr silenced per iter) |
+| `fuzz_decode` | `src/aad.c` | `decode_into_acc` `src/aad.c:199` (kind byte0 ∈ lzfse/lz4/lzraven/lzbitmap/lzma/zlib; unc le32 capped 131072, 0 every 16th) |
+| `fuzz_decblock` | `src/c/cli.c` | `dec_block` `src/c/cli.c:831` (aar-list path) |
+| `fuzz_aea` | `src/c/aeadc.c` | `dec_hdr_parse` `src/c/aeadc.c:2253`, `aead_id` `src/c/aeadc.c:2061`, `aead_decrypt` `src/c/aeadc.c:2674` |
+| `fuzz_aead_codecs` | `src/c/aeadc.c` | `decomp` `src/c/aeadc.c:1938` (incl. `cap_decode` `src/c/aeadc.c:1818`; alg `-z x 4 e b m`) |
+| `creplay_aad` | `src/aad.c` | replay: `decode_into_acc` by magic+unc (block_diff/py side) |
+| `creplay_aead` | `src/c/aeadc.c` | replay: `decomp` by alg+unc (block_diff/py side) |
+
+Linking mirrors the shipped rules: aad.c TUs link `-lz -lcompression`;
+cli.c/aeadc.c TUs additionally include the pinned liblzma headers
+(`-I$(LZMA_PREFIX)/include`, `$(LZMA_DYLIB)`). `creplay_*` build
+without coverage flags (they carry their own `main`).
+
+## Run it
+
+```
+make fuzz-smoke            # builds into $(OUTDIR)/fuzz, target wall <=180s
+make fuzz-smoke FUZZ_BURST_SECS=10 OUTDIR=/path/to/build
+```
+
+`make fuzz-smoke` = (1) seeds-once smoke: every harness exits 0 on its
+corpus, `SMOKE ok` printed, zero sanitizer hits — GATED; (2) one timed
+burst per harness (`FUZZ_BURST_SECS`, default 5, hard cap 10 enforced)
+— GATED; (3) repro replay table from `harness-src/repro_replay.py`
+(C `aae-cli` decode/list + py `proto/aad.py` decode on the D1–D3
+archives; `creplay_*` vs py `decode_block`/`decomp` on the block
+repros) — REPORT ONLY, never gated, because D1–D5 fixes land in
+separate lanes and will flip rows. Logs land in `$(OUTDIR)/fuzz/logs/`.
+Runs set `ASAN_OPTIONS=allocator_may_return_null=1:detect_leaks=0`
+(the driver pool intentionally retains allocations) and
+`UBSAN_OPTIONS=print_stacktrace=1`. The py side of the replay uses
+`$AEAD_PY` when set (else `python3`); lzfse payloads additionally need
+`LZFSE_DYLIB` for the proto ctypes loader. Paths must be space-free.
+
+Full manual bursts (the r9 shape; coverage saturates fast, so prefer
+the diff drivers for new findings):
+
+```
+$(OUTDIR)/fuzz/fuzz_pbz 55 $(OUTDIR)/fuzz/pbz-cur $(OUTDIR)/fuzz/pbz-saved \
+  tests/fuzz/corpus/pbz/*
+```
+
+## Corpus (seeds)
+
+`corpus/` = the r9 seed set, 99 files / 91,849 bytes total:
+
+| dir | files | content |
+|---|---|---|
+| `pbz/` | 17 | `vectors/selfgen/aar/*.aar` + tiny (`x-empty`, `x-pbz-short`, `x-aea-short`, `x-zeros`) |
+| `aea/` | 6 | `vectors/selfgen/aea/*.aea` + the same tiny set |
+| `aea-trim/` | 58 | prologue truncations (156/200/300/512/1024B) + prof0–5/sstr variants of the p1/p5 seeds (21KB seeds waste mutations in the tail; trims fix that) |
+| `decode/`, `decblock/`, `aead_codecs/` | 6 each | first-block payloads from `hello-{lzfse,lz4,lzraven,lzbitmap,lzma,zlib}.aar` as kindbyte/algchar + le32 unc + payload |
+
+Regen: `python3 harness-src/make_seeds.py [OUTDIR]` rewrites `pbz/`,
+`aea/`, `decode/`, `decblock/`, `aead_codecs/` from `vectors/selfgen`
+(clears those dirs first; `aea-trim/` is not touched). `aea-trim/`
+regen is manual: truncate a base `.aea` at 156/200/300/512/1024 bytes;
+for prof variants copy the base, set byte 4 = profile (LE low byte),
+byte 7 = sstr, and truncate to that profile's prologue length
+(12 + auth_sz + ssz + psz + 144); landed file sizes are the reference.
+
+## Repros (D1–D5 witnesses)
+
+`repros/` holds the smallest witnesses. Expected rows below are as
+replayed at the fx11 landing base (22b071f7); the `make fuzz-smoke`
+replay leg prints the live table — rows flip as fixes land, by design.
+
+| file | class | C | py | note |
+|---|---|---|---|---|
+| `idx-00455-min.bin` | D1 | dec 0 / list 0 | dec 0 | PAT embedded NUL: both write `he`. Decode parity already landed before fx11 (py truncates at NUL, `proto/aad.py:378`); r9 also saw C list printing the raw NUL vs oracle truncated — not oracle-rechecked here |
+| `short-pbzz.aar`, `short-pbzx.aar` | D2 | dec 1 / list 1 | dec 0 | claimed unc = actual+1; py bounded zlib/lzma accept short output, C+oracle reject |
+| `trail-pbzz.aar`, `trail-pbzx.aar` | D3 | dec 0 / list 1 | dec 0 | trailing garbage inside payload; C list (`dec_block`) rejects, C decode + py + oracle accept |
+| `aad-00012-pbzz.bin` (+meta) | D2 block | REJECT | OK | unc=2446 > actual 2445 (aad family) |
+| `aead-00104-e.bin`, `aead-00029-b.bin`, `aead-00835-e.bin` (+metas) | D4 | OK | REJECT | C `cap_decode` truncates over-long output to claimed size (MAC-gated in the AEA file path; entry-level parity defect) |
+| `aead-00017-m.bin` (+meta) | D5 | REJECT | OK | unc=0: py cap-decode accepts empty, C rejects (unreachable via AEA segments by code reading) |
+
+`*.bin.meta.txt` sidecars record target/magic-or-alg/unc/unc0 and the
+C/py verdicts from the original `block_diff.py` run. The `.aar`
+repros regenerate byte-identically with `harness-src/make_repros.py`
+(D1: hello-raw byte 137 → NUL; D2: first-block raw +1; D3: pay +8 and
+append `GARBAGE!`). The `.bin` repros are saved mutational witnesses,
+not crafts — regenerate families with `block_diff.py`, not by hand.
+
+## Differential drivers (finding new diffs)
+
+All need `TMPDIR` set to NVME scratch (repo convention). C binary via
+`CBIN` env or argv; harness binaries via `FUZZ_BIN` (default
+`<root>/build/fuzz`), corpus via `FUZZ_CORPUS` (default
+`tests/fuzz/corpus`).
+
+- `harness-src/diff_driver.py START COUNT SEED OUTLOG [CBIN]` —
+  archive-level: mutate golden `.aar` (bitflip/truncate/insert/
+  setbyte/splice), C `aar-decode` vs py `proto/aad.py` in-process
+  (`parse_chain`+`parse_inner`+`extract`); saves diffs to
+  `$TMPDIR/diffs/`. r9: 4000 cases, 1 diff (D1).
+- `harness-src/block_diff.py START COUNT SEED OUTLOG` — block-level:
+  `creplay_aad`/`creplay_aead` vs py `decode_block`/`decomp` under
+  payload mutations + unc perturbations; saves `$TMPDIR/blockdiffs/`
+  with `.meta.txt`. r9: 2000 cases, 288 diff cases (D2/D4/D5 classes).
+- `harness-src/classify.py [LOG]` — bucket a blockdiff log by
+  class/signature (default `$TMPDIR/runs/blockdiff.log`).
+- `harness-src/replay_min.py HARNESS_BIN INPUT [min]` — replay one
+  input through a harness in smoke mode (needs `$TMPDIR/runs/` to
+  exist); `min` greedily truncates/deletes while the crash persists.
+- `harness-src/final_triage.py` — end-to-end C/py/oracle rc table for
+  the D1–D3 archive repros (needs `$CBIN` + `harness/oracle-adapter.sh`
+  + `AEAD_PY`). The lightweight subset is `repro_replay.py` (no oracle).
+
+Byte-identity note: landing this directory changes no shipped output.
+Harness builds are test-only (`$(OUTDIR)/fuzz`), never linked into
+`aae-cli`.
