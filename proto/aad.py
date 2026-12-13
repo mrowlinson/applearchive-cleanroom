@@ -426,7 +426,7 @@ def _lib():
 
 
 def _ts_ns(raw):
-    sec = int.from_bytes(raw[:8], "little")
+    sec = int.from_bytes(raw[:8], "little", signed=True)
     ns = int.from_bytes(raw[8:12], "little") if len(raw) == 12 else 0
     return sec * 1000000000 + ns
 
@@ -478,9 +478,7 @@ def _set_crtime(target, raw, islink):
     ATTR_CMN_CRTIME mirror); never fails the run."""
     try:
         libc = _lib()
-        sec = int.from_bytes(raw[:8], "little")
-        if sec >= (1 << 63):
-            sec -= (1 << 64)
+        sec = int.from_bytes(raw[:8], "little", signed=True)
         nsec = int.from_bytes(raw[8:12], "little") if len(raw) == 12 else 0
         al = _AttrList(5, 0, 0x200, 0, 0, 0, 0)  # ATTR_CMN_CRTIME
         buf = ctypes.create_string_buffer(struct.pack("<qq", sec, nsec), 16)
