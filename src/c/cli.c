@@ -1778,7 +1778,7 @@ static int aea_parse(int argc, char **argv, const char **flags,
     int npos = 0, r, i;
     const char *profile = NULL;
     /* A9#11: capacity is now explicit; the fill below can never run
-     * past the caller's opts array (counts are exact 16/16, 10/10
+     * past the caller's opts array (counts are exact 16/16, 12/12
      * today — this turns silent overflow into a usage die). */
     if (nflags > optcap)
         return die_msg(usage);
@@ -1895,11 +1895,14 @@ static int cmd_aea_encrypt(int argc, char **argv) {
 }
 
 static int cmd_aea_decrypt(int argc, char **argv) {
+    /* fx1pwargv D3: --profile/--checksum accepted+forwarded; aeadc
+     * do_decrypt syntax-validates (rc1 oracle class) and ignores the
+     * values on decrypt (header wins). */
     static const char *flags[] = {
         "--password", "--password-file", "--key",   "--key-value",
         "--key-file", "--recipient-priv", "--sign-pub", "--range-offset",
-        "--range-size", "--threads"};
-    Opt opts[10];
+        "--range-size", "--threads",      "--profile",  "--checksum"};
+    Opt opts[12];
     const int nflags = CLI_ARRAYLEN(flags);
     char **pos = NULL;
     int npos = 0, rc;
@@ -1923,6 +1926,8 @@ static int cmd_aea_decrypt(int argc, char **argv) {
     av_opt(&a, "--range-offset", opt_val(opts, nflags, "range-offset"));
     av_opt(&a, "--range-size", opt_val(opts, nflags, "range-size"));
     av_opt(&a, "--threads", opt_val(opts, nflags, "threads"));
+    av_opt(&a, "--profile", opt_val(opts, nflags, "profile"));
+    av_opt(&a, "--checksum", opt_val(opts, nflags, "checksum"));
     av_io_tail(&a, src, dst);
     free(pos);
     if (a.oom) {

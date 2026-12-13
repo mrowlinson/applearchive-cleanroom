@@ -1970,12 +1970,18 @@ static int slice_range(const uint8_t *full, size_t fl,
     *out = p; *ol = n; return 0;
 }
 
+/* Oracle pw max (bisected fx1): stripped length <= 256 accepted,
+ * 257+ rc1 "Password is too long" (file: after rstrip_crnl; direct
+ * value: raw length). MIN 20 below; both gates enc+dec. */
+#define AEAD_MAX_PASSWORD_BYTES 256
 static int check_password(const char *pw) {
     if (!pw) return fail("password required");
     if (g_pw_bytes && (const uint8_t *)pw == g_pw_bytes) {
         /* file bytes: explicit length (NUL-safe; bed Q4) */
         if (g_pw_len == 0) return fail("password required");
         if (g_pw_len < 20) return fail("Password is too short");
+        if (g_pw_len > AEAD_MAX_PASSWORD_BYTES)
+            return fail("Password is too long");
         return 0;
     }
     /* B5-14: no empty special-case -- library "" falls through to
@@ -1983,6 +1989,8 @@ static int check_password(const char *pw) {
      * here as "": falsy-masked to NULL upstream (pwlen==0), so the
      * CLI "password required" contract is unchanged. */
     if (strlen(pw) < 20) return fail("Password is too short");
+    if (strlen(pw) > AEAD_MAX_PASSWORD_BYTES)
+        return fail("Password is too long");
     return 0;
 }
 
@@ -5977,15 +5985,53 @@ static int load_password_file(const char *path, char **pw_out,
     /* No text gate (bed Q4): any bytes are the password; CRNL strip
      * rules unchanged, length threaded explicitly (NUL-safe). */
     rstrip_crnl(raw, &n);
+    /* fx1pwargv D1: oracle max is on the STRIPPED length (256+LF and
+     * 256+CRLF accepted, 257 stripped rc1). Fail at load, enc+dec;
+     * check_password carries the same gate for direct values. */
+    if (n > AEAD_MAX_PASSWORD_BYTES) {
+        free(raw);
+        return fail("Password is too long");
+    }
     /* A7-14: reuse the read_all buffer (already n+1 writable bytes;
      * n only shrank under rstrip) instead of malloc+memcpy+free. */
     raw[n] = 0;
     *pw_out = (char *)raw; *pw_len = n; return 0;
 }
+/* fx1pwargv D3: oracle decrypt accepts global -profile/-checksum,
+ * validates SYNTAX only, then ignores the values (header wins:
+ * prof/sstr/ckalg are read from the parsed archive header in both
+ * dec paths -- no CLI profile/checksum value reaches decryption).
+ * Profile syntax (oracle-probed): "" == absent; else strtol index
+ * 0..5 (leading ws/sign/zeros ok, trailing junk invalid) or exact
+ * profile name. Checksum syntax: CK_MAP names; "" is INVALID.
+ * Checksum validated before profile (oracle precedence). */
+static const char *const DEC_PROFILE_NAMES[] = {
+    "hkdf_sha256_hmac__none__ecdsa_p256",
+    "hkdf_sha256_aesctr_hmac__symmetric__none",
+    "hkdf_sha256_aesctr_hmac__symmetric__ecdsa_p256",
+    "hkdf_sha256_aesctr_hmac__ecdhe_p256__none",
+    "hkdf_sha256_aesctr_hmac__ecdhe_p256__ecdsa_p256",
+    "hkdf_sha256_aesctr_hmac__scrypt__none",
+};
+static int dec_profile_syntax_ok(const char *v) {
+    if (!v || !v[0]) return 1;
+    for (size_t i = 0; i < sizeof DEC_PROFILE_NAMES /
+                         sizeof DEC_PROFILE_NAMES[0]; i++)
+        if (!strcmp(v, DEC_PROFILE_NAMES[i])) return 1;
+    char *pend = NULL;
+    long pv = strtol(v, &pend, 10);
+    return pend != v && pend && !*pend && pv >= 0 && pv <= 5;
+}
+static int dec_checksum_syntax_ok(const char *v) {
+    /* CK_MAP names (defined below do_decrypt; mirrored literal set) */
+    return !v || !strcmp(v, "none") || !strcmp(v, "murmur64") ||
+           !strcmp(v, "sha256");
+}
 static int do_decrypt(int argc, char **argv) {
     const char *in = NULL, *outp = NULL;
     const char *key = NULL, *keyval = NULL, *pw = NULL, *pwfile = NULL;
     const char *recpriv = NULL, *signpub = NULL;
+    const char *decprof = NULL, *decck = NULL; /* D3: validate+ignore */
     const char *thr = NULL;
     int have_ro = 0, have_rs = 0;
     int64_t ro_v = -1, rs_v = -1;
@@ -6003,7 +6049,19 @@ static int do_decrypt(int argc, char **argv) {
         else if ((orc = opt_val2(&i, argc, argv, "--range-offset", &v)) != 0) { if (opt_missing(orc, "--range-offset")) return 2; have_ro = 1; ro_v = parse_size_oracle(v); }
         else if ((orc = opt_val2(&i, argc, argv, "--range-size", &v)) != 0) { if (opt_missing(orc, "--range-size")) return 2; have_rs = 1; rs_v = parse_size_oracle(v); }
         else if ((orc = opt_val2(&i, argc, argv, "--threads", &v)) != 0) { if (opt_missing(orc, "--threads")) return 2; thr = v; }
+        else if ((orc = opt_val2(&i, argc, argv, "--profile", &v)) != 0) { if (opt_missing(orc, "--profile")) return 2; decprof = v; }
+        else if ((orc = opt_val2(&i, argc, argv, "--checksum", &v)) != 0) { if (opt_missing(orc, "--checksum")) return 2; decck = v; }
         else { char m[160]; snprintf(m, sizeof m, "unrecognized arguments: %s", argv[i]); return usage_err(m); }
+    }
+    /* D3: syntax-validate only (rc1, before input open -- oracle
+     * precedence probed); values deliberately unused below. */
+    if (!dec_checksum_syntax_ok(decck)) {
+        fprintf(stderr, "aead: Invalid checksum: %s\n", decck);
+        return 1;
+    }
+    if (!dec_profile_syntax_ok(decprof)) {
+        fprintf(stderr, "aead: Invalid profile: %s\n", decprof);
+        return 1;
     }
     uint8_t *blob = NULL; size_t bl = 0;
     FILE *inf = NULL;
@@ -6034,8 +6092,31 @@ static int do_decrypt(int argc, char **argv) {
         o.recip_priv = rpl; o.recip_priv_len = rpln;
     }
     if (signpub) {
-        if (read_all(signpub, &spl, &spln)) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
-        o.sign_pub = spl; o.sign_pub_len = spln;
+        /* fx1pwargv D4: oracle opens -sign-pub only when the header
+         * profile needs it (0/2/4). Unsigned profiles never touch
+         * the path (missing/garbage/""/dir all decrypt rc0); signed
+         * profiles missing file -> rc1 here (oracle parity). Peek
+         * magic+prof without consuming input: blob bytes, else
+         * pread at the streaming FILE*'s current offset. Unknown
+         * header (short/bad magic) -> skip load; dec then fails on
+         * the header itself, rc1 either way (oracle same class). */
+        int need_sp = 0;
+        uint8_t hb[7];
+        size_t hn = 0;
+        if (blob && bl >= 7) { memcpy(hb, blob, 7); hn = 7; }
+        else if (inf) {
+            long off = ftell(inf);
+            if (off >= 0 && pread(fileno(inf), hb, 7, (off_t)off) == 7)
+                hn = 7;
+        }
+        if (hn == 7 && !memcmp(hb, "AEA1", 4)) {
+            int hp = hb[4] | (hb[5] << 8) | (hb[6] << 16);
+            need_sp = (hp == 0 || hp == 2 || hp == 4);
+        }
+        if (need_sp) {
+            if (read_all(signpub, &spl, &spln)) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+            o.sign_pub = spl; o.sign_pub_len = spln;
+        }
     }
     if (have_ro) {
         if (ro_v < 0) {
