@@ -81,7 +81,62 @@ $(OUTDIR)/aad: src/aad.c src/aad_shared.h
 	mkdir -p $(OUTDIR)
 	$(CC) $(AAD_CFLAGS) -o $@ $< -lz -lcompression
 
+# tests/fuzz harnesses (fx11: landed r9fuzz probe; see tests/fuzz/README.md).
+# ASAN+UBSAN builds under $(OUTDIR)/fuzz (not shipped, never in `all`).
+# TUs that include <lzma.h> (cli.c, aeadc.c) link the pinned liblzma like
+# the shipped rules above; aad.c TUs link system -lz only. The standalone
+# driver (trace-pc-guard) links into fuzz_* only: creplay_* carry their
+# own main and must NOT get -fsanitize-coverage (undefined guard symbols).
+FUZZ_CC ?= cc
+FUZZ_CFLAGS ?= -O1 -g -Wall -std=c11 -fsanitize=address,undefined -fsanitize-coverage=trace-pc-guard -fno-sanitize-recover=all
+FUZZ_REPLAY_CFLAGS ?= -O1 -g -Wall -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=all
+FUZZ_BURST_SECS ?= 5
+FUZZDIR := tests/fuzz
+FUZZBIN := $(OUTDIR)/fuzz
+FUZZ_PY := $(if $(strip $(AEAD_PY)),$(AEAD_PY),python3)
+FUZZ_HARNESS_BINS = $(FUZZBIN)/fuzz_pbz $(FUZZBIN)/fuzz_decode $(FUZZBIN)/fuzz_decblock $(FUZZBIN)/fuzz_aea $(FUZZBIN)/fuzz_aead_codecs
+FUZZ_REPLAY_BINS = $(FUZZBIN)/creplay_aad $(FUZZBIN)/creplay_aead
+
+$(FUZZBIN)/fuzz_pbz: $(FUZZDIR)/harness-src/driver.c $(FUZZDIR)/harness-src/fuzz_pbz.c src/aad.c src/aad_shared.h
+	mkdir -p $(FUZZBIN)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -o $@ $(FUZZDIR)/harness-src/driver.c $(FUZZDIR)/harness-src/fuzz_pbz.c -lz -lcompression
+
+$(FUZZBIN)/fuzz_decode: $(FUZZDIR)/harness-src/driver.c $(FUZZDIR)/harness-src/fuzz_decode.c src/aad.c src/aad_shared.h
+	mkdir -p $(FUZZBIN)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -o $@ $(FUZZDIR)/harness-src/driver.c $(FUZZDIR)/harness-src/fuzz_decode.c -lz -lcompression
+
+$(FUZZBIN)/fuzz_decblock: $(FUZZDIR)/harness-src/driver.c $(FUZZDIR)/harness-src/fuzz_decblock.c src/c/cli.c $(CLI_HDRS)
+	mkdir -p $(FUZZBIN)
+	@if [ ! -f "$(LZMA_DYLIB)" ]; then echo "fuzz_decblock: pinned liblzma $(LZMA_VER) not found (LZMA_DYLIB='$(LZMA_DYLIB)'); set LZMA_DYLIB=/path/to/liblzma.5.dylib" >&2; exit 1; fi
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -I$(LZMA_PREFIX)/include -o $@ $(FUZZDIR)/harness-src/driver.c $(FUZZDIR)/harness-src/fuzz_decblock.c -lz $(LZMA_DYLIB) -lcompression
+
+$(FUZZBIN)/fuzz_aea: $(FUZZDIR)/harness-src/driver.c $(FUZZDIR)/harness-src/fuzz_aea.c src/c/aeadc.c src/c/aeadc.h $(CLI_HDRS)
+	mkdir -p $(FUZZBIN)
+	@if [ ! -f "$(LZMA_DYLIB)" ]; then echo "fuzz_aea: pinned liblzma $(LZMA_VER) not found (LZMA_DYLIB='$(LZMA_DYLIB)'); set LZMA_DYLIB=/path/to/liblzma.5.dylib" >&2; exit 1; fi
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -I$(LZMA_PREFIX)/include -o $@ $(FUZZDIR)/harness-src/driver.c $(FUZZDIR)/harness-src/fuzz_aea.c -lz $(LZMA_DYLIB) -lcompression
+
+$(FUZZBIN)/fuzz_aead_codecs: $(FUZZDIR)/harness-src/driver.c $(FUZZDIR)/harness-src/fuzz_aead_codecs.c src/c/aeadc.c src/c/aeadc.h $(CLI_HDRS)
+	mkdir -p $(FUZZBIN)
+	@if [ ! -f "$(LZMA_DYLIB)" ]; then echo "fuzz_aead_codecs: pinned liblzma $(LZMA_VER) not found (LZMA_DYLIB='$(LZMA_DYLIB)'); set LZMA_DYLIB=/path/to/liblzma.5.dylib" >&2; exit 1; fi
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -I$(LZMA_PREFIX)/include -o $@ $(FUZZDIR)/harness-src/driver.c $(FUZZDIR)/harness-src/fuzz_aead_codecs.c -lz $(LZMA_DYLIB) -lcompression
+
+$(FUZZBIN)/creplay_aad: $(FUZZDIR)/harness-src/creplay_aad.c src/aad.c src/aad_shared.h
+	mkdir -p $(FUZZBIN)
+	$(FUZZ_CC) $(FUZZ_REPLAY_CFLAGS) -o $@ $(FUZZDIR)/harness-src/creplay_aad.c -lz -lcompression
+
+$(FUZZBIN)/creplay_aead: $(FUZZDIR)/harness-src/creplay_aead.c src/c/aeadc.c src/c/aeadc.h $(CLI_HDRS)
+	mkdir -p $(FUZZBIN)
+	@if [ ! -f "$(LZMA_DYLIB)" ]; then echo "creplay_aead: pinned liblzma $(LZMA_VER) not found (LZMA_DYLIB='$(LZMA_DYLIB)'); set LZMA_DYLIB=/path/to/liblzma.5.dylib" >&2; exit 1; fi
+	$(FUZZ_CC) $(FUZZ_REPLAY_CFLAGS) -I$(LZMA_PREFIX)/include -o $@ $(FUZZDIR)/harness-src/creplay_aead.c -lz $(LZMA_DYLIB) -lcompression
+
+# `make fuzz-smoke`: seeds-once smoke (all harnesses exit 0, no sanitizer
+# hits) + one FUZZ_BURST_SECS burst per harness (<=10s each, enforced) +
+# repro replay table (C vs py rc on tests/fuzz/repros, report-only, NOT
+# gated: D1-D5 fixes may land separately). Wall budget <=180s at defaults.
+fuzz-smoke: $(FUZZ_HARNESS_BINS) $(FUZZ_REPLAY_BINS) $(OUTDIR)/aae-cli
+	@FUZZ_BIN_ABS="$(abspath $(FUZZBIN))" OUTDIR_ABS="$(abspath $(OUTDIR))" FUZZ_BURST_SECS="$(FUZZ_BURST_SECS)" FUZZ_PY="$(FUZZ_PY)" sh $(FUZZDIR)/run-smoke.sh
+
 clean:
 	rm -f $(OUTDIR)/aae-cli $(OUTDIR)/aae-cli-test $(OUTDIR)/aad $(OUTDIR)/rgramc
 
-.PHONY: all clean aae-cli aae-cli-test rgramc test
+.PHONY: all clean aae-cli aae-cli-test rgramc test fuzz-smoke

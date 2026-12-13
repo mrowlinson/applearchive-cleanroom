@@ -1,0 +1,10 @@
+# Corpus/repro fixtures are tracked even though the root .gitignore
+# ignores *.aar / *.aea everywhere (they are test inputs, not outputs).
+!corpus/**/*.aar
+!corpus/**/*.aea
+!repros/*.aar
+# Local fuzz scratch (driver cur files / saved corpora / logs), if a
+# run is pointed inside the tree instead of $(OUTDIR)/fuzz.
+*-cur
+*-saved/
+__pycache__/
