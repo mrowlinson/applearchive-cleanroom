@@ -75,6 +75,14 @@ HARNESSES="fuzz_pbz fuzz_decode fuzz_decblock fuzz_aea fuzz_aead_codecs"
 for h in $HARNESSES; do run_harness "$h" 0 smoke; done
 for h in $HARNESSES; do run_harness "$h" "$SECS" burst; done
 
+echo "== MAC-valid AEA leg (fuzz_aea_mac, crash-gated; fx20)"
+if FUZZ_BIN_ABS="$BIN" OUTDIR_ABS="$OUTDIR" FUZZ_BURST_SECS="$SECS" sh "$ROOT/tests/fuzz/run-mac.sh"; then
+  echo "PASS fuzz_aea_mac-leg"
+else
+  echo "FAIL fuzz_aea_mac-leg rc=$? (see $BIN/logs/fuzz_aea_mac-*.log)"
+  FAIL=1
+fi
+
 echo "== repro replay (GATED: pinned rc/stderr/sha asserted, fx19 C1)"
 if "$PY" "$ROOT/tests/fuzz/harness-src/repro_replay.py" "$OUTDIR" "$REPROS"; then
   echo "REPLAY ok (all rows match pinned EXPECTED tables)"
