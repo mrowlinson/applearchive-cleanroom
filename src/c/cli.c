@@ -190,24 +190,28 @@ static int file_exists(const char *p) {
  * seek/pread backends run byte-identically to file mode (oracle:
  * aa extract/list accept stdin pipes and named FIFOs, rc+tree ==
  * file mode; "-" is a literal path there, not stdin). The spool is
- * a named mkstemp file (backends reopen it by name); SIGINT/SIGTERM
- * during spooling or consumption unlinks it and re-raises, matching
- * the oracle tools' death-by-signal rc. atexit is the safety net for
- * plain return exits. */
+ * a named mkstemp file (backends reopen it by name); SIGINT/SIGTERM/
+ * SIGHUP/SIGPIPE/SIGQUIT during spooling or consumption unlink it
+ * and re-raise, matching the oracle tools' death-by-signal rc
+ * (r17 A7: HUP/PIPE deaths leaked the named spool). atexit is the
+ * safety net for plain return exits. */
 static char g_spool_path[CLI_PATHBUF];
 static volatile sig_atomic_t g_spool_active;
-static struct sigaction g_spool_old[2];
-static int g_spool_installed[2];
+#define SPOOL_NSIG 5
+static const int g_spool_sigs[SPOOL_NSIG] = {SIGINT, SIGTERM, SIGHUP,
+                                             SIGPIPE, SIGQUIT};
+static struct sigaction g_spool_old[SPOOL_NSIG];
+static int g_spool_installed[SPOOL_NSIG];
 static int g_spool_on;
 static int g_spool_atexit_on;
 
 static void spool_sig_handler(int sig) {
+    int i;
     if (g_spool_active)
         unlink(g_spool_path);
-    if (g_spool_installed[0])
-        sigaction(SIGINT, &g_spool_old[0], NULL);
-    if (g_spool_installed[1])
-        sigaction(SIGTERM, &g_spool_old[1], NULL);
+    for (i = 0; i < SPOOL_NSIG; i++)
+        if (g_spool_installed[i])
+            sigaction(g_spool_sigs[i], &g_spool_old[i], NULL);
     signal(sig, SIG_DFL);
     {
         /* The signal is blocked while its handler runs; unblock it
@@ -228,7 +232,6 @@ static void spool_atexit_cb(void) {
 }
 
 static void spool_install_cleanup(void) {
-    static const int sigs[2] = {SIGINT, SIGTERM};
     int i;
     if (!g_spool_atexit_on) {
         g_spool_atexit_on = 1;
@@ -237,28 +240,27 @@ static void spool_install_cleanup(void) {
     if (g_spool_on)
         return;
     g_spool_on = 1;
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < SPOOL_NSIG; i++) {
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
         sa.sa_handler = spool_sig_handler;
         sigemptyset(&sa.sa_mask);
-        if (sigaction(sigs[i], &sa, &g_spool_old[i]) == 0 &&
+        if (sigaction(g_spool_sigs[i], &sa, &g_spool_old[i]) == 0 &&
             g_spool_old[i].sa_handler != SIG_IGN)
             g_spool_installed[i] = 1;
     }
 }
 
 static void spool_release(void) {
-    static const int sigs[2] = {SIGINT, SIGTERM};
     int i;
     if (g_spool_active) {
         unlink(g_spool_path);
         g_spool_active = 0;
     }
     if (g_spool_on) {
-        for (i = 0; i < 2; i++) {
+        for (i = 0; i < SPOOL_NSIG; i++) {
             if (g_spool_installed[i]) {
-                sigaction(sigs[i], &g_spool_old[i], NULL);
+                sigaction(g_spool_sigs[i], &g_spool_old[i], NULL);
                 g_spool_installed[i] = 0;
             }
         }
@@ -2176,15 +2178,45 @@ static int cmd_aea_id(int argc, char **argv) {
     if (strcmp(src, "-") && !file_exists(src))
         return die_missing(src);
     if (!strcmp(src, "-")) {
+        struct stat st0;
+        /* fx17 A8 (r17): aeadc do_id (aeadc.c:6672) fopen+stream-reads
+         * only the prologue (need = 12+asz+ssz+psz+144, :6690) then
+         * closes -- it never needs the full stream or EOF. Oracle
+         * `aea id` defaults -i to stdin and reads fd0 directly. So
+         * for regular/FIFO/char stdin pass /dev/stdin straight to
+         * do_id: no TMPDIR spool (regular-file stdin under an
+         * unwritable TMPDIR was rc2 ours vs rc0 oracle, r17 A8) and
+         * no EOF wait (FIFO held open after the prologue exits rc0).
+         * Other fd types (socket/dir/closed) keep the spool path
+         * below, bounded to the same prologue need (dir/closed read
+         * errors keep their old rc2 surface; socket held-open after
+         * the prologue no longer waits for EOF). Residual: the
+         * bounded spool still needs a writable TMPDIR for those
+         * types, unlike the direct path. */
+        if (fstat(STDIN_FILENO, &st0) == 0 &&
+            (fcntl(STDIN_FILENO, F_GETFL) & O_ACCMODE) != O_WRONLY &&
+            (S_ISREG(st0.st_mode) || S_ISFIFO(st0.st_mode) ||
+             S_ISCHR(st0.st_mode))) {
+            inpath = "/dev/stdin";
+        } else {
         /* stdin -> temp file, direct in-process call, unlink.
          * A9#15: TMPDIR unset/empty falls back to the NVME tmp dir
          * (mirror src/aae-cli), never "/tmp"; failures name td +
          * errno like the mirror. A9#16: spool capped at 1GiB so a
          * hostile stdin cannot fill TMPDIR to ENOSPC. A9#17: EINTR
-         * retries on read/write; close(fd) is checked. */
+         * retries on read/write; close(fd) is checked. Bounded-read
+         * (fx17 A8): stop at the prologue need computed from the
+         * 12-byte header (bad magic/profile stops at 12, where
+         * do_id's verdict is already fixed) instead of spooling to
+         * EOF. PROF ssz/psz mirror aeadc.c:2023 PROF_INFO; tail 144
+         * is PROLOGUE_TAIL (aead_id :2079 = 32+32+48+32). */
+        static const uint32_t id_ssz[6] = {128, 0, 160, 0, 160, 0};
+        static const uint32_t id_psz[6] = {32, 0, 0, 65, 65, 0};
         const char *td = getenv("TMPDIR");
         uint8_t buf[65536];
-        unsigned long long total = 0;
+        uint8_t hdr12[12];
+        size_t hdr_got = 0;
+        unsigned long long total = 0, limit = 0;
         ssize_t n;
         int fd, td_err = 0;
         if (!td || !*td)
@@ -2200,8 +2232,9 @@ static int cmd_aea_id(int argc, char **argv) {
             return die_msg(m);
         }
         /* Named spool: the consumer reopens it by path, so it cannot
-         * be unlinked at create; SIGINT/SIGTERM cleanup unlinks it
-         * and re-raises (death-by-signal rc unchanged). */
+         * be unlinked at create; SIGINT/SIGTERM/SIGHUP/SIGPIPE/SIGQUIT
+         * cleanup unlinks it and re-raises (death-by-signal rc
+         * unchanged). */
         spool_begin(path);
         fd = mkstemp(path);
         if (fd < 0) {
@@ -2214,19 +2247,44 @@ static int cmd_aea_id(int argc, char **argv) {
         snprintf(g_spool_path, sizeof g_spool_path, "%s", path);
         for (;;) {
             ssize_t w = 0;
+            unsigned long long chunk;
             n = read(STDIN_FILENO, buf, sizeof buf);
             if (n < 0 && errno == EINTR)
                 continue;
             if (n <= 0)
                 break;
-            total += (unsigned long long)n;
+            if (hdr_got < 12) {
+                size_t take = 12 - hdr_got;
+                if ((unsigned long long)take > (unsigned long long)n)
+                    take = (size_t)n;
+                memcpy(hdr12 + hdr_got, buf, take);
+                hdr_got += take;
+                if (hdr_got == 12) {
+                    int prof = hdr12[4] | (hdr12[5] << 8) |
+                               (hdr12[6] << 16);
+                    if (memcmp(hdr12, "AEA1", 4) || prof > 5)
+                        limit = 12;
+                    else {
+                        uint32_t asz = (uint32_t)hdr12[8] |
+                                       ((uint32_t)hdr12[9] << 8) |
+                                       ((uint32_t)hdr12[10] << 16) |
+                                       ((uint32_t)hdr12[11] << 24);
+                        limit = 12ULL + asz + id_ssz[prof] +
+                                id_psz[prof] + 144;
+                    }
+                }
+            }
+            chunk = (unsigned long long)n;
+            if (limit && total + chunk > limit)
+                chunk = limit - total;
+            total += chunk;
             if (total > (1ULL << 30)) {
                 close(fd);
                 spool_release();
                 return die_msg("aea-id: stdin spool too large");
             }
-            while (w < n) {
-                ssize_t k = write(fd, buf + w, (size_t)(n - w));
+            while (w < (ssize_t)chunk) {
+                ssize_t k = write(fd, buf + w, (size_t)((ssize_t)chunk - w));
                 if (k < 0 && errno == EINTR)
                     continue;
                 if (k <= 0) {
@@ -2235,6 +2293,10 @@ static int cmd_aea_id(int argc, char **argv) {
                     return die_msg("aea-id: stdin spool failed");
                 }
                 w += k;
+            }
+            if (limit && total >= limit) {
+                n = 0; /* prologue complete: no EOF wait */
+                break;
             }
         }
         if (n < 0) {
@@ -2249,6 +2311,7 @@ static int cmd_aea_id(int argc, char **argv) {
         /* Direct in-process call below with the spool path. */
         inpath = path;
         spool = 1;
+        }
     } else {
         inpath = src;
     }
