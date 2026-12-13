@@ -773,14 +773,17 @@ invalid path: dd/kid
 EOF
 # G6 truth (NOTE-050): oracle ALWAYS replaces file occupant (dir 0700,
 # MOD applied); kid races (HAVE+rc0-silent 2/6 vs ABSENT+stanza+rc1 4/6).
-# Old keep-pin was oracle-false (never verified vs oracle). Ours: modal.
+# fx4 cluster B (opus-fx4extract report): explicit D replaces occupant
+# via mkone_dir (src/aad.c:2152), no repl taint -> kid extracts rc0
+# silent (oracle E12/E12b). Ours deterministic full-clean branch of
+# the g6o-shape oracle set above; old modal pins were oracle-false.
 [ "$(stat -f %p "$WORK/g6o/dd")" = "40700" ] && pass "g6o-repl" || fail "g6o-repl"
 if { [ "$ORC" -eq 0 ] && [ ! -s "$WORK/g6-o.err" ] && cmp -s "$WORK/g6o/dd/kid" "$WORK/g6src/dd/kid"; } || { [ "$ORC" -eq 1 ] && diff "$WORK/g6modal.err" "$WORK/g6-o.err" >/dev/null 2>&1 && [ ! -e "$WORK/g6o/dd/kid" ]; }; then pass "g6o-shape"; else fail "g6o-shape"; fi
-[ "$CRC" -eq 1 ] && [ "$PRC" -eq 1 ] && pass "g6cp-exit" || fail "g6cp-exit"
-diff "$WORK/g6modal.err" "$WORK/g6.err" >/dev/null 2>&1 && pass "g6c-modal" || fail "g6c-modal"
+[ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "g6cp-exit" || fail "g6cp-exit"
+[ ! -s "$WORK/g6.err" ] && pass "g6c-modal" || fail "g6c-modal"
 grep -v '^blocks:' "$WORK/g6p.err" | diff "$WORK/g6.err" - >/dev/null 2>&1 && pass "g6p-mirror" || fail "g6p-mirror"
-[ "$(stat -f %p "$WORK/g6c/dd")" = "40700" ] && [ ! -e "$WORK/g6c/dd/kid" ] && pass "g6c-tree" || fail "g6c-tree"
-[ "$(stat -f %p "$WORK/g6p/dd")" = "40700" ] && [ ! -e "$WORK/g6p/dd/kid" ] && pass "g6p-tree" || fail "g6p-tree"
+[ "$(stat -f %p "$WORK/g6c/dd")" = "40700" ] && cmp -s "$WORK/g6c/dd/kid" "$WORK/g6src/dd/kid" && pass "g6c-tree" || fail "g6c-tree"
+[ "$(stat -f %p "$WORK/g6p/dd")" = "40700" ] && cmp -s "$WORK/g6p/dd/kid" "$WORK/g6src/dd/kid" && pass "g6p-tree" || fail "g6p-tree"
 
 echo "== cell m3-exactness (unclo/unchi/paylo/stored decoder shapes) =="
 mkm3() { # $1=base $2=rawd $3=payd $4=name
@@ -834,7 +837,10 @@ EOF
 g9_orafull() { [ "$ORC" -eq 0 ] && [ ! -s "$1" ] && cmp -s "$2/a/f.txt" "$WORK/g9src/a/f.txt" && [ -L "$2/a/l.lnk" ]; } # A21-17 shared full-clean shape test
 g9p_orafull() { [ "$ORC" -eq 0 ] && [ ! -s "$1" ] && [ -p "$2/a/f.txt" ] && [ -L "$2/a/l.lnk" ]; } # A21-17 twin
 # oracle outcome SET (race; NOTE-050): {both-fail either order, f-only
-# (l.lnk present), l-only (f.txt full present)}. C pins modal (above).
+# (l.lnk present), l-only (f.txt full present), full-clean rc0 silent}.
+# fx4 cluster B: explicit D a replaces sym/file/dangling occupant
+# (mkone_dir src/aad.c:2152) -> kids extract rc0 silent. Ours pins
+# the deterministic full-clean branch (g9_orafull shape above).
 for shape in sym file dangling; do
   rm -rf "$WORK/go-$shape" "$WORK/gv-$shape" "$WORK/gc-$shape" "$WORK/gw-$shape" "$WORK/gp-$shape" "$WORK/gx-$shape"
   mkdir -p "$WORK/go-$shape" "$WORK/gv-$shape" "$WORK/gc-$shape" "$WORK/gw-$shape" "$WORK/gp-$shape" "$WORK/gx-$shape"
@@ -847,11 +853,9 @@ for shape in sym file dangling; do
   ORC=0; sh "$ADAPTER" aar-decode "$WORK/g9.aar" "$WORK/go-$shape" 2>"$WORK/go-$shape.err" >/dev/null || ORC=$?
   CRC=0; "$AAD" "$WORK/g9.aar" "$WORK/gc-$shape" 2>"$WORK/gc-$shape.err" >/dev/null || CRC=$?
   PRC=0; python3 "$ROOT/proto/aad.py" "$WORK/g9.aar" "$WORK/gp-$shape" 2>"$WORK/gp-$shape.err" >/dev/null || PRC=$?
-  OEXIT=0; [ "$ORC" -eq 1 ] && OEXIT=1
-  if g9_orafull "$WORK/go-$shape.err" "$WORK/go-$shape"; then OEXIT=1; fi
-  [ "$OEXIT" -eq 1 ] && [ "$CRC" -eq 1 ] && [ "$PRC" -eq 1 ] && pass "g9$shape-exit" || fail "g9$shape-exit"
+  [ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "g9$shape-exit" || fail "g9$shape-exit"
   [ "$(ls -A "$WORK/gv-$shape")" = "marker" ] && [ "$(ls -A "$WORK/gw-$shape")" = "marker" ] && [ "$(ls -A "$WORK/gx-$shape")" = "marker" ] && pass "g9$shape-victim" || fail "g9$shape-victim"
-  diff "$WORK/g9modal.err" "$WORK/gc-$shape.err" >/dev/null 2>&1 && pass "g9$shape-cmodal" || fail "g9$shape-cmodal"
+  [ ! -s "$WORK/gc-$shape.err" ] && pass "g9$shape-cmodal" || fail "g9$shape-cmodal"
   grep -v '^blocks:' "$WORK/gp-$shape.err" | diff "$WORK/gc-$shape.err" - >/dev/null 2>&1 && pass "g9$shape-pmirror" || fail "g9$shape-pmirror"
   OSET=0
   if g9_orafull "$WORK/go-$shape.err" "$WORK/go-$shape"; then OSET=1; fi
@@ -871,7 +875,7 @@ for shape in sym file dangling; do
        && cmp -s "$WORK/go-$shape/a/f.txt" "$WORK/g9src/a/f.txt"; then OSET=1; fi
   fi
   [ "$OSET" = "1" ] && pass "g9$shape-oshape" || fail "g9$shape-oshape"
-  [ ! -L "$WORK/gc-$shape/a" ] && [ -d "$WORK/gc-$shape/a" ] && [ -z "$(ls -A "$WORK/gc-$shape/a")" ] && [ "$(stat -f %p "$WORK/gc-$shape/a")" = "40755" ] && pass "g9$shape-ctree" || fail "g9$shape-ctree"
+  [ ! -L "$WORK/gc-$shape/a" ] && [ -d "$WORK/gc-$shape/a" ] && [ "$(stat -f %p "$WORK/gc-$shape/a")" = "40755" ] && cmp -s "$WORK/gc-$shape/a/f.txt" "$WORK/g9src/a/f.txt" && [ -L "$WORK/gc-$shape/a/l.lnk" ] && [ "$(readlink "$WORK/gc-$shape/a/l.lnk")" = "f.txt" ] && pass "g9$shape-ctree" || fail "g9$shape-ctree"
   cmp -s "$WORK/gc-$shape/b/deep/g.txt" "$WORK/g9src/b/deep/g.txt" && pass "g9$shape-sib" || fail "g9$shape-sib"
   diff -r "$WORK/gc-$shape" "$WORK/gp-$shape" >/dev/null 2>&1 && pass "g9$shape-cplock" || fail "g9$shape-cplock"
   [ "$(ls -A "$WORK/gc-$shape" | tr '\n' ',')" = "a,b," ] && pass "g9$shape-top" || fail "g9$shape-top"
@@ -896,11 +900,11 @@ ln -s "$WORK/pv" "$WORK/po/a"; ln -s "$WORK/pw" "$WORK/pc/a"; ln -s "$WORK/px" "
 ORC=0; python3 "$HERE/fifo-drain-run.py" 30 "$WORK/po" /dev/null "$WORK/po.err" sh "$ADAPTER" aar-decode "$WORK/g9p.aar" "$WORK/po" >/dev/null || ORC=$?
 CRC=0; "$AAD" "$WORK/g9p.aar" "$WORK/pc" 2>"$WORK/pc.err" >/dev/null || CRC=$?
 PRC=0; python3 "$ROOT/proto/aad.py" "$WORK/g9p.aar" "$WORK/pp" 2>"$WORK/pp.err" >/dev/null || PRC=$?
-POEXIT=0; [ "$ORC" -eq 1 ] && POEXIT=1
-if g9p_orafull "$WORK/po.err" "$WORK/po"; then POEXIT=1; fi
-[ "$POEXIT" -eq 1 ] && [ "$CRC" -eq 1 ] && [ "$PRC" -eq 1 ] && pass "g9p-exit" || fail "g9p-exit"
+# fx4 cluster B: explicit D a replaces sym occupant -> fifo kid
+# (P a/f.txt) + link extract rc0 silent (g9p_orafull branch above).
+[ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "g9p-exit" || fail "g9p-exit"
 [ "$(ls -A "$WORK/pv")" = "marker" ] && [ "$(ls -A "$WORK/pw")" = "marker" ] && [ "$(ls -A "$WORK/px")" = "marker" ] && pass "g9p-victim" || fail "g9p-victim"
-diff "$WORK/g9pmodal.err" "$WORK/pc.err" >/dev/null 2>&1 && pass "g9p-cmodal" || fail "g9p-cmodal"
+[ ! -s "$WORK/pc.err" ] && pass "g9p-cmodal" || fail "g9p-cmodal"
 grep -v '^blocks:' "$WORK/pp.err" | diff "$WORK/pc.err" - >/dev/null 2>&1 && pass "g9p-pmirror" || fail "g9p-pmirror"
 POSET=0
 if g9p_orafull "$WORK/po.err" "$WORK/po"; then POSET=1; fi
@@ -922,7 +926,7 @@ if grep -q '^Error 0x83058800$' "$WORK/po.err" 2>"$WORK/stderr.log"; then
      && [ -p "$WORK/po/a/f.txt" ]; then POSET=1; fi
 fi
 [ "$POSET" = "1" ] && pass "g9p-oshape" || fail "g9p-oshape"
-[ ! -L "$WORK/pc/a" ] && [ -d "$WORK/pc/a" ] && [ -z "$(ls -A "$WORK/pc/a")" ] && pass "g9p-ctree" || fail "g9p-ctree"
+[ ! -L "$WORK/pc/a" ] && [ -d "$WORK/pc/a" ] && [ "$(stat -f %p "$WORK/pc/a")" = "40755" ] && [ -p "$WORK/pc/a/f.txt" ] && [ -L "$WORK/pc/a/l.lnk" ] && [ "$(readlink "$WORK/pc/a/l.lnk")" = "f.txt" ] && pass "g9p-ctree" || fail "g9p-ctree"
 diff -r "$WORK/pc" "$WORK/pp" >/dev/null 2>&1 && pass "g9p-cplock" || fail "g9p-cplock"
 
 echo "== cell g9H-hlink-target (pair+H-line+trailer+N1, A-027#2) =="
@@ -941,15 +945,17 @@ ln -s "$WORK/hv" "$WORK/ho/hello"; ln -s "$WORK/hw" "$WORK/hc/hello"; ln -s "$WO
 ORC=0; sh "$ADAPTER" aar-decode "$V/aar/hlink-basic.aar" "$WORK/ho" 2>"$WORK/ho.err" >/dev/null || ORC=$?
 CRC=0; "$AAD" "$V/aar/hlink-basic.aar" "$WORK/hc" 2>"$WORK/hc.err" >/dev/null || CRC=$?
 PRC=0; python3 "$ROOT/proto/aad.py" "$V/aar/hlink-basic.aar" "$WORK/hp" 2>"$WORK/hp.err" >/dev/null || PRC=$?
-[ "$CRC" -eq 1 ] && [ "$PRC" -eq 1 ] && pass "g9h-cp-exit" || fail "g9h-cp-exit"
+# fx4 cluster B: explicit D hello replaces sym occupant -> greet
+# extracts + H repeat.txt links rc0 silent (g9h-oshape full branch).
+[ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "g9h-cp-exit" || fail "g9h-cp-exit"
 [ "$(ls -A "$WORK/hv")" = "marker" ] && [ "$(ls -A "$WORK/hw")" = "marker" ] && [ "$(ls -A "$WORK/hx")" = "marker" ] && pass "g9h-victim" || fail "g9h-victim"
-diff "$WORK/g9hmodal.err" "$WORK/hc.err" >/dev/null 2>&1 && pass "g9h-cmodal" || fail "g9h-cmodal"
+[ ! -s "$WORK/hc.err" ] && pass "g9h-cmodal" || fail "g9h-cmodal"
 grep -v '^blocks:' "$WORK/hp.err" | diff "$WORK/hc.err" - >/dev/null 2>&1 && pass "g9h-pmirror" || fail "g9h-pmirror"
 HOSET=0
 if [ "$ORC" -eq 1 ] && diff "$WORK/g9hmodal.err" "$WORK/ho.err" >/dev/null 2>&1 && [ -z "$(ls -A "$WORK/ho/hello")" ]; then HOSET=1; fi
 if [ "$ORC" -eq 0 ] && [ ! -s "$WORK/ho.err" ] && [ -f "$WORK/ho/hello/greet.txt" ] && [ -f "$WORK/ho/hello/repeat.txt" ] && [ "$(stat -f %i "$WORK/ho/hello/greet.txt")" = "$(stat -f %i "$WORK/ho/hello/repeat.txt")" ] && [ "$(stat -f %l "$WORK/ho/hello/greet.txt")" = "2" ]; then HOSET=1; fi
 [ "$HOSET" = "1" ] && pass "g9h-oshape" || fail "g9h-oshape"
-[ ! -L "$WORK/hc/hello" ] && [ -d "$WORK/hc/hello" ] && [ -z "$(ls -A "$WORK/hc/hello")" ] && pass "g9h-ctree" || fail "g9h-ctree"
+[ ! -L "$WORK/hc/hello" ] && [ -d "$WORK/hc/hello" ] && [ "$(stat -f %p "$WORK/hc/hello")" = "40755" ] && [ -f "$WORK/hc/hello/greet.txt" ] && [ -f "$WORK/hc/hello/repeat.txt" ] && [ "$(stat -f %i "$WORK/hc/hello/greet.txt")" = "$(stat -f %i "$WORK/hc/hello/repeat.txt")" ] && [ "$(stat -f %l "$WORK/hc/hello/greet.txt")" = "2" ] && pass "g9h-ctree" || fail "g9h-ctree"
 diff -r "$WORK/hc" "$WORK/hp" >/dev/null 2>&1 && pass "g9h-cplock" || fail "g9h-cplock"
 
 echo "== cell typ5-abc (CR-053 class-5 + desync cascade, PRE-009) =="
