@@ -27,6 +27,9 @@
 #define AEAD_SEGS_PER_CLUSTER 256
 #define AEAD_MAX_CLUSTERS 1000000
 #define AEAD_IO_CHUNK 65536
+/* D2: oracle flushes validated plaintext in 256KiB quanta; on a
+ * later failure only complete quanta have been emitted. */
+#define AEAD_FLUSH_Q (256u * 1024u)
 #define AEAD_KEY_MAX 80
 #define AEAD_SIG_MAX 160
 #define AEAD_SLOT_BUDGET (8u << 20)
@@ -2263,7 +2266,11 @@ static int dec_root_parse(KD kd, const uint8_t *cmac, const uint8_t *auth,
      * fields here are MAC-authenticated (dec_ver above). */
     if (segbs < AEAD_MIN_SEG_SIZE || segbs > AEAD_MAX_SEG_SIZE)
         return fail("segment size wrong"); /* P4 */
-    if (blen < arc || arc < prologue_end) return fail("truncated archive");
+    /* D2: blen < arc no longer fails here; the cluster loop emits
+     * MAC-validated complete clusters and fails at the truncation
+     * point (oracle prefix parity). arc < prologue_end stays fatal. */
+    (void)blen;
+    if (arc < prologue_end) return fail("truncated archive");
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
     *orig_out = orig; *arc_out = arc; *segper_out = segper;
@@ -2281,18 +2288,20 @@ static int dec_cluster_header(cur *c, KD kd, int ci, uint32_t segper,
         uint8_t chk[AEAD_KEY_MAX]; kd_chek_prk(prkck, kd.ks, chk);
         const uint8_t *shs, *nmac, *sms;
         /* A5-19: wipe chk on every exit below (was success-only). */
+        /* D2: failures keep obuf (validated prior clusters) for the
+         * prefix hand-off in dec_clusters; never freed here. */
         if (cread(c, shsz * segper, &shs) || cread(c, 32, &nmac) ||
             cread(c, 32 * (size_t)segper, &sms))
-            { memset(chk, 0, sizeof chk); bfree(obuf); return fail("truncated cluster header"); }
+            { memset(chk, 0, sizeof chk); (void)obuf; return fail("truncated cluster header"); }
         size_t nsslen = 32 + 32 * (size_t)segper;
         uint8_t *nss = build_nss(nmac, sms, segper);
-        if (!nss) { memset(chk, 0, sizeof chk); bfree(obuf); return fail("out of memory"); }
+        if (!nss) { memset(chk, 0, sizeof chk); (void)obuf; return fail("out of memory"); }
         uint8_t *sh = NULL; size_t shl = 0;
         int dvr = dec_ver(chk, kd.ks, shs, shsz * segper, nss, nsslen,
                           cmac, &sh, &shl);
         free(nss);
         if (dvr) {
-            memset(chk, 0, sizeof chk); bfree(obuf); return -1;
+            memset(chk, 0, sizeof chk); (void)obuf; return -1;
         }
         memset(chk, 0, sizeof chk);
         /* A5-14: shl==shsz*segper guaranteed by dec_ver success
@@ -2329,7 +2338,7 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
                 !errs) {
                 free(offs); free(trunc); free(plains); free(plainls);
                 free(fcodes); free(errs);
-                free(sh); bfree(obuf); return fail("out of memory");
+                free(sh); return fail("out of memory"); /* D2: keep obuf prefix */
             }
             size_t need = segper, cum = 0;
             uint64_t csum = 0;
@@ -2375,10 +2384,18 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
                     err_set_tls("checksum wrong");
                 else
                     err_set_tls(errs[i]);
+                /* D2: append the in-order validated segments before
+                 * the first failure (each MAC-verified by its task);
+                 * obuf->n becomes the validated count for the
+                 * quantum-floored prefix hand-off. */
+                for (size_t k = 0; k < i; k++) {
+                    if (bput(obuf, plains[k], plainls[k])) break;
+                    free(plains[k]); plains[k] = NULL;
+                }
                 for (size_t k = 0; k < need; k++) free(plains[k]);
                 free(offs); free(trunc); free(plains); free(plainls);
                 free(fcodes); free(errs);
-                free(sh); bfree(obuf); return -1;
+                free(sh); return -1;
             }
             for (size_t i = 0; i < need; i++) {
                 if (bput(obuf, plains[i], plainls[i])) {
@@ -2386,7 +2403,9 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
                     for (size_t k = i + 1; k < need; k++) free(plains[k]);
                     free(offs); free(trunc); free(plains);
                     free(plainls); free(fcodes); free(errs);
-                    free(sh); bfree(obuf); return -1;
+                    /* D2: obuf->n already counts validated segments
+                     * appended before the OOM; keep it. */
+                    free(sh); return -1;
                 }
                 free(plains[i]);
                 plains[i] = NULL;
@@ -2395,17 +2414,22 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
                 size_t padstart = data_start + offs[need - 1] +
                     get32le(sh + shsz * (need - 1) + 4);
                 int failed = 0;
-                if (arc > padstart) {
+                /* D2: padding bytes past blen = truncated archive.
+                 * Either pad failure keeps obuf->n == validated
+                 * (orig); the hand-off emits whole quanta only. */
+                if (arc > padstart && arc > blen) failed = 2;
+                else if (arc > padstart) {
                     uint8_t m[32];
                     hmac_sha256(padkey, 32, blob + padstart,
                                 arc - padstart, m);
                     if (ct_ne(m, nmac, 32)) failed = 1;
                 }
                 if (failed) {
-                    err_set_tls("padding auth failed");
+                    err_set_tls(failed == 2 ? "truncated archive"
+                                            : "padding auth failed");
                     free(offs); free(trunc); free(plains);
                     free(plainls); free(fcodes); free(errs);
-                    free(sh); bfree(obuf); return -1;
+                    free(sh); return -1;
                 }
                 uint8_t *full = obuf->p;
                 size_t fulll = obuf->n;
@@ -2424,13 +2448,36 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
                                       o->has_range_size, o->range_size,
                                       &sl, &sll);
                 free(full); free(sh);
-                if (rc2) return -1;
+                if (rc2) { obuf->p = NULL; obuf->n = 0; return -1; } /* D2: no prefix hand-off of freed buf */
                 *out = sl; *out_len = sll; return 0;
             }
             c->pos = data_start + cum;
             free(offs); free(trunc); free(plains); free(plainls);
             free(fcodes); free(errs);
     return 1;
+}
+
+/* D2: on failure, hand the validated prefix in obuf to the caller
+ * via out/out_len (ownership transferred), rounded down to a whole
+ * AEAD_FLUSH_Q quantum (oracle emits only complete quanta). Range
+ * requests suppress the prefix (oracle range failures emit 0B); a
+ * sub-quantum prefix hands off NULL/0. obuf->n is the validated
+ * in-order plaintext count maintained by the cluster loop. */
+static int dec_prefix_handoff(buf *obuf, const aead_dec_opt *o,
+                              uint64_t orig, uint8_t **out,
+                              size_t *out_len) {
+    if (o->has_range_off || o->has_range_size) {
+        bfree(obuf); *out = NULL; *out_len = 0; return -1;
+    }
+    uint64_t v = orig < obuf->n ? orig : obuf->n;
+    size_t len = (size_t)(v / AEAD_FLUSH_Q * AEAD_FLUSH_Q);
+    if (!obuf->p || len == 0) {
+        bfree(obuf); *out = NULL; *out_len = 0; return -1;
+    }
+    *out = obuf->p;
+    *out_len = len;
+    obuf->p = NULL; obuf->n = 0; obuf->cap = 0;
+    return -1;
 }
 
 static int dec_clusters(const uint8_t *blob, size_t blen, cur c, KD kd,
@@ -2450,16 +2497,21 @@ static int dec_clusters(const uint8_t *blob, size_t blen, cur c, KD kd,
         uint8_t prkck[32];
         int rc = dec_cluster_header(&c, kd, ci, segper, shsz, cmac, &obuf,
                                     &sh, &nmac, &sms, prkck);
-        if (rc) return rc;
+        if (rc) return dec_prefix_handoff(&obuf, o, orig, out, out_len);
         if (segper) {
             rc = dec_segment_run(blob, blen, sh, shsz, segper, sms, prkck, kd,
                                  comp, ckalg, o, &obuf, padkey, nmac, orig, arc,
                                  segbs, out, out_len, &c);
-            if (rc != 1) return rc;
+            if (rc == 0) return 0;
+            if (rc != 1)
+                return dec_prefix_handoff(&obuf, o, orig, out, out_len);
         }
         free(sh);
         cmac = nmac; ci++;
-        if (ci > AEAD_MAX_CLUSTERS) { bfree(&obuf); return fail("truncated archive"); }
+        if (ci > AEAD_MAX_CLUSTERS) {
+            fail("truncated archive");
+            return dec_prefix_handoff(&obuf, o, orig, out, out_len);
+        }
     }
     return -1; /* unreachable: loop exits only via returns above */
 }
@@ -2478,6 +2530,7 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
     char comp;
     int ckalg;
     uint8_t padkey[32];
+    *out = NULL; *out_len = 0; /* D2: failures may hand off a prefix */
     int rc = dec_hdr_parse(blob, blen, &c, &auth, &sig, &pub, &salt, &rmac,
                            &rdata, &cmac, &prof, &sstr, &auth_sz, &sig_start,
                            &sig_end, &prologue_end);
@@ -2493,6 +2546,7 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
     if (orig == 0) {
         if (arc > prologue_end) {
             uint8_t m[32];
+            if ((uint64_t)blen < arc) return fail("truncated archive"); /* D2 */
             /* HMAC(padkey, blob[pe:arc]) == cmac */
             hmac_sha256(padkey, 32, blob + prologue_end,
                         arc - prologue_end, m);
@@ -5452,7 +5506,9 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
     if ((uint8_t)comp > 0x7F) { fail("bad codec"); return -1; } /* B5-11 twin */
     /* A5-17 twin of dec_root_parse validation. */
     if (bs_dec < AEAD_MIN_SEG_SIZE || bs_dec > AEAD_MAX_SEG_SIZE) { fail("segment size wrong"); return -1; }
-    if (blen < arc || arc < prologue_end) { fail("truncated archive"); return -1; }
+    /* D2: blen < arc proceeds; clusters emit as they validate and
+     * the loop fails at the truncation point (oracle prefix). */
+    if (arc < prologue_end) { fail("truncated archive"); return -1; }
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
     *prologue_end_out = prologue_end; memcpy(cmac_cur_out, cmac_cur, 32);
@@ -5570,9 +5626,12 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                              size_t nw_slots, uint8_t *cdata_buf_in,
                              size_t cdata_cap_in, uint64_t *segpos_out,
                              uint64_t *total_plain_out, int *done_out,
-                             uint8_t **cdata_buf_out, size_t *cdata_cap_out) {
+                             uint8_t **cdata_buf_out, size_t *cdata_cap_out,
+                             int *flush_out, uint64_t *validated_out) {
     uint8_t *cdata_buf = cdata_buf_in;
     size_t cdata_cap = cdata_cap_in;
+    *flush_out = 0; /* D2: 1 = caller may emit prior validated clusters */
+    *validated_out = total_plain;
             int done = 0;
             /* P4 eligibility scan: segments actually needed (up to
              * the one reaching orig) must fit slot buffers and not
@@ -5601,7 +5660,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                 memcpy(wjob->prkck, prkck, 32);
                 size_t i_r = 0, i_w = 0;
                 uint64_t segpos_w = segpos;
-                int lfail = 0;
+                int lfail = 0, lfail_flush = 0;
                 char winerr[256]; winerr[0] = 0;
                 while (i_w < need && !lfail) {
                     while (i_r < need && i_r - i_w < nw_slots && !lfail) {
@@ -5615,7 +5674,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                                 if (sk->fcode) { sdec_fmsg(sk, winerr); break; }
                             }
                             if (!winerr[0]) snprintf(winerr, sizeof winerr, "truncated segment");
-                            lfail = 1; break;
+                            lfail = 1; lfail_flush = 1; break;
                         }
                         s->csz = csz; s->idx = (uint32_t)i_r; s->osz = osz;
                         s->want_ck = e + 8; s->smsi = sms + 32ull * i_r;
@@ -5627,7 +5686,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                     sdec_slot *s = &wjob->slots[i_w % nw_slots];
                     if (segwin_wait(win, i_w % nw_slots)) {
                         sdec_fmsg(s, winerr);
-                        lfail = 1; break;
+                        lfail = 1; lfail_flush = 1; break;
                     }
                     uint64_t ss = total_plain, se = total_plain + s->plainl;
                     uint64_t lo = ss < rstart ? rstart : ss;
@@ -5651,6 +5710,8 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                         segwin_release(win, k % nw_slots);
                     }
                     free(sh);
+                    *flush_out = lfail_flush;
+                    *validated_out = total_plain;
                     if (winerr[0]) err_set_tls(winerr);
                     else fail("internal error");
                     return -1;
@@ -5664,6 +5725,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                 uint64_t avail = segpos <= blen ? blen - segpos : 0;
                 if ((uint64_t)csz > avail) {
                     free(sh);
+                    *flush_out = 1; *validated_out = total_plain;
                     fail("truncated segment"); return -1;
                 }
                 if ((size_t)csz > cdata_cap) {
@@ -5685,6 +5747,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                 uint8_t *cdata = cdata_buf;
                 if (!fread_exact(blobf, cdata, csz)) {
                     free(sh);
+                    *flush_out = 1; *validated_out = total_plain;
                     fail("truncated segment"); return -1;
                 }
                 uint8_t *plain = NULL; size_t plainl = 0;
@@ -5694,6 +5757,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                                    &plain, &plainl, &fcode, serr);
                 if (orc) {
                     free(sh);
+                    *flush_out = 1; *validated_out = total_plain;
                     if (fcode == SDEC_F_SIZE) fail("segment size wrong");
                     else if (fcode == SDEC_F_CKSUM) fail("checksum wrong");
                     else if (serr[0]) err_set_tls(serr);
@@ -5719,6 +5783,17 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
     return 0;
 }
 
+/* D2: truncate outf to the whole-quantum floor of the validated
+ * in-order plaintext count (fflush first so buffered writes cannot
+ * resurrect truncated bytes). No-range only; caller gates range. */
+static int sdec_trunc_to_quantum(FILE *outf, uint64_t validated) {
+    uint64_t t = validated / AEAD_FLUSH_Q * AEAD_FLUSH_Q;
+    if (fflush(outf)) return -1;
+    if (ftruncate(fileno(outf), (off_t)t)) return -1;
+    if (fseek(outf, (long)t, SEEK_SET)) return -1;
+    return 0;
+}
+
 static int sdec_clusters(FILE *blobf, const char *outp,
                          uint64_t blen,
                          uint32_t segper, uint32_t bs_dec, char comp,
@@ -5728,8 +5803,9 @@ static int sdec_clusters(FILE *blobf, const char *outp,
                          char *outpath_t, char *odir, uint8_t *auth,
                          uint8_t *shs_enc_buf, uint8_t *sms_buf,
                          uint8_t *cdata_buf, size_t cdata_cap, segwin *win,
-                         sdec_job *wjob, size_t nw_slots) {
+                         sdec_job *wjob, size_t nw_slots, int has_range) {
     int sdec_rc = -1;
+    int prefix_ok = 0; /* D2: validated clusters in outf may be emitted */
     {
         size_t shsz = 8 + CSZ[ckalg];
         size_t shs_len = shsz * (size_t)segper;
@@ -5746,19 +5822,39 @@ static int sdec_clusters(FILE *blobf, const char *outp,
                                          kd, ci, cmac_cur, shs_enc_buf, sms_buf,
                                          &sh, &sms, nmacb, prkck, &segpos,
                                          &shs_enc_buf, &sms_buf);
-            if (rc) goto sdec_out;
+            if (rc) {
+                if (!has_range && sdec_trunc_to_quantum(outf, total_plain) == 0)
+                    prefix_ok = 1;
+                goto sdec_out;
+            }
+            int body_flush = 0;
+            uint64_t body_validated = total_plain;
             rc = sdec_cluster_body(blobf, outf, outp, sh, shsz, segper, sms,
                                    prkck, kd, comp, ckalg, bs_dec, blen, orig,
                                    segpos, total_plain, rstart, rend, win,
                                    wjob, nw_slots, cdata_buf, cdata_cap,
                                    &segpos, &total_plain, &done, &cdata_buf,
-                                   &cdata_cap);
-            if (rc) goto sdec_out;
+                                   &cdata_cap, &body_flush, &body_validated);
+            if (rc) {
+                if (body_flush && !has_range &&
+                    sdec_trunc_to_quantum(outf, body_validated) == 0)
+                    prefix_ok = 1;
+                goto sdec_out;
+            }
             if (done) {
                 if (arc > segpos) {
-                    if (check_pad_auth(blobf, segpos, arc - segpos,
-                                       padkey, nmacb)) {
-                        fail("padding auth failed"); goto sdec_out;
+                    /* D2: truncated/unauthenticated padding still
+                     * emits whole validated quanta (helper above). */
+                    int pad_bad = arc > blen ? 2
+                        : check_pad_auth(blobf, segpos, arc - segpos,
+                                          padkey, nmacb) ? 1 : 0;
+                    if (pad_bad) {
+                        fail(pad_bad == 2 ? "truncated archive"
+                                          : "padding auth failed");
+                        if (!has_range &&
+                            sdec_trunc_to_quantum(outf, total_plain) == 0)
+                            prefix_ok = 1;
+                        goto sdec_out;
                     }
                 }
                 {   /* A7-08: fclose exactly once, always */
@@ -5776,7 +5872,11 @@ static int sdec_clusters(FILE *blobf, const char *outp,
             }
             memcpy(cmac_cur, nmacb, 32); ci++;
             if (ci > AEAD_MAX_CLUSTERS) {
-                fail("truncated archive"); goto sdec_out;
+                uint64_t v = total_plain;
+                fail("truncated archive");
+                if (!has_range && sdec_trunc_to_quantum(outf, v) == 0)
+                    prefix_ok = 1;
+                goto sdec_out;
             }
         }
     }
@@ -5789,6 +5889,21 @@ sdec_out:
             free(wjob->slots);
         }
         free(wjob);
+    }
+    /* D2: deliver the validated-cluster prefix (rename temp onto
+     * outp, as the success path does) and report -3 so stdout
+     * callers cat it before failing. Any step failing discards. */
+    if (sdec_rc == -1 && prefix_ok && outf) {
+        int bad = fflush(outf) != 0;
+        bad |= fclose(outf) != 0;
+        outf = NULL;
+        if (!bad) {
+            preserve_out_mode(outpath_t, outp); /* A7-07 */
+            if (rename(outpath_t, outp) == 0) {
+                free(outpath_t); outpath_t = NULL;
+                sdec_rc = -3;
+            }
+        }
     }
     if (outf) temp_close_unlink(outf, outpath_t);
     else if (outpath_t) { unlink(outpath_t); free(outpath_t); }
@@ -5825,6 +5940,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
     if (!odir) { fail("out of memory"); goto sdec_out; }
     if (orig == 0) {
         if (arc > prologue_end) {
+            if (blen < arc) { fail("truncated archive"); goto sdec_out; } /* D2 */
             if (check_pad_auth(blobf, prologue_end,
                                arc - prologue_end, padkey, cmac_cur)) {
                 fail("padding auth failed"); goto sdec_out;
@@ -5851,7 +5967,8 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
     return sdec_clusters(blobf, outp, blen, segper, bs_dec, comp,
                          ckalg, orig, arc, padkey, cmac_cur, kd, rstart, rend,
                          outf, outpath_t, odir, auth, shs_enc_buf, sms_buf,
-                         cdata_buf, cdata_cap, win, wjob, nw_slots);
+                         cdata_buf, cdata_cap, win, wjob, nw_slots,
+                         o->has_range_off || o->has_range_size);
 sdec_out:
     segwin_free(win);
     if (wjob) {
@@ -5870,9 +5987,10 @@ sdec_out:
 }
 
 /* Streaming to stdout the s_* paths need an output path for
- * temp+rename; for stdout output stream into a $TMPDIR temp first
- * (success-only, so a failure still emits nothing on stdout, as the
- * legacy whole-buffer write did), then cat it to stdout chunked.
+ * temp+rename; for stdout output stream into a $TMPDIR temp first,
+ * then cat it to stdout chunked. Failures emit nothing, except a
+ * decrypt failure after validated clusters (-3 from the run, D2):
+ * that prefix is catted before the failure is reported.
  * Returns 0 ok, -1 failure (aead_err set), -2 temp creation failed
  * (caller falls back to the legacy whole-buffer path, inf unread). */
 static int cat_file_stdout(FILE *f) {
@@ -5894,7 +6012,19 @@ static int stream_stdout_run(FILE *inf, const char *inname,
     FILE *tf = mk_temp(tmpdir_env(), ".aae-out-", &tp, 0);
     if (!tf) return -2;
     fclose(tf);
-    if (fn(inf, inname, tp, opt)) { unlink(tp); free(tp); return -1; }
+    /* D2: -3 = run failed after delivering a validated prefix into
+     * tp; cat it to stdout, then report the decrypt failure (-1
+     * with the run's aead_err intact unless the cat itself fails). */
+    int frc = fn(inf, inname, tp, opt);
+    if (frc == -3) {
+        FILE *f = fopen(tp, "rb");
+        if (!f) { unlink(tp); free(tp); return -1; }
+        unlink(tp); free(tp);
+        int crc = cat_file_stdout(f);
+        fclose(f);
+        return crc ? crc : -1;
+    }
+    if (frc) { unlink(tp); free(tp); return -1; }
     FILE *f = fopen(tp, "rb");
     if (!f) { unlink(tp); free(tp); return fail("internal error"); }
     unlink(tp); free(tp);
@@ -6069,7 +6199,19 @@ static int do_decrypt(int argc, char **argv) {
     if (!done_stream) {
         uint8_t *p = NULL; size_t pl = 0;
         if (aead_decrypt(blob, bl, &o, &p, &pl)) {
-            fprintf(stderr, "aead: %s\n", aead_err); goto derr;
+            /* D2: validated-cluster prefix (if any) is emitted before
+             * the failure, matching oracle stdout/file prefix. */
+            char ebuf[256];
+            snprintf(ebuf, sizeof ebuf, "%s", aead_err);
+            if (p && pl) {
+                int wr = write_all(outp, p, pl);
+                free(p);
+                if (wr) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+                fprintf(stderr, "aead: %s\n", ebuf);
+                goto derr;
+            }
+            free(p);
+            fprintf(stderr, "aead: %s\n", ebuf); goto derr;
         }
         int wr = 0;
         if (!outp) wr = write_all(NULL, p, pl);
