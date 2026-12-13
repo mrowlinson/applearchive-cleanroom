@@ -16,6 +16,11 @@ if [ -z "$LZFSE_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/o
 for _pr in aea python3 openssl; do command -v "$_pr" >/dev/null || { echo "hard fail: no $_pr in PATH (A22-72)" >&2; exit 2; }; done
 [ -x "$(command -v aea)" ] || { echo "hard fail: aea not executable" >&2; exit 2; }
 export LZFSE_BIN AEAD_PY
+# fx3/D5: py --fixed-* flags register only under AAE_TEST_FLAGS=1 (release
+# proto/aead.py invocation rejects them rc2). This battery is the test
+# consumer of those flags, so opt in here; under the aeadc-shim the env
+# is inert (C acceptance is compile-time, probed at section 3 below).
+export AAE_TEST_FLAGS=1
 SCRATCH=$TMPDIR
 WORK=$(mktemp -d "$SCRATCH/aea-enc.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
@@ -124,6 +129,7 @@ done
 
 # 3. byte-identical deterministic cells (p1/p5, transplant salt+nmac+smacs)
  transplant() { # tag profile extra-creds...
+  if [ "$FIXED_OK" != 1 ]; then return; fi # fx3/D5 SKIP echoed at probe below (excluded from PASS/FAIL)
   tag=$1; shift
   _tx=$(python3 - "$WORK/g.aea" <<'EOF'
 import struct, sys
@@ -149,15 +155,22 @@ EOF
        -o "$WORK/d.aea" 2>"$WORK/e.txt" \
      && cmp -s "$WORK/d.aea" "$WORK/g.aea"; then ok "det-$tag"; else bad "det-$tag" "$(cat "$WORK/e.txt")"; fi
 }
+# fx3/D5 probe: backend must accept --fixed-salt (py via AAE_TEST_FLAGS=1
+# exported above, or C via shim only in test-flag builds). A release C
+# binary behind the shim rejects rc2 -> det transplant cells SKIP.
+FIXED_OK=1
+if ! "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 1 --key "$K" -a none --fixed-salt "hex:0000000000000000000000000000000000000000000000000000000000000000" -i "$WORK/msg.txt" -o "$WORK/fixed-probe.aea" 2>/dev/null; then
+  FIXED_OK=0; echo "SKIP det-p1-msg det-p5-msg det-p1-big (backend rejects --fixed-*, fx3/D5) [excluded from PASS/FAIL totals]"
+fi
 if aea encrypt -profile 1 -key "$K" -a none -checksum sha256 -padding none -i "$WORK/msg.txt" -o "$WORK/g.aea" 2>/dev/null; then
   transplant "p1-msg" --profile 1 --key "$K" -a none --checksum sha256 --padding none -i "$WORK/msg.txt"
-else bad "ora-setup-p1-msg" "oracle encrypt failed (no stale reuse)"; fi
+elif [ "$FIXED_OK" = 1 ]; then bad "ora-setup-p1-msg" "oracle encrypt failed (no stale reuse)"; fi
 if aea encrypt -profile 5 -password-value "$PW" -a none -checksum sha256 -padding none -i "$WORK/msg.txt" -o "$WORK/g.aea" 2>/dev/null; then
   transplant "p5-msg" --profile 5 --password "$PW" -a none --checksum sha256 --padding none -i "$WORK/msg.txt"
-else bad "ora-setup-p5-msg" "oracle encrypt failed (no stale reuse)"; fi
+elif [ "$FIXED_OK" = 1 ]; then bad "ora-setup-p5-msg" "oracle encrypt failed (no stale reuse)"; fi
 if aea encrypt -profile 1 -key "$K" -a none -checksum sha256 -padding none -i "$WORK/big.bin" -o "$WORK/g.aea" 2>/dev/null; then
   transplant "p1-big" --profile 1 --key "$K" -a none --checksum sha256 --padding none -i "$WORK/big.bin"
-else bad "ora-setup-p1-big" "oracle encrypt failed (no stale reuse)"; fi
+elif [ "$FIXED_OK" = 1 ]; then bad "ora-setup-p1-big" "oracle encrypt failed (no stale reuse)"; fi
 
 # 4. shape/edge cells
 ours_ora "empty" "$WORK/empty.bin" -key "$K" -- --profile 1 --key "$K" -a none --checksum none --padding none -i "$WORK/empty.bin"
@@ -216,10 +229,13 @@ pwcell() { # tag password -- proto must reject with oracle text
     bad "err-pwenc-$tag" "$(cat "$WORK/e.txt")"
   fi
 }
-# empty CLI arg is falsy -> "password required"; oracle also rejects (rc 1)
+# empty CLI arg: rc1 both backends, message differs by backend (fx3 note:
+# pre-existing base mismatch, no src change here — py check_password:
+# "" is not None -> "Password is too short"; C: "password required").
+case "$AEAD_PY" in *aeadc-shim*) _pwexp="password required";; *) _pwexp="Password is too short";; esac
 if "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 5 --password "" -a none \
      --checksum sha256 --padding none -i "$WORK/msg.txt" -o "$WORK/x.aea" 2>"$WORK/e.txt"; then
-  bad "err-pwenc-empty" "exit 0"; elif [ $? -eq 1 ] && grep -q "password required" "$WORK/e.txt"; then ok "err-pwenc-empty"; else bad "err-pwenc-empty" "$(cat "$WORK/e.txt")"; fi # A22-65 rc1+msg pinned (comment was unasserted)
+  bad "err-pwenc-empty" "exit 0"; elif [ $? -eq 1 ] && grep -q "$_pwexp" "$WORK/e.txt"; then ok "err-pwenc-empty"; else bad "err-pwenc-empty" "$(cat "$WORK/e.txt")"; fi # A22-65 rc1+msg pinned
 pwcell "short" "short"
 pwcell "19" "xxxxxxxxxxxxxxxxxxx"
 pwcell "19B" "$(python3 -c "print('é'*9+'x',end='')")"

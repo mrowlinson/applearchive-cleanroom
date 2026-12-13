@@ -13,6 +13,11 @@
 # aea-encrypt/aea-decrypt) because transplant --fixed-* flags, stdio
 # positionals, and selftest have no aea-* equivalents; translation would
 # change bytes/exits. Cell count and oracle comparisons unchanged.
+# fx3/D5: --fixed-* exists only in test-flag builds (Makefile
+# aae-cli-test / `make test` / AAE_TEST_FLAGS=-DAAE_TEST_FLAGS). This
+# script probes $CLI once (FIXED_OK below): a release CLI SKIPs the
+# leg5 transplant cells (rc2 reject is the release contract) instead
+# of failing them; a test-flag CLI runs them as before.
 #
 # usage: sh tests/test_aead_c.sh [workdir]
 # Env: CLI (default WS unified build), AEA (default /usr/bin/aea).
@@ -64,6 +69,10 @@ openssl ec -in "$WORK/ec-priv.pem" -pubout -out "$WORK/ec-pub.pem" 2>/dev/null
 openssl ecparam -name secp384r1 -genkey -noout -out "$WORK/ec384-priv.pem" 2>/dev/null
 openssl ec -in "$WORK/ec384-priv.pem" -pubout -out "$WORK/ec384-pub.pem" 2>/dev/null
 for _kf in ec-priv.pem ec-pub.pem ec384-priv.pem ec384-pub.pem; do [ -s "$WORK/$_kf" ] || { echo "FAIL openssl-keygen $_kf (A22-57)"; exit 1; }; done
+# fx3/D5 probe: FIXED_OK=1 only when $CLI accepts --fixed-salt (test-flag
+# build). Release CLI rejects rc2 -> leg5 transplant SKIPs below.
+FIXED_OK=0
+if "$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a none --fixed-salt "hex:0000000000000000000000000000000000000000000000000000000000000000" -i "$WORK/msg.txt" -o "$WORK/fixed-probe.aea" 2>/dev/null; then FIXED_OK=1; fi
 
 flipbyte() { # $1=file $2=offset: byte = (byte+1)%256 via dd
   _b=$(od -A n -t u1 -j "$2" -N 1 "$1" | tr -d ' \n') || { echo "FAIL flipbyte-od $1@$2" >&2; fail=1; return 1; } # A22-46
@@ -165,6 +174,7 @@ echo "== leg5 deterministic transplant (C bytes == oracle bytes, fixed salt/nmac
 # offsets: pe=12+auth+144; salt=pe-144(32); sh=pe(shsz); nmac=pe+shsz*256; smacs=+32(8192)
 transplant() { # $1=profile $2=key-or-pw-flag $3=ckname $4=cksize $5=in $6=tag
   _p=$1; _cred=$2; _ckn=$3; _cks=$4; _in=$5; _tag=$6
+  if [ "$FIXED_OK" != 1 ]; then echo "SKIP transplant-$_tag (release CLI rejects --fixed-*, fx3/D5; test-flag build required) [excluded from PASS/FAIL totals]"; return; fi
   _sl=128; _pl=0; case $_p in 0)_sl=128;_pl=32;; 1)_sl=0;_pl=0;; 2)_sl=160;_pl=0;; 3)_sl=0;_pl=65;; 4)_sl=160;_pl=65;; 5)_sl=0;_pl=0;; esac # A22-41 p0/p2/p3/p4 arms reserved for future transplant calls (only p1/p5 run today)
   _shsz=$((8 + _cks))
   "$AEA" encrypt -profile $_p $_cred -a none -b 64k -checksum "$_ckn" -padding none -i "$_in" -o "$WORK/t-$_tag-o.aea" 2>/dev/null || { bad "tenc-$_tag"; return; }

@@ -15,7 +15,8 @@
  *   aea-decrypt in-process C AEAD (argv validated here, translated as before)
  *   aea-id      in-process C AEAD (argv validated here)
  *   aeadc       native aeadc argv passthrough to aead_main (test battery:
- *               fixed-salt and stdio plus selftest have no aea-* equivalents)
+ *               fixed-salt (test-flag builds only, fx3/D5) and stdio plus
+ *               selftest have no aea-* equivalents)
  * Black-box + own proto only. No Python, no subprocess, no execv.
  */
 #define _DARWIN_C_SOURCE 1
@@ -1704,9 +1705,11 @@ out: /* Single exit ladder (A9#6 lp_free_all at every exit).
  * --key values are now forwarded verbatim (av_forward_key). */
 
 /* Native aeadc argv passthrough (test battery): forwards verbatim to
- * aead_main so flags with no aea-* equivalents (fixed-salt forms, stdio
- * positionals, selftest) keep byte-identical behavior. argv[0] is "aeadc"
- * so g_prog bytes match the old exec path. */
+ * aead_main so flags with no aea-* equivalents (fixed-salt forms in
+ * test-flag builds only — release aeadc rejects them rc2 inside
+ * aead_main, fx3/D5 — stdio positionals, selftest) keep byte-identical
+ * behavior. argv[0] is "aeadc" so g_prog bytes match the old exec path.
+ * No usage string here or in print_usage lists fixed-* in any build. */
 static int cmd_aeadc(int argc, char **argv) {
     Argv a = {NULL, 0, 0, 0};
     int rc, i;

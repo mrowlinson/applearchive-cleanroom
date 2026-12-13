@@ -17,6 +17,14 @@ CFLAGS ?= -O2 -Wall -Wextra -std=c11
 LZMA_VER ?= 5.8.4
 LZMA_PREFIX ?= /opt/homebrew/opt/xz
 LZMA_DYLIB ?= $(firstword $(wildcard /opt/homebrew/Cellar/xz/$(LZMA_VER)/lib/liblzma.5.dylib /usr/local/Cellar/xz/$(LZMA_VER)/lib/liblzma.5.dylib))
+# fx3/D5: --fixed-* determinism flags are test-only. Default (empty) is
+# the release build: aeadc rejects --fixed-salt/--fixed-nmac/--fixed-smacs
+# rc2 unrecognized and no usage text lists them. Test builds opt in with
+# -DAAE_TEST_FLAGS, either via the aae-cli-test target / `make test`
+# below (hardcoded there) or directly:
+#   make AAE_TEST_FLAGS=-DAAE_TEST_FLAGS OUTDIR=<dir>
+# Py mirror: AAE_TEST_FLAGS=1 env (proto/aead.py has no compile step).
+AAE_TEST_FLAGS ?=
 
 CLI_SRCS = src/c/cli.c src/aad.c src/c/aae.c src/c/lz4c.c src/c/lzravenc.c \
 	   src/c/lzbitmapc.c src/c/aeadc.c
@@ -30,9 +38,33 @@ aae-cli: $(OUTDIR)/aae-cli
 $(OUTDIR)/aae-cli: $(CLI_SRCS) $(CLI_HDRS)
 	mkdir -p $(OUTDIR)
 	@if [ ! -f "$(LZMA_DYLIB)" ]; then echo "aae-cli: pinned liblzma $(LZMA_VER) not found (LZMA_DYLIB='$(LZMA_DYLIB)'); set LZMA_DYLIB=/path/to/liblzma.5.dylib (and LZMA_PREFIX if headers move too)" >&2; exit 1; fi
-	$(CC) $(CFLAGS) -DAAE_CLI_UNIFIED \
+	$(CC) $(CFLAGS) $(AAE_TEST_FLAGS) -DAAE_CLI_UNIFIED \
 		-I$(LZMA_PREFIX)/include -o $@ $(CLI_SRCS) \
 		-lz $(LZMA_DYLIB) -lcompression
+
+# Test-only aae-cli-test (NOT in all, NOT shipped): same sources with
+# -DAAE_TEST_FLAGS so the aeadc passthrough accepts --fixed-* for the
+# deterministic transplant batteries (tests/test_aead_c.sh leg5,
+# tests/test_aea_enc.sh via tests/aeadc-shim.sh).
+aae-cli-test: $(OUTDIR)/aae-cli-test
+
+$(OUTDIR)/aae-cli-test: $(CLI_SRCS) $(CLI_HDRS)
+	mkdir -p $(OUTDIR)
+	@if [ ! -f "$(LZMA_DYLIB)" ]; then echo "aae-cli-test: pinned liblzma $(LZMA_VER) not found (LZMA_DYLIB='$(LZMA_DYLIB)'); set LZMA_DYLIB=/path/to/liblzma.5.dylib (and LZMA_PREFIX if headers move too)" >&2; exit 1; fi
+	$(CC) $(CFLAGS) $(AAE_TEST_FLAGS) -DAAE_CLI_UNIFIED -DAAE_TEST_FLAGS \
+		-I$(LZMA_PREFIX)/include -o $@ $(CLI_SRCS) \
+		-lz $(LZMA_DYLIB) -lcompression
+
+# `make test`: test-flag deterministic batteries (NOT shipped). Builds
+# aae-cli-test, runs tests/test_aead_c.sh against it (its leg7 re-runs
+# tests/test_aea_enc.sh via the shim), then tests/test_aea_enc.sh
+# directly against proto/aead.py (py --fixed-* via AAE_TEST_FLAGS=1,
+# also exported by the script itself). Needs TMPDIR set to NVME
+# scratch in the environment (scripts refuse to run without it),
+# AEAD_PY/LZFSE_BIN as for test_aea_enc.sh, and oracle `aea` in PATH.
+test: $(OUTDIR)/aae-cli-test
+	AAE_TEST_FLAGS=1 CLI=$(abspath $(OUTDIR)/aae-cli-test) sh tests/test_aead_c.sh
+	AAE_TEST_FLAGS=1 sh tests/test_aea_enc.sh
 
 # Test-only verifier (NOT in all, NOT shipped).
 rgramc: $(OUTDIR)/rgramc
@@ -50,6 +82,6 @@ $(OUTDIR)/aad: src/aad.c src/aad_shared.h
 	$(CC) $(AAD_CFLAGS) -o $@ $< -lz -lcompression
 
 clean:
-	rm -f $(OUTDIR)/aae-cli $(OUTDIR)/aad $(OUTDIR)/rgramc
+	rm -f $(OUTDIR)/aae-cli $(OUTDIR)/aae-cli-test $(OUTDIR)/aad $(OUTDIR)/rgramc
 
-.PHONY: all clean aae-cli rgramc
+.PHONY: all clean aae-cli aae-cli-test rgramc test
