@@ -1,5 +1,5 @@
 # lzraven pins: name,check,expect,bytes,generator,os,backend
-# sha = impl output hash (byte-identical to oracle on covered cells); ERROR = impl must refuse
+# sha = impl output hash (byte-identical to oracle on covered cells)
 lz-z0,sha,16d1993faa0cff20e51b821ee9f0862b11abae7dfb39f7aa2095dbacfa21f675,12,test_lzraven.sh,27.2,ct-lzraven
 lz-z1,sha,0fbb49232ed7fb44328b320ded99f80618a6e538d194acc68e42ae85e36e6127,17,test_lzraven.sh,27.2,ct-lzraven
 lz-z2,sha,fb6d33f4ab4764bf8bf4374e23f49d716987809be423e173df73f1562656d7d8,18,test_lzraven.sh,27.2,ct-lzraven
@@ -50,10 +50,10 @@ lz-z788,sha,ccf25c680a579a5205afaee3c877764ef54fabee68397a034da372a374a5e71a,60,
 lz-z804,sha,3cd6588f1190259bbd9106d14f4de6478248a6356181dc2196f86311b3065bba,60,test_lzraven.sh,27.2,ct-lzraven
 lz-z805,sha,e3ae67c04327bb244e20dc1c1e5c4a0a95f0645bfd376e807f2815bdc1c1b3a8,60,test_lzraven.sh,27.2,ct-lzraven
 lz-z820,sha,227f46798b04eec414409ba3c670f857de3d5cc1a0e45885942414b2457a1048,60,test_lzraven.sh,27.2,ct-lzraven
-lz-u821,str,ERROR,0,test_lzraven.sh,27.2,ct-lzraven
-lz-u1077,str,ERROR,0,test_lzraven.sh,27.2,ct-lzraven
-lz-u1500,str,ERROR,0,test_lzraven.sh,27.2,ct-lzraven
-lz-u524288,str,ERROR,0,test_lzraven.sh,27.2,ct-lzraven
+lz-u821,sha,5eefa60d8495a6aed783ff499ac058a8e3b97abc98e0d914b74acbff1a2971ea,64,test_lzraven_c.sh,27.2,ct-lzraven
+lz-u1077,sha,916a2b775c577b889a7dabfad34a2473d41399755297ad953e7bdfa302bbe925,60,test_lzraven_c.sh,27.2,ct-lzraven
+lz-u1500,sha,120a2bdddc8e038a4b79f6a527a34baa3ab8a303b60affb2049b0c04fa992666,64,test_lzraven_c.sh,27.2,ct-lzraven
+lz-u524288,sha,13d5e265ef712c1441ba9af43d11b5e17ed35a4425d1605f7ae15ab6a41e1a90,116,test_lzraven_c.sh,27.2,ct-lzraven
 lz-r1,sha,f0037deda196e6f8d17ce1483e2db3994fd913342c4bca70f96e88ab15a3c134,17,test_lzraven.sh,27.2,ct-lzraven
 lz-r16,sha,655f63a9b9c1f6bdfe07e74337436da4b1b528ba6659e74bcfc1a9f258b85410,32,test_lzraven.sh,27.2,ct-lzraven
 lz-r63,sha,f305a47979a2c0f9f04332d749021d8f83c5e777291975ddef0539d5c915a75b,79,test_lzraven.sh,27.2,ct-lzraven

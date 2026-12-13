@@ -1,8 +1,10 @@
 #!/bin/sh
 # tests/test_lzraven.sh -- lzraven encoder proto battery.
 # impl (src/lzraven.py + encode.py --alg lzraven) vs oracle byte-compare.
-# Scope: zeros N 0..820 synthesized (T0..T3) + stored paths + honest
-# errors beyond scope. Non-zero compressible inputs (patterns, zeros-dir
+# Scope: zeros N 0..820 synthesized (T0..T3) + stored paths. Zeros
+# N>820: stored-guess GAP (oracle compresses, never refuses; C general
+# encoder owns byte parity -- see test_lzraven_c.sh lz-uN cells).
+# Non-zero compressible inputs (patterns, zeros-dir
 # inners) are a DOCUMENTED PROTO GAP: impl emits stored-guess, oracle
 # compresses -> bytes differ (loud GAP cell, never claimed green).
 # Oracle = TEST-TIME EXEC ONLY: compression_tool -encode -a lzraven,
@@ -39,7 +41,7 @@ echo "== probe =="
 "$CT" -encode -a lzraven -i /dev/null -o "$WORK/probe.rav" 2>/dev/null || { echo "ct raven failed" >&2; exit 2; }
 if [ -n "${RECORD:-}" ]; then
   echo "# lzraven pins: name,check,expect,bytes,generator,os,backend" > "$PINS.new"
-  echo "# sha = impl output hash (byte-identical to oracle on covered cells); ERROR = impl must refuse" >> "$PINS.new"
+  echo "# sha = impl output hash (byte-identical to oracle on covered cells)" >> "$PINS.new"
 fi
 ZCELL() { # n : zeros-N byte-compare
   n=$1
@@ -57,14 +59,18 @@ echo "== zeros-N sweep (T0..T3 + stored edges) =="
 for s in 0 1 2 16 62 63 64 65 100 124 125 126 127 128 129 200 255 256 257 300 380 381 382 383 398 399 400 408 409 440 472 473 474 488 505 511 512 600 728 729 730 731 746 747 756 757 788 804 805 820; do
   ZCELL "$s"
 done
-echo "== unclosed-N (impl must refuse) =="
+echo "== documented gap: zeros-N>820 (oracle compresses, impl stored-guess) =="
 for s in 821 1077 1500 524288; do
   head -c "$s" /dev/zero > "$WORK/u$s.bin" 2>/dev/null || { echo "FAIL u$s input"; FAIL=1; continue; }
   [ "$(sz "$WORK/u$s.bin")" -eq "$s" ] || { echo "FAIL u$s input-size"; FAIL=1; continue; }
-  if python3 "$LZ" --raw "$WORK/u$s.bin" "$WORK/u$s.got.rav" 2>/dev/null; then
-    echo "FAIL u$s: impl emitted, want honest error"; FAIL=1
+  "$CT" -encode -a lzraven -i "$WORK/u$s.bin" -o "$WORK/u$s.ora.rav" 2>/dev/null || { echo "FAIL u$s oracle rc"; FAIL=1; continue; }
+  python3 "$LZ" --raw "$WORK/u$s.bin" "$WORK/u$s.got.rav" 2>"$WORK/u$s.err" || { echo "FAIL u$s impl rc: $(head -1 "$WORK/u$s.err")"; FAIL=1; continue; }
+  if cmp -s "$WORK/u$s.got.rav" "$WORK/u$s.ora.rav"; then
+    echo "FAIL u$s: unexpectedly identical (gap closed? update battery)"; FAIL=1
   else
-    chk "lz-u$s" str "ERROR" "0"
+    if python3 "$ROOT/src/ravframe.py" "$WORK/u$s.got.rav" "$s" >/dev/null 2>&1; then
+      echo "GAP-DOCUMENTED u$s: impl valid-stored, oracle-divergent (general grammar out of scope)"; GAP=$((GAP+1))
+    else echo "FAIL u$s: impl output not even frame-valid"; FAIL=1; fi
   fi
 done
 echo "== real-file cells (stored paths, byte-compare) =="
