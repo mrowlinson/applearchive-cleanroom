@@ -681,28 +681,46 @@ static void u512_mod(const u512 *x, const u256 *m, u256 *rem) {
 static void u512_from_u256(u512 *r, const u256 *a) {
     memset(r, 0, sizeof *r); memcpy(r->v, a->v, 32);
 }
+/* CT helpers (fx5): fixed-loop mask arithmetic, no secret-dependent
+ * branch. Mask convention: 0xFFFFFFFFu = true, 0 = false. */
+static uint32_t ct_nz_mask_u32(uint32_t d) { /* ~0 iff d != 0 */
+    return 0u - ((d | (0u - d)) >> 31);
+}
+static uint32_t ct_eq_u256_mask(const u256 *a, const u256 *b) {
+    uint32_t d = 0;
+    for (int i = 0; i < 8; i++) d |= a->v[i] ^ b->v[i];
+    return ~ct_nz_mask_u32(d);
+}
+static uint32_t ct_iszero_u256_mask(const u256 *a) {
+    uint32_t d = 0;
+    for (int i = 0; i < 8; i++) d |= a->v[i];
+    return ~ct_nz_mask_u32(d);
+}
+static void ct_select_u256(u256 *r, uint32_t mask, const u256 *a,
+                           const u256 *b) { /* mask ? a : b */
+    for (int i = 0; i < 8; i++)
+        r->v[i] = (a->v[i] & mask) | (b->v[i] & ~mask);
+}
+/* CT (fx5): both candidate results always computed, mask-selected.
+ * Result-identical to the former branchy forms (r7ec CT-9). */
 static void mod_add(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
-    u256 t; uint32_t cy, _bw; /* _bw: borrow out discarded */
+    u256 t, tsub, tadd; uint32_t cy, bw, _bw;
     u256_add_raw(&t, a, b, &cy);
-    if (!cy) {
-        /* s = t < 2^256: subtract m iff t >= m. */
-        if (u256_cmp(&t, m) < 0) { *r = t; return; }
-        u256_sub_raw(&t, &t, m, &_bw);
-        *r = t; return;
-    }
-    /* cy==1: s = t+2^256 > m always; r = s-m = t+(2^256-m),
-     * single wrapped add (both t>=m and t<m sub-cases exact). */
+    /* !cy && t>=m (bw==0 after sub): tsub. cy: s-m = t+(2^256-m). */
+    u256_sub_raw(&tsub, &t, m, &bw);
     {
         u256 neg, z; memset(&z, 0, sizeof z);
         u256_sub_raw(&neg, &z, m, &_bw);
-        u256_add_raw(r, &t, &neg, &cy);
+        u256_add_raw(&tadd, &t, &neg, &_bw);
     }
+    ct_select_u256(r, 0u - (bw ^ 1u), &tsub, &t);
+    ct_select_u256(r, 0u - cy, &tadd, r);
 }
 static void mod_sub(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
-    u256 t; uint32_t bw;
+    u256 t, tadd; uint32_t bw, _cy;
     u256_sub_raw(&t, a, b, &bw);
-    if (!bw) { *r = t; return; }
-    uint32_t _cy; /* carry out discarded */ u256_add_raw(r, &t, m, &_cy);
+    u256_add_raw(&tadd, &t, m, &_cy);
+    ct_select_u256(r, 0u - bw, &tadd, &t);
 }
 static u256 P256_P, P256_N; /* moduli globals (values set by p256_init) */
 /* Montgomery REDC, standard representation in/out, R = 2^256.
@@ -723,11 +741,14 @@ static u256 P256_P, P256_N; /* moduli globals (values set by p256_init) */
  * kernels; per-kernel TOM/MULREDC/FROMMONT macros supply the limb
  * operations. Bodies are op-identical to the former hand-written
  * pair (both kernels kept per the S3 FORCE_SCALAR proof). */
+/* fx5 CT-7: tomont(b) always computed; mask-select reuses am on
+ * a==b (same value, no square-skip branch on secret operands). */
 #define MONT_MUL_COMMON(TOM, MULREDC, FROMMONT) \
     do { \
         u256 am, bm, t; \
         TOM(&am, a); \
-        if (!u256_cmp(a, b)) bm = am; else TOM(&bm, b); \
+        TOM(&bm, b); \
+        ct_select_u256(&bm, ct_eq_u256_mask(a, b), &am, &bm); \
         MULREDC(&t, &am, &bm); \
         FROMMONT(r, &t); \
     } while (0)
@@ -775,25 +796,27 @@ static void redc64(uint64_t r[4], const uint64_t x[9], const uint64_t m[4],
             unsigned __int128 s = (unsigned __int128)u * m[j] + t[i + j] + c;
             t[i + j] = (uint64_t)s; c = s >> 64;
         }
-        for (int k = i + 4; c && k < 9; k++) {
+        /* fx5 CT: fixed trip count (carry propagates through zeros). */
+        for (int k = i + 4; k < 9; k++) {
             unsigned __int128 s = (unsigned __int128)t[k] + c;
             t[k] = (uint64_t)s; c = s >> 64;
         }
     }
-    int ge = (t[8] != 0);
-    if (!ge) {
-        ge = 1;
-        for (int i = 3; i >= 0; i--)
-            if (t[4 + i] != m[i]) { ge = t[4 + i] > m[i]; break; }
-    }
-    if (ge) {
+    /* fx5 CT-8: always subtract, mask-select. ge iff t[8]!=0 or
+     * hi>=m; hi>=m iff final borrow of hi-m is 0. */
+    {
+        uint64_t subr[4];
         unsigned __int128 borrow = 0;
         for (int i = 0; i < 4; i++) {
             unsigned __int128 sub = (unsigned __int128)m[i] + borrow;
-            r[i] = t[4 + i] - (uint64_t)sub;
+            subr[i] = t[4 + i] - (uint64_t)sub;
             borrow = (unsigned __int128)t[4 + i] < sub ? 1 : 0;
         }
-    } else memcpy(r, t + 4, 4 * sizeof(uint64_t));
+        uint64_t nz8 = (t[8] | (0ULL - t[8])) >> 63;
+        uint64_t mask = 0ULL - (nz8 | (uint64_t)(borrow == 0));
+        for (int i = 0; i < 4; i++)
+            r[i] = (subr[i] & mask) | (t[4 + i] & ~mask);
+    }
 }
 static void mont_tomont64(u256 *r, const u256 *a, const uint64_t R2[4],
                           const uint64_t m64[4], uint64_t mp) {
@@ -849,23 +872,25 @@ static void mont_redc(u256 *r, const u512 *x, const u256 *m, uint32_t mprime) {
             uint64_t tt = (uint64_t)t[i+j] + (uint64_t)u * m->v[j] + c;
             t[i+j] = (uint32_t)tt; c = tt >> 32;
         }
-        for (int k = i + 8; c && k < 18; k++) {
+        /* fx5 CT: fixed trip count (carry propagates through zeros). */
+        for (int k = i + 8; k < 18; k++) {
             uint64_t tt = (uint64_t)t[k] + c;
             t[k] = (uint32_t)tt; c = tt >> 32;
         }
     }
     uint32_t rr[9]; for (int i = 0; i < 9; i++) rr[i] = t[8+i];
-    int ge;
-    if (rr[8]) ge = 1;
-    else { u256 tmp; for (int i = 0; i < 8; i++) tmp.v[i] = rr[i]; ge = u256_cmp(&tmp, m) >= 0; }
-    if (ge) {
-        uint64_t c = 0;
+    /* fx5 CT-8 twin: always subtract, mask-select (see redc64). */
+    {
+        uint32_t subr[8]; uint64_t c = 0;
         for (int i = 0; i < 8; i++) {
             uint64_t tt = (uint64_t)rr[i] - m->v[i] - c;
-            rr[i] = (uint32_t)tt; c = (tt >> 63) & 1;
+            subr[i] = (uint32_t)tt; c = (tt >> 63) & 1;
         }
+        uint32_t nz8 = (rr[8] | (0u - rr[8])) >> 31;
+        uint32_t mask = 0u - (nz8 | (uint32_t)(c == 0));
+        for (int i = 0; i < 8; i++)
+            r->v[i] = (subr[i] & mask) | (rr[i] & ~mask);
     }
-    for (int i = 0; i < 8; i++) r->v[i] = rr[i];
 }
 static void mont_tomont(u256 *r, const u256 *a, const uint32_t R2[8],
                         const u256 *m, uint32_t mprime) {
@@ -904,11 +929,11 @@ static void mod_mul(u256 *r, const u256 *a, const u256 *b, const u256 *m) {
                is_p ? MONT_MP_P32 : MONT_MP_N32);
 #endif
 }
-/* NOT constant-time: branches on secret exponent bits (A4-05).
- * Threat model: local timing attacker measuring scalar operations
- * (ECDSA nonce k via mod_inv, ECDH d via pt_mul). Accepted for this
- * parity CLI (documented at every site); constant-time selection
- * would change the power/curve kernels wholesale. */
+/* fx5 audit: exponent e is PUBLIC at every caller (mod_inv passes
+ * only m-2 constants), so the bit test below branches on a public
+ * constant, never on secret base a (sign k^-1). Fixed 256 iterations;
+ * mod_mul kernels are branchless on operand values (fx5 CT field
+ * ops), so timing is secret-independent given public e. */
 static void mod_pow(u256 *r, const u256 *a, const u256 *e, const u256 *m) {
     u256 base = *a, one = u256_from_u64(1);
     u256 acc = one;
@@ -945,6 +970,13 @@ static void pt_inf(jpt *p) { memset(p, 0, sizeof *p); }
 static void pt_set_aff(jpt *r, const u256 *x, const u256 *y) {
     r->x = *x; r->y = *y; memset(&r->z, 0, sizeof r->z); r->z.v[0] = 1;
 }
+/* fx5: mask ? a : b componentwise (alias r==a/b safe per limb). */
+static void ct_select_jpt(jpt *r, uint32_t mask, const jpt *a,
+                          const jpt *b) {
+    ct_select_u256(&r->x, mask, &a->x, &b->x);
+    ct_select_u256(&r->y, mask, &a->y, &b->y);
+    ct_select_u256(&r->z, mask, &a->z, &b->z);
+}
 static void pt_dbl(const jpt *p, jpt *r) { /* a=-3 Jacobian doubling */
     /* One op per line; X3/Y3/Z3 temps make the commit alias-safe
      * (r may alias p). pt_add follows the same convention. */
@@ -979,7 +1011,9 @@ static void pt_dbl(const jpt *p, jpt *r) { /* a=-3 Jacobian doubling */
     mod_add(&Z3, &Z3, &Z3, &P256_P);
     r->x = X3; r->y = Y3; r->z = Z3; /* alias-safe commit */
 }
-static void pt_add(const jpt *a, const jpt *b, jpt *r) { /* generic add */
+/* fx5: pt_add/pt_dbl retained as public-input helpers (harness
+ * probes); secret scalarmult paths use pt_add_ct/pt_dbl_ct below. */
+static __attribute__((unused)) void pt_add(const jpt *a, const jpt *b, jpt *r) { /* generic add */
     if (pt_isinf(a)) { *r = *b; return; }
     if (pt_isinf(b)) { *r = *a; return; }
     u256 Z1Z1, Z2Z2, U1, U2, S1, S2, H, I, J, Rv, V, T, X3, Y3, Z3;
@@ -1017,29 +1051,128 @@ static void pt_add(const jpt *a, const jpt *b, jpt *r) { /* generic add */
     mod_mul(&Z3, &T, &H, &P256_P);
     r->x = X3; r->y = Y3; r->z = Z3; /* alias-safe commit */
 }
-/* NOT constant-time: branches on secret scalar bits (A4-05,
- * threat model at mod_pow above).
- * 4-bit fixed-window L-to-R: precompute T[d]=d*p (d=1..15, chain of
- * pt_add; T[0] unused), then per nibble 4 doublings + at most 1 add
- * (~60 adds vs ~128 for bit-serial). Result identical to bit-serial
- * k*p for all p/k incl. p=inf, k=0, small-order p (chain pt_adds
- * degenerate correctly through pt_dbl/pt_inf). Alias-safe: r may
- * alias p (table copies p first; result committed at end). */
+/* fx5 CT doubling: raw a=-3 formulas unconditionally (body of pt_dbl
+ * minus inf/y==0 exits). On inf (0,0,0) raw yields (0,0,0); on y==0
+ * raw yields z3==0 with nonzero x3/y3 (pseudo-inf, discarded by the
+ * wrapper select). Alias-safe like pt_dbl. */
+static void pt_dbl_raw(const jpt *p, jpt *r) {
+    u256 XX, YY, YYYY, ZZ, S, M, T, E, X3, Y3, Z3;
+    mod_mul(&XX, &p->x, &p->x, &P256_P);
+    mod_mul(&YY, &p->y, &p->y, &P256_P);
+    mod_mul(&YYYY, &YY, &YY, &P256_P);
+    mod_mul(&ZZ, &p->z, &p->z, &P256_P);
+    mod_add(&S, &p->x, &YY, &P256_P);
+    mod_mul(&S, &S, &S, &P256_P);
+    mod_sub(&S, &S, &XX, &P256_P); mod_sub(&S, &S, &YYYY, &P256_P);
+    mod_add(&S, &S, &S, &P256_P);
+    mod_mul(&M, &ZZ, &ZZ, &P256_P);
+    mod_sub(&T, &XX, &M, &P256_P);
+    mod_add(&M, &T, &T, &P256_P);
+    mod_add(&M, &M, &T, &P256_P);
+    mod_mul(&E, &M, &M, &P256_P);
+    mod_sub(&E, &E, &S, &P256_P);
+    mod_sub(&E, &E, &S, &P256_P);
+    X3 = E;
+    mod_sub(&T, &S, &E, &P256_P);
+    mod_mul(&T, &M, &T, &P256_P);
+    u256 e8;
+    mod_add(&e8, &YYYY, &YYYY, &P256_P);
+    mod_add(&e8, &e8, &e8, &P256_P);
+    mod_add(&e8, &e8, &e8, &P256_P);
+    mod_sub(&Y3, &T, &e8, &P256_P);
+    mod_mul(&Z3, &p->y, &p->z, &P256_P);
+    mod_add(&Z3, &Z3, &Z3, &P256_P);
+    r->x = X3; r->y = Y3; r->z = Z3;
+}
+/* fx5 CT-4: branchless pt_dbl. Canonical inf selected when z==0 or
+ * y==0 (matches pt_dbl results exactly, incl. canonical (0,0,0)). */
+static void pt_dbl_ct(const jpt *p, jpt *r) {
+    jpt t, inf;
+    pt_dbl_raw(p, &t);
+    pt_inf(&inf);
+    uint32_t mask = ct_iszero_u256_mask(&p->z) | ct_iszero_u256_mask(&p->y);
+    ct_select_jpt(r, mask, &inf, &t);
+}
+/* fx5 CT-5/CT-6: branchless complete add via candidate selects.
+ * Generic formulas always run (field ops total; H==0 gives z3==0
+ * pseudo-result, discarded). Select order: eq-case (dbl/inf) first,
+ * inf-operand cases last so a==inf,b valid picks b even though
+ * U1==U2==0/S1==S2==0 there. Result equals pt_add exactly on every
+ * input pair (canonical inf included). Alias-safe (r may alias a/b:
+ * all reads finish via local res before the commit). */
+static void pt_add_ct(const jpt *a, const jpt *b, jpt *r) {
+    u256 Z1Z1, Z2Z2, U1, U2, S1, S2, H, I, J, Rv, V, T, SJ, X3, Y3, Z3;
+    mod_mul(&Z1Z1, &a->z, &a->z, &P256_P);
+    mod_mul(&Z2Z2, &b->z, &b->z, &P256_P);
+    mod_mul(&U1, &a->x, &Z2Z2, &P256_P);
+    mod_mul(&T, &b->z, &Z2Z2, &P256_P);
+    mod_mul(&S1, &a->y, &T, &P256_P);
+    mod_mul(&U2, &b->x, &Z1Z1, &P256_P);
+    mod_mul(&T, &a->z, &Z1Z1, &P256_P);
+    mod_mul(&S2, &b->y, &T, &P256_P);
+    mod_sub(&H, &U2, &U1, &P256_P);
+    mod_add(&I, &H, &H, &P256_P);
+    mod_mul(&I, &I, &I, &P256_P);
+    mod_mul(&J, &H, &I, &P256_P);
+    mod_sub(&Rv, &S2, &S1, &P256_P);
+    mod_add(&Rv, &Rv, &Rv, &P256_P);
+    mod_mul(&V, &U1, &I, &P256_P);
+    mod_mul(&X3, &Rv, &Rv, &P256_P);
+    mod_sub(&X3, &X3, &J, &P256_P);
+    mod_sub(&X3, &X3, &V, &P256_P); mod_sub(&X3, &X3, &V, &P256_P);
+    mod_sub(&T, &V, &X3, &P256_P);
+    mod_mul(&T, &Rv, &T, &P256_P);
+    mod_mul(&SJ, &S1, &J, &P256_P);
+    mod_add(&SJ, &SJ, &SJ, &P256_P);
+    mod_sub(&Y3, &T, &SJ, &P256_P);
+    mod_add(&T, &a->z, &b->z, &P256_P);
+    mod_mul(&T, &T, &T, &P256_P);
+    mod_sub(&T, &T, &Z1Z1, &P256_P);
+    mod_sub(&T, &T, &Z2Z2, &P256_P);
+    mod_mul(&Z3, &T, &H, &P256_P);
+    jpt res, dbl, inf;
+    res.x = X3; res.y = Y3; res.z = Z3;
+    pt_dbl_ct(a, &dbl);
+    pt_inf(&inf);
+    uint32_t ueq = ct_eq_u256_mask(&U1, &U2);
+    uint32_t seq = ct_eq_u256_mask(&S1, &S2);
+    ct_select_jpt(&res, ueq & seq, &dbl, &res);
+    ct_select_jpt(&res, ueq & ~seq, &inf, &res);
+    ct_select_jpt(&res, ct_iszero_u256_mask(&a->z), b, &res);
+    ct_select_jpt(&res, ct_iszero_u256_mask(&b->z), a, &res);
+    *r = res;
+}
+/* fx5 CT scalar mult (secret k at every caller: sign nonce, ECDH d,
+ * ephemeral epriv, priv->pub d; base p is public G/peer-Q at all
+ * callers, table chain is pt_add_ct regardless). Fixed schedule: 64
+ * windows x (4 pt_dbl_ct + 1 pt_add_ct), digit selected over ALL 16
+ * table entries by mask in fixed order (no secret-indexed load, no
+ * secret branch/loop trip). T[0]=inf so digit 0 adds inf (no-op).
+ * No early exit: k=0 -> inf, p=inf -> all-inf table -> inf, exactly
+ * the former results for all p/k (raw 256-bit scalar, no mod-n
+ * reduction, as before; caller range rejects unchanged). Affine
+ * results bit-identical; Jacobian path identical when digit != 0.
+ * Alias-safe: r may alias p (table copies p first). */
 static void pt_mul(const jpt *p, const u256 *k, jpt *r) {
-    if (pt_isinf(p) || u256_iszero(k)) { pt_inf(r); return; }
     jpt T[16];
+    pt_inf(&T[0]);
     T[1] = *p;
-    for (int d = 2; d < 16; d++) pt_add(&T[d - 1], p, &T[d]);
+    for (int d = 2; d < 16; d++) pt_add_ct(&T[d - 1], p, &T[d]);
     jpt acc; pt_inf(&acc);
     for (int w = 63; w >= 0; w--) {
-        int d = 0;
+        uint32_t d = 0;
         for (int b = 0; b < 4; b++) {
             int bit = 4 * w + b;
-            d |= (int)((k->v[bit >> 5] >> (bit & 31)) & 1u) << b;
+            d |= (uint32_t)((k->v[bit >> 5] >> (bit & 31)) & 1u) << b;
         }
-        pt_dbl(&acc, &acc); pt_dbl(&acc, &acc);
-        pt_dbl(&acc, &acc); pt_dbl(&acc, &acc);
-        if (d) { jpt t; pt_add(&acc, &T[d], &t); acc = t; }
+        jpt sel; pt_inf(&sel);
+        for (int j = 0; j < 16; j++) {
+            uint32_t m = ~ct_nz_mask_u32(d ^ (uint32_t)j);
+            ct_select_jpt(&sel, m, &T[j], &sel);
+        }
+        pt_dbl_ct(&acc, &acc); pt_dbl_ct(&acc, &acc);
+        pt_dbl_ct(&acc, &acc); pt_dbl_ct(&acc, &acc);
+        jpt t; pt_add_ct(&acc, &sel, &t); acc = t;
     }
     *r = acc;
 }
@@ -1051,31 +1184,34 @@ static void mod_inv(u256 *r, const u256 *a, const u256 *m,
 static void pt_zinv(const jpt *p, u256 *zi) {
     mod_inv(zi, &p->z, &P256_P, &P256_P_MINUS_2);
 }
-/* -1 on infinity (z==0); x/y untouched then. Caller must have
- * p256_init() names P256_P_MINUS_2 ready (all entry points do). */
+/* -1 on infinity (z==0); x/y then zeroed (callers check rc first;
+ * formerly untouched). fx5 CT: Fermat path always runs (z==0 gives
+ * zi==0, no hang), affine-direct values mask-selected when z==1, so
+ * no z==1 shortcut timing on secret-derived Jacobians. The rc
+ * branch on inf remains (public error outcome, fixed schedule). */
 static int pt_to_aff(const jpt *p, u256 *x, u256 *y) {
-    if (pt_isinf(p)) return -1;
     u256 one = u256_from_u64(1);
-    if (!u256_cmp(&p->z, &one)) { *x = p->x; *y = p->y; return 0; } /* affine */
-    u256 zi, z2; /* z^-1 via Fermat; z^2 */
+    u256 zi, z2, cx, cy;
     pt_zinv(p, &zi);
     mod_mul(&z2, &zi, &zi, &P256_P);
-    mod_mul(x, &p->x, &z2, &P256_P);
+    mod_mul(&cx, &p->x, &z2, &P256_P);
     mod_mul(&z2, &z2, &zi, &P256_P);
-    mod_mul(y, &p->y, &z2, &P256_P);
-    return 0;
+    mod_mul(&cy, &p->y, &z2, &P256_P);
+    uint32_t aff = ct_eq_u256_mask(&p->z, &one);
+    ct_select_u256(x, aff, &p->x, &cx);
+    ct_select_u256(y, aff, &p->y, &cy);
+    return ct_iszero_u256_mask(&p->z) ? -1 : 0;
 }
-/* x-only affine (ECDH). A4-21: -1 on infinity (x untouched);
- * was void with unchecked z=0 silently yielding x=0. */
+/* x-only affine (ECDH). A4-21: -1 on infinity (x zeroed, rc checked);
+ * fx5 CT schedule as pt_to_aff above. */
 static int pt_to_x(const jpt *p, u256 *x) {
-    if (pt_isinf(p)) return -1;
     u256 one = u256_from_u64(1);
-    if (!u256_cmp(&p->z, &one)) { *x = p->x; return 0; }
-    u256 zi, z2;
+    u256 zi, z2, cx;
     pt_zinv(p, &zi);
     mod_mul(&z2, &zi, &zi, &P256_P);
-    mod_mul(x, &p->x, &z2, &P256_P);
-    return 0;
+    mod_mul(&cx, &p->x, &z2, &P256_P);
+    ct_select_u256(x, ct_eq_u256_mask(&p->z, &one), &p->x, &cx);
+    return ct_iszero_u256_mask(&p->z) ? -1 : 0;
 }
 static int pt_oncurve(const u256 *x, const u256 *y) {
     u256 l, r, t, three;
@@ -1088,16 +1224,27 @@ static int pt_oncurve(const u256 *x, const u256 *y) {
 }
 
 /* ---- Shamir simultaneous mul: u*G + v*Q (FIPS 186-4 verify, own) ---- */
-/* NOT constant-time: branches on secret scalar bits (A4-05). */
+/* fx5 CT: sole caller ecdsa_verify passes PUBLIC u1/u2 (hash+signature
+ * derived) and public Q, so the former variable-time form leaked no
+ * secret (r7ec P4). CT anyway per brief allowance: fixed 256
+ * iterations, mask-select over all 4 entries, always add, so no
+ * secret-indexed load exists even under a future secret caller.
+ * Results identical incl. inf entries (T[3]=inf when Q==-G). */
 static void pt_mul2(const u256 *u, const jpt *G,
                     const u256 *v, const jpt *Q, jpt *r) {
-    jpt T[4]; pt_inf(&T[0]); T[1] = *Q; T[2] = *G; pt_add(G, Q, &T[3]);
+    jpt T[4]; pt_inf(&T[0]); T[1] = *Q; T[2] = *G; pt_add_ct(G, Q, &T[3]);
     jpt acc; pt_inf(&acc);
     for (int bit = 255; bit >= 0; bit--) {
-        pt_dbl(&acc, &acc);
-        int ui = (u->v[bit >> 5] >> (bit & 31)) & 1u;
-        int vi = (v->v[bit >> 5] >> (bit & 31)) & 1u;
-        if (ui | vi) { jpt t; pt_add(&acc, &T[(ui << 1) | vi], &t); acc = t; }
+        uint32_t ui = (u->v[bit >> 5] >> (bit & 31)) & 1u;
+        uint32_t vi = (v->v[bit >> 5] >> (bit & 31)) & 1u;
+        uint32_t idx = (ui << 1) | vi;
+        jpt sel; pt_inf(&sel);
+        for (int j = 0; j < 4; j++) {
+            uint32_t m = ~ct_nz_mask_u32(idx ^ (uint32_t)j);
+            ct_select_jpt(&sel, m, &T[j], &sel);
+        }
+        pt_dbl_ct(&acc, &acc);
+        jpt t; pt_add_ct(&acc, &sel, &t); acc = t;
     }
     *r = acc;
 }
@@ -1201,7 +1348,7 @@ static int ec_parse(const uint8_t *pem, size_t pemn, const char *name,
             u256 one = u256_from_u64(1);
             if (u256_cmp(&d, &one) >= 0 && u256_cmp(&d, &P256_N) < 0) {
                 *priv = d; ok = 1;
-                if (pub) { /* priv->pub via variable-time scalar mult */
+                if (pub) { /* priv->pub via pt_mul (fx5 CT) */
                     jpt G, R; pt_set_aff(&G, &P256_GX, &P256_GY);
                     pt_mul(&G, &d, &R);
                     *pub = R; /* Jacobian retained; affine in pt_to_aff */
