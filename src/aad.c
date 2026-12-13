@@ -2020,6 +2020,24 @@ static int repl_add(Repl *repl, const char *prefix, size_t plen) {
     repl->n++;
     return 0;
 }
+/* fx15fs A10-1: a D entry replacing the blocked occupant clears
+ * that prefix's repl taint, so later children extract (oracle:
+ * F a/b blocked rc1-fail1; D a replaces; F a/c extracts; final
+ * rc1 1 fail). Exact-prefix removal only. */
+static void repl_remove(Repl *repl, const char *prefix, size_t plen) {
+    if (!repl) return;
+    for (size_t i = 0; i < repl->n; i++) {
+        if (repl->ln[i] == plen && !memcmp(repl->s[i], prefix, plen)) {
+            repl->n--;
+            if (i != repl->n) {
+                memcpy(repl->s[i], repl->s[repl->n],
+                       sizeof repl->s[i]);
+                repl->ln[i] = repl->ln[repl->n];
+            }
+            return;
+        }
+    }
+}
 /* R03: verified-dir prefix cache (never a replaced prefix).
  * A2-08: open-addressing hash index over the entries (first
  * version was a linear scan per component lookup, plus a
@@ -2149,7 +2167,8 @@ static void pc_insert(PCache *c, const char *prefix, size_t plen,
  * occupant is unlinked+replaced with a real dir and CACHED as
  * verified (no repl taint: children then extract normally, oracle
  * E12/E12b rc0). Used for explicit D targets and the caller root. */
-static int mkone_dir(char *prefix, size_t plen, PCache *cache) {
+static int mkone_dir(char *prefix, size_t plen, PCache *cache,
+                     Repl *repl) {
     struct stat st;
     assert(strlen(prefix) == plen);
     if (pc_lookup(cache, prefix, plen)) return 0;
@@ -2168,6 +2187,7 @@ static int mkone_dir(char *prefix, size_t plen, PCache *cache) {
             struct stat st2;
             if (!lstat(prefix, &st2)) {
                 if (!S_ISDIR(st2.st_mode)) return -1;
+                repl_remove(repl, prefix, plen);
                 pc_insert(cache, prefix, plen, NULL);
                 return 0;
             }
@@ -2175,11 +2195,13 @@ static int mkone_dir(char *prefix, size_t plen, PCache *cache) {
         if (mkdir(prefix, 0755)) {
             if (errno == EEXIST && !lstat(prefix, &st) &&
                 S_ISDIR(st.st_mode)) {
+                repl_remove(repl, prefix, plen);
                 pc_insert(cache, prefix, plen, NULL);
                 return 0;
             }
             return -1;
         }
+        repl_remove(repl, prefix, plen);
         pc_insert(cache, prefix, plen, NULL);
         return 0;
     }
@@ -2204,7 +2226,7 @@ static int mkone_parent(char *prefix, size_t plen, Repl *repl,
     struct stat st;
     assert(strlen(prefix) == plen);
     if (pc_lookup(cache, prefix, plen)) return 0;
-    if (plen <= rootlen) return mkone_dir(prefix, plen, cache);
+    if (plen <= rootlen) return mkone_dir(prefix, plen, cache, repl);
     if (!lstat(prefix, &st)) {
         if (S_ISDIR(st.st_mode)) {
             pc_insert(cache, prefix, plen, repl);
@@ -2235,12 +2257,12 @@ static int mkdirs_root(const char *path, PCache *cache) {
     for (i = 1; i < n; i++) {
         if (tmp[i] == '/') {
             tmp[i] = 0;
-            int r = mkone_dir(tmp, i, cache);
+            int r = mkone_dir(tmp, i, cache, NULL);
             tmp[i] = '/';
             if (r) return -1;
         }
     }
-    return mkone_dir(tmp, n, cache);
+    return mkone_dir(tmp, n, cache, NULL);
 }
 static int mkdirs_parent(const char *path, Repl *repl, PCache *cache,
                          size_t rootlen) {
@@ -2737,7 +2759,17 @@ static void extract_flush_fsts(const Item *items, const size_t *fsts,
  * pre-existing EISDIR path). Pre-planted occupants are never in
  * the table, so their replace semantics are unchanged. */
 typedef struct { uint32_t off; uint32_t len; char kind; } SeenEnt;
-typedef struct { SeenEnt *tab; size_t cap; size_t n; } Seen;
+/* fx15fs A1: inode-keyed mirror of the byte table (dev+ino ->
+ * kind of the FIRST archive-created occupant). Oracle's dup
+ * registry is fs-folded: a case/NFC-variant path resolving (via
+ * lstat) to a registered archive-created inode is a seen-kind
+ * dup, while a planted occupant (never registered) still
+ * replaces (E12b). Separate hash table: byte-table growth
+ * rehashes SeenEnt positions, so inode entries hold their own
+ * dev/ino/kind copies. */
+typedef struct { dev_t dev; ino_t ino; char kind; } SeenInoEnt;
+typedef struct { SeenEnt *tab; size_t cap; size_t n;
+                 SeenInoEnt *itab; size_t icap; } Seen;
 static int seen_find(const Seen *sn, const char *arena,
                      const char *target, size_t tlen, char *kind_out) {
     if (!sn->tab || !sn->cap) return 0;
@@ -2769,6 +2801,7 @@ static int seen_grow(Seen *sn, const char *arena) {
     sn->cap = nc;
     return 0;
 }
+static int seen_ino_insert(Seen *sn, dev_t dev, ino_t ino, char kind);
 static int seen_register(Seen *sn, char **parena, size_t *pa_len,
                          size_t *pa_cap, const char *target, size_t tlen,
                          char kind) {
@@ -2787,7 +2820,76 @@ static int seen_register(Seen *sn, char **parena, size_t *pa_len,
     sn->tab[s].len = (uint32_t)tlen;
     sn->tab[s].kind = kind;
     sn->n++;
+    /* fx15fs A1: capture dev+ino of the just-created occupant
+     * (all callers register after create). lstat failure keeps
+     * the byte entry only (fallback = pre-fx15fs behavior). */
+    {
+        struct stat st;
+        if (!lstat(target, &st))
+            (void)seen_ino_insert(sn, st.st_dev, st.st_ino, kind);
+    }
     return 0;
+}
+static size_t seen_ino_hash(dev_t dev, ino_t ino) {
+    uint64_t h = 1469598103934665603ull;
+    uint64_t d = (uint64_t)dev, i = (uint64_t)ino;
+    for (int k = 0; k < 8; k++) { h ^= (d >> (k * 8)) & 0xffu; h *= 1099511628211ull; }
+    for (int k = 0; k < 8; k++) { h ^= (i >> (k * 8)) & 0xffu; h *= 1099511628211ull; }
+    return (size_t)h;
+}
+static int seen_ino_find_tab(const Seen *sn, dev_t dev, ino_t ino,
+                             char *kind_out) {
+    if (!sn->itab || !sn->icap) return 0;
+    size_t mask = sn->icap - 1;
+    size_t s = seen_ino_hash(dev, ino) & mask;
+    while (sn->itab[s].kind) {
+        if (sn->itab[s].dev == dev && sn->itab[s].ino == ino) {
+            *kind_out = sn->itab[s].kind;
+            return 1;
+        }
+        s = (s + 1) & mask;
+    }
+    return 0;
+}
+static int seen_ino_insert(Seen *sn, dev_t dev, ino_t ino, char kind) {
+    char prev;
+    if (ino == 0) return 0; /* no inode: byte-key fallback only */
+    if (seen_ino_find_tab(sn, dev, ino, &prev)) return 0; /* first wins */
+    if (!sn->icap || sn->n * 10 > sn->icap * 7) {
+        /* inode count tracks byte registrations (an over-count
+         * only grows the table early; dedup keeps it sparse) */
+        size_t nc = sn->icap ? sn->icap * 2 : 64;
+        SeenInoEnt *nt = (SeenInoEnt *)calloc(nc, sizeof *nt);
+        if (!nt) return -1;
+        size_t mask = nc - 1;
+        for (size_t i = 0; i < sn->icap; i++) {
+            size_t s;
+            if (!sn->itab[i].kind) continue;
+            s = seen_ino_hash(sn->itab[i].dev, sn->itab[i].ino) & mask;
+            while (nt[s].kind) s = (s + 1) & mask;
+            nt[s] = sn->itab[i];
+        }
+        free(sn->itab);
+        sn->itab = nt;
+        sn->icap = nc;
+    }
+    size_t mask = sn->icap - 1;
+    size_t s = seen_ino_hash(dev, ino) & mask;
+    while (sn->itab[s].kind) s = (s + 1) & mask;
+    sn->itab[s].dev = dev;
+    sn->itab[s].ino = ino;
+    sn->itab[s].kind = kind;
+    return 0;
+}
+/* fx15fs A1: byte-key miss + lstat hit on a registered
+ * archive-created inode => seen-kind dup. lstat failure (not
+ * created yet / blocked parent) is a miss. */
+static int seen_find_inode(const Seen *sn, const char *target,
+                           char *kind_out) {
+    struct stat st;
+    if (!sn->itab || !sn->icap) return 0;
+    if (lstat(target, &st)) return 0;
+    return seen_ino_find_tab(sn, st.st_dev, st.st_ino, kind_out);
 }
 static void abs_path_of(const char *path, char *buf, size_t cap) {
     if (path[0] == '/') {
@@ -2809,6 +2911,16 @@ static void dup_fail(int *hdr, unsigned *fails, unsigned *sfails,
                      size_t rawlen, const char *target) {
     size_t eff = 0;
     while (eff < rawlen && raw[eff]) eff++;
+    /* fx15fs A1-3: oracle dup stanza for a non-ASCII PAT is a
+     * lone "\n" (no Error header, no sfail count; rc still 1).
+     * Probed byte/NFC/NFD-identical and folded alike. */
+    for (size_t i = 0; i < eff; i++) {
+        if (raw[i] >= 0x80) {
+            fputc('\n', stderr);
+            (*fails)++;
+            return;
+        }
+    }
     if (nk == 'D') {
         print_hdr(hdr, 0xc804d800);
         fprintf(stderr, "mkdir failed: %.*s\ncreating fs object: %.*s\n",
@@ -2892,22 +3004,40 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                 }
             }
             if (under_replaced(hpath, repl)) {
-                /* H PATH-side: inline pair (hypothesis; A-027#2
-                 * covers target-side only) */
+                /* H PATH-side (fx15fs A10-4a, probed): pair with
+                 * `invalid 'H' PAT` second line; counts fails
+                 * (rc + hlinks trailer) but NOT sfails (no
+                 * entries-failed trailer from this H alone). */
                 const Entry *hp = items[hlns[i].idx].e_pat;
                 print_hdr(hdr, 0x83058800);
                 fprintf(stderr, "a parent of path is not a directory: "
-                        "%.*s\ninvalid path: %.*s\n",
-                        (int)hp->rawlen, hp->raw,
+                        "%.*s\ninvalid 'H' PAT\n",
                         (int)hp->rawlen, hp->raw);
-                (*fails)++; (*sfails)++; hfailed = 1; continue;
+                (*fails)++; hfailed = 1; continue;
             }
             { /* fx4 cluster C: an archive-created occupant keeps
                * the target (oracle link EEXIST, D9/D10 probes);
                * pre-planted occupants are replaced as before. */
                 char prevk;
                 if (seen_find(seen, *pa_ptr, hpath, strlen(hpath),
-                              &prevk)) {
+                              &prevk) ||
+                    seen_find_inode(seen, hpath, &prevk)) {
+                    /* fx15fs A1-3: non-ASCII PAT H-dup stanza is
+                     * a lone "\n" (no header/trailer/sfail). */
+                    const Entry *hp2 = items[hlns[i].idx].e_pat;
+                    size_t heff = 0;
+                    int hnonasc = 0;
+                    if (hp2) {
+                        while (heff < hp2->rawlen && hp2->raw[heff]) {
+                            if (hp2->raw[heff] >= 0x80) hnonasc = 1;
+                            heff++;
+                        }
+                    }
+                    if (hnonasc) {
+                        fputc('\n', stderr);
+                        (*fails)++;
+                        continue;
+                    }
                     char ab[8192], as[8192];
                     abs_path_of(hpath, ab, sizeof ab);
                     abs_path_of(src, as, sizeof as);
@@ -3051,7 +3181,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
     while (hlc_cap < nalloc * 2 && hlc_cap <= ((size_t)-1) / 2)
         hlc_cap *= 2;
     long *hlc_idx = (long *)calloc(hlc_cap, sizeof *hlc_idx);
-    unsigned fails = 0, sfails = 0;
+    unsigned fails = 0, sfails = 0, nwarn = 0;
     int hdr = 0, dirfail = 0, aborted = 0, shortstop = 0;
     /* phase 1: create everything, forward. aborts stop creation only. */
     for (size_t k = 0; k < nitems && !aborted && !shortstop; k++) {
@@ -3079,6 +3209,18 @@ static int extract(const Item *items, size_t nitems, const char *root,
             fails++; hdr = 1; aborted = 1; break;
         }
         if (!p || p->st != 'P') continue; /* no PAT key: skip */
+        /* fx15fs A9-4: raw PAT length >= 1024 drops the entry
+         * (warn 0xc8147000 accumulated, rc unaffected), evaluated
+         * BEFORE NUL truncation / empty-PAT handling, for known
+         * TYPs (oracle probes: no-NUL >=1024 same; 1023 extracts;
+         * unknown TYPs warn-free). */
+        if (p->rawlen >= 1024 &&
+            (t->num == 'B' || t->num == 'C' || t->num == 'D' ||
+             t->num == 'F' || t->num == 'H' || t->num == 'L' ||
+             t->num == 'P' || t->num == 'S')) {
+            nwarn++;
+            continue;
+        }
         /* fx4 cluster E: PAT effective length stops at first NUL;
          * an all-NUL PAT takes the empty-PAT branch (oracle Z1). */
         size_t pat_eff = 0;
@@ -3132,7 +3274,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
         if (t->num == 'F' || t->num == 'D' || t->num == 'L' ||
             t->num == 'P') {
             char prevk = 0;
-            if (seen_find(&seen, parena, target, tlen, &prevk)) {
+            /* fx15fs A1: byte-key miss falls back to the
+             * inode-keyed registry (fs-folded dup). */
+            if (seen_find(&seen, parena, target, tlen, &prevk) ||
+                seen_find_inode(&seen, target, &prevk)) {
                 int proceed =
                     (prevk == (char)t->num &&
                      (t->num == 'F' || t->num == 'D')) ||
@@ -3285,7 +3430,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
              * occupant with a real dir but does NOT taint repl, so
              * children extract rc0 (oracle E12/E12b); D MOD via
              * phase 3. EEXIST verified by lstat before trust. */
-            if (mkone_dir(target, tlen, &cache)) {
+            if (mkone_dir(target, tlen, &cache, repl)) {
                 FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
@@ -3605,11 +3750,22 @@ static int extract(const Item *items, size_t nitems, const char *root,
     /* phase 3: dirs meta, reverse (children-first); root=outdir in place */
     extract_dirs_meta(items, dirs, ndirs, parena, shortidx, &hdr,
                       &fails, &dirfail);
+    /* fx15fs A9-4: accumulated warnings print once, comma-joined,
+     * only when no Error header was emitted (oracle probes:
+     * warn+error => no Warnings line). Suppressed on abort and
+     * midchain (main owns midchain tails). */
+    if (nwarn && !hdr && !aborted && !midchain) {
+        fprintf(stderr, "Warnings:");
+        for (unsigned wi = 0; wi < nwarn; wi++)
+            fprintf(stderr, "%s0xc8147000", wi ? "," : "");
+        fputc('\n', stderr);
+    }
     if (sfails && !midchain)
         fprintf(stderr, "%u entries failed to extract\n", sfails);
     extract_free_all(files, dirs, scols, fsts, eis, hlcs, hlns, parena,
                      &cache, repl, cfs, hts);
     free(seen.tab);
+    free(seen.itab);
     free(hlc_idx);
     free(nroot);
     return fails ? 1 : 0;

@@ -1250,9 +1250,12 @@ static int je_skipped(const ListParse *lp, int i) {
            !memcmp(lp->je[i].key, "PAT", 3);
 }
 
-/* A8#26: the PAT-P head-field condition, stated once. */
+/* A8#26: the PAT-P head-field condition, stated once.
+ * fx15fs A9-4: raw PAT len >= 1024 drops the PAT field (oracle
+ * JSON list omits PAT for gated entries; text list drops line). */
 static int je_has_pat_p(const ListParse *lp) {
-    return lp->pat_idx >= 0 && lp->je[lp->pat_idx].st == 'P';
+    return lp->pat_idx >= 0 && lp->je[lp->pat_idx].st == 'P' &&
+           lp->je[lp->pat_idx].len < 1024;
 }
 
 /* A8#29: shared grow-or-OOM reserve for the buffered line sink
@@ -1389,6 +1392,10 @@ static void lp_emit(ListParse *lp) {
         return;
     }
     if (!lp->pat_found || lp->oom)
+        return;
+    /* fx15fs A9-4: raw PAT len >= 1024 (pre-NUL-trunc) drops the
+     * text list entry entirely (oracle list=`\n` for A9-4). */
+    if (lp->pat_hasval && lp->pat_len >= 1024)
         return;
     v = lp->pat_hasval ? lp->hdr + lp->pat_off : NULL;
     n = lp->pat_hasval ? lp->pat_len : 0;
