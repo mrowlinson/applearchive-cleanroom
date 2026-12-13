@@ -1047,16 +1047,23 @@ def _encrypt_cmd(a, data):
     symkey, pw, recip_pub, sign_priv = load_key_args(
         a, "recipient_pub", "sign_priv")
     auth = _auth_from_tokens(a.auth_toks or [])
+    # fx3/D5: --fixed-* args are registered only under AAE_TEST_FLAGS
+    # (see main); release namespaces lack the attrs entirely.
+    fixed_salt = getattr(a, "fixed_salt", None)
+    fixed_nmac = getattr(a, "fixed_nmac", None)
+    fixed_smacs = getattr(a, "fixed_smacs", None)
+    fixed_eph = getattr(a, "fixed_eph", None)
+    fixed_pad = getattr(a, "fixed_pad", None)
     out = encrypt_aea(
         data, a.profile, symkey, pw, recip_pub, sign_priv, a.a,
         parse_size(a.b), a.checksum, parse_size(a.padding)
         if a.padding not in ("none", "adaptive") else a.padding,
         auth,
-        parse_key_value(a.fixed_salt) if a.fixed_salt else None,
-        parse_key_value(a.fixed_nmac) if a.fixed_nmac else None,
-        parse_key_value(a.fixed_smacs) if a.fixed_smacs else None,
-        parse_key_value(a.fixed_eph) if a.fixed_eph else None,
-        parse_key_value(a.fixed_pad) if a.fixed_pad else None)
+        parse_key_value(fixed_salt) if fixed_salt else None,
+        parse_key_value(fixed_nmac) if fixed_nmac else None,
+        parse_key_value(fixed_smacs) if fixed_smacs else None,
+        parse_key_value(fixed_eph) if fixed_eph else None,
+        parse_key_value(fixed_pad) if fixed_pad else None)
     _write_output(a.o, out)
     return 0
 
@@ -1103,11 +1110,20 @@ def main(argv):
     e.add_argument("--auth-data", action=_AuthTok, dest="auth_toks", default=None)
     e.add_argument("--auth-data-value", action=_AuthTok, dest="auth_toks", default=None)
     e.add_argument("--auth-data-key", action=_AuthTok, dest="auth_toks", default=None)
-    e.add_argument("--fixed-salt", default=None)  # hex: (test-only determinism)
-    e.add_argument("--fixed-nmac", default=None)  # hex: (test-only)
-    e.add_argument("--fixed-smacs", default=None)  # hex: (test-only)
-    e.add_argument("--fixed-eph", default=None)  # PEM hex: (test-only, profile 3/4)
-    e.add_argument("--fixed-pad", default=None)  # hex: (test-only determinism)
+    # fx3/D5: --fixed-* determinism flags are test-only on both surfaces.
+    # Py has no compile step, so the test flag is the AAE_TEST_FLAGS env
+    # opt-in (Makefile test targets + tests/test_aea_enc.sh export it).
+    # Unset/empty = release: the arguments are never registered, so
+    # argparse rejects --fixed-* rc2 unrecognized (same rc class as the
+    # C release fall-through and the aea-encrypt wrapper) and no usage
+    # or -h text advertises them. Library encrypt_aea(salt=/...) params
+    # are unchanged (module API, not CLI surface).
+    if os.environ.get("AAE_TEST_FLAGS"):
+        e.add_argument("--fixed-salt", default=None)  # hex: (test-only determinism)
+        e.add_argument("--fixed-nmac", default=None)  # hex: (test-only)
+        e.add_argument("--fixed-smacs", default=None)  # hex: (test-only)
+        e.add_argument("--fixed-eph", default=None)  # PEM hex: (test-only, profile 3/4)
+        e.add_argument("--fixed-pad", default=None)  # hex: (test-only determinism)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "id":

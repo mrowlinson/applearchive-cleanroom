@@ -6145,10 +6145,17 @@ static int do_encrypt(int argc, char **argv) {
         else if ((orc = opt_val2(&i, argc, argv, "--auth-data-key", &v)) != 0) { if (opt_missing(orc, "--auth-data-key")) { rc = 2; goto efin; } if (push_strvec(&adK, &nK, &capK, v)) { (void)usage_err("out of memory"); rc = 2; goto efin; } }
         /* B5-16: C fixed-* surface = salt/nmac/smacs only (opt struct
          * has no fixed_pad field); proto-only --fixed-eph/--fixed-pad
-         * determinism flags intentionally absent on the oracle side. */
+         * determinism flags intentionally absent on the oracle side.
+         * fx3/D5: the three branches below exist only in test-flag
+         * builds (-DAAE_TEST_FLAGS, Makefile aae-cli-test / make test /
+         * AAE_TEST_FLAGS=-DAAE_TEST_FLAGS). Release builds fall through
+         * to the unrecognized-arguments rc2 reject, same rc class as
+         * the aea-encrypt wrapper (which never forwards them). */
+#ifdef AAE_TEST_FLAGS
         else if ((orc = opt_val2(&i, argc, argv, "--fixed-salt", &v)) != 0) { if (opt_missing(orc, "--fixed-salt")) { rc = 2; goto efin; } fsalt = v; }
         else if ((orc = opt_val2(&i, argc, argv, "--fixed-nmac", &v)) != 0) { if (opt_missing(orc, "--fixed-nmac")) { rc = 2; goto efin; } fnmac = v; }
         else if ((orc = opt_val2(&i, argc, argv, "--fixed-smacs", &v)) != 0) { if (opt_missing(orc, "--fixed-smacs")) { rc = 2; goto efin; } fsmacs = v; }
+#endif
         else if ((orc = opt_val2(&i, argc, argv, "--threads", &v)) != 0) { if (opt_missing(orc, "--threads")) { rc = 2; goto efin; } thr = v; }
         else { char m[160]; snprintf(m, sizeof m, "unrecognized arguments: %s", argv[i]); (void)usage_err(m); rc = 2; goto efin; }
     }
