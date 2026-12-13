@@ -21,4 +21,12 @@
  * "lzraven: out of memory"). aae prefixes "lzraven unclosed input: ". */
 uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
                                char *err, size_t errcap);
+
+/* fx18 (A13): exact encoder workspace accounting for the aae
+ * thread RAM budget.  lzraven_workspace_bytes(n) = finder
+ * buffers retained for one slice of n bytes (prev/prev2/heads;
+ * fastk seq4/seq2/prevk segment, headsK segment, counters,
+ * map4 entries(n), d3 entries(n) when n <= 16MiB).
+ * Policy documented at the definition in lzravenc.c. */
+size_t lzraven_workspace_bytes(size_t n);
 #endif

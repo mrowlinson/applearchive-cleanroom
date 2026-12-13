@@ -1322,6 +1322,18 @@ static uint64_t mem_budget_bytes(void) {
 }
 
 static uint64_t per_job_bytes(alg_kind ak, size_t blocksize) {
+    /* fx18 (A13): lzraven's fx12 fastk finder buffers (seq4/
+     * seq2/prevk/map4/d3 per slice) postdate the A/B
+     * coefficients, so its per-job cost is the exact retained
+     * encoder workspace for one blocksize slice
+     * (lzraven_workspace_bytes) plus the slot in+payload
+     * copies and a 16MiB per-frame transient allowance (dp/
+     * back/token/op buffers; the arena reserve is mmap-backed
+     * and charged at touched pages in practice -- see lane
+     * report for measured peaks vs this nominal charge). */
+    if (ak == ALG_LZRAVEN)
+        return (uint64_t)lzraven_workspace_bytes(blocksize) +
+               2 * (uint64_t)blocksize + ((uint64_t)16 << 20);
     return (kAlgDescs[ak].a_mib << 20) +
            (kAlgDescs[ak].b_tenths * (uint64_t)blocksize) / 10;
 }
@@ -1643,11 +1655,18 @@ static void *stream_worker(void *arg) {
     pthread_mutex_lock(&st->mu);
     for (;;) {
         if (st->eof && st->ready_idx >= st->dispatched) break;
-        /* Refusal algs: speculation window depth 1 past the write
-         * frontier. Analyzing far past the frontier wastes a full
-         * scan when an early block refuses (base short-circuits);
-         * pbze/lz4 never refuse, so they speculate freely. */
-        if ((st->ak == ALG_LZRAVEN || st->ak == ALG_LZBITMAP) &&
+        /* Refusal alg (lzbitmap): speculation window depth 1
+         * past the write frontier. Analyzing far past the
+         * frontier wastes a full scan when an early block
+         * refuses (base short-circuits); pbze/lz4 never refuse,
+         * so they speculate freely.  lzraven (fx18/A13) also
+         * speculates freely: its failures are OOM-only, the
+         * fail_min skip in encode_or_skip bounds wasted work,
+         * and its concurrency is bounded by the exact-workspace
+         * thread budget (per_job_bytes) instead of a hard
+         * 2-deep window that capped every --threads value at
+         * the same effective concurrency. */
+        if ((st->ak == ALG_LZBITMAP) &&
             !st->fail_min_set && st->ready_idx > st->write_idx + 1) {
             pthread_cond_wait(&st->cv, &st->mu);
             continue;
@@ -1793,14 +1812,17 @@ static stream *stream_create(alg_kind ak, const char *magic,
     st->magic = magic;
     st->blocksize = blocksize;
     st->out = out;
-    /* A11#10: queue depth follows the capped spawn count. Refusal
-     * algs (lzraven/lzbitmap) cap q at 2: their speculation gate
+    /* A11#10: queue depth follows the capped spawn count. The
+     * refusal alg (lzbitmap) caps q at 2: its speculation gate
      * (stream_worker) keeps at most 2 blocks in encode past the
-     * write frontier, so deeper slots only presize idle in-bufs. */
+     * write frontier, so deeper slots only presize idle in-bufs.
+     * lzraven (fx18/A13) follows the budget-capped spawn count:
+     * per_job_bytes now charges its exact workspace, so the
+     * in-flight bound is the thread budget itself. */
     st->q = nthreads < 1 ? 1
             : (nthreads > MAX_THREADS ? (size_t)MAX_THREADS
                                       : (size_t)nthreads);
-    if ((ak == ALG_LZRAVEN || ak == ALG_LZBITMAP) && st->q > 2) st->q = 2;
+    if (ak == ALG_LZBITMAP && st->q > 2) st->q = 2;
     st->slots = calloc(st->q, sizeof *st->slots);
     st->tids = calloc(MAX_THREADS, sizeof *st->tids);
     if (!st->slots || !st->tids) die("malloc");
