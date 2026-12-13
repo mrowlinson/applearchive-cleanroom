@@ -324,11 +324,51 @@ if run_impl aea-id "$WORK/e-p1.aea" >"$WORK/id-file.txt" 2>/dev/null \
    && sh "$ORACLE" aea-id "$WORK/e-p1.aea" >"$WORK/id-ora.txt" 2>/dev/null \
    && cmp -s "$WORK/id-file.txt" "$WORK/id-stdin.txt" && cmp -s "$WORK/id-file.txt" "$WORK/id-ora.txt" \
    && grep -qE '^[0-9a-f]{64}$' "$WORK/id-stdin.txt"; then pass "id-stdin-spool"; else fail "id-stdin-spool"; fi # A22-19 oracle leg added
-# spool failure must name aea-id (die_msg spool path)
+# fx21 post-A8 (fx17cli): REG stdin takes /dev/stdin direct (src/c/cli.c:2203),
+# no spool + no TMPDIR touch, so bogus TMPDIR must NOT fail C aea-id and the
+# output must byte-match oracle (id-ora.txt above). Py leg differs: src/aae-cli:312
+# spools stdin unconditionally (mkstemp under TMPDIR :315-320), so pin its
+# rc!=0+aea-id label per-impl (oracle rc0 bytes above; do not force C onto py).
 touch "$WORK/spool-blocker"
 TMPDIR="$WORK/spool-blocker/sub" run_impl aea-id - <"$WORK/e-p1.aea" >"$WORK/id-bad.out" 2>"$WORK/id-bad.err"; rc=$?
-if [ "$rc" -ne 0 ] && grep -q "aea-id" "$WORK/id-bad.err"; then pass "id-spool-label";
+if [ "$IS_C" = 1 ]; then
+  if [ "$rc" -eq 0 ] && cmp -s "$WORK/id-bad.out" "$WORK/id-ora.txt"; then pass "id-regstdin-nospool";
+  else fail "id-regstdin-nospool"; fi
+elif [ "$rc" -ne 0 ] && grep -q "aea-id" "$WORK/id-bad.err"; then pass "id-regstdin-nospool";
+else fail "id-regstdin-nospool"; fi
+# Spool-failure label coverage (moved off REG stdin): SOCK stdin is the remaining
+# src/c/cli.c:2208 spool class constructible in-battery (socketpair; grep found no
+# other TMPDIR/spool-failure cell in tests/ or harness/). Child fed via held
+# socketpair then SHUT_WR; C fails on bogus TMPDIR before reading, py after EOF
+# read - both must rc!=0 with stderr naming aea-id. No python3: sub-case dropped.
+if command -v python3 >/dev/null 2>&1; then
+ID_SOCK_IS_C=$IS_C ID_SOCK_IMPL="$IMPL" ID_SOCK_TMPDIR="$WORK/spool-blocker/sub" \
+python3 - "$WORK/e-p1.aea" "$WORK/id-sock.out" "$WORK/id-sock.err" <<'PYEOF'
+import os, socket, subprocess, sys
+fix, outp, errp = sys.argv[1:4]
+impl = os.environ["ID_SOCK_IMPL"]
+cmd = [impl, "aea-id", "-"] if os.environ.get("ID_SOCK_IS_C") == "1" else ["python3", impl, "aea-id", "-"]
+env = dict(os.environ); env["TMPDIR"] = os.environ["ID_SOCK_TMPDIR"]
+data = open(fix, "rb").read()
+parent, child = socket.socketpair()
+parent.settimeout(20)
+with open(outp, "wb") as out, open(errp, "wb") as err:
+    proc = subprocess.Popen(cmd, stdin=child, stdout=out, stderr=err, env=env)
+    child.close()
+    try: parent.sendall(data)
+    except OSError: pass
+    try: parent.shutdown(socket.SHUT_WR)
+    except OSError: pass
+    try: rc = proc.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        proc.kill(); proc.wait(); sys.exit(1)
+parent.close()
+sys.exit(0 if rc != 0 else 1)
+PYEOF
+src_rc=$?
+if [ "$src_rc" -eq 0 ] && grep -q "aea-id" "$WORK/id-sock.err"; then pass "id-spool-label";
 else fail "id-spool-label"; fi
+fi
 
 echo "== cells encode.py error surface (canonical messages + exits) =="
 # cross-language canonical: exact bytes asserted strictly in BOTH modes
