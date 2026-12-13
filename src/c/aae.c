@@ -1290,7 +1290,9 @@ static int thr_resolve(long given) {
  * diary). fixed_est=32MiB cushion covers producer/writer/runtime
  * variance.
  * budget: env AAE_MEMBUDGET_MB (MiB, test override) wins; else
- * min(512MiB, hw.memsize/4) via sysctlbyname. Effective threads
+ * min(512MiB, hw.memsize/4) via sysctlbyname, except lzraven:
+ * min(AAE_LZRAVEN_BUDGET_CAP_BYTES, hw.memsize/8) (fx22, below).
+ * Effective threads
  * = min(requested, max(1,(budget-fixed_est)/per_job)); the slot
  * queue q follows effective threads in stream_create, so in-flight
  * blocks are bounded by the same cap. Output bytes never depend
@@ -1299,7 +1301,14 @@ static int thr_resolve(long given) {
  * digits, no trailing junk, 0 < v <= MEMBUDGET_ENV_MAX_MB; any
  * other token (empty, junk, 0, overflow, negative-wraps-huge)
  * falls back to the hw.memsize budget above. */
-static uint64_t mem_budget_bytes(void) {
+/* fx22: lzraven-specific budget cap.  r21budget measured the
+ * oracle (aa archive -a lzraven, default threads) at 977.0MiB
+ * peak footprint on patterned 1GiB (872.8MiB at 64MiB; ~54MiB
+ * per worker); 1.25x that peak is 1221MiB.  The generic
+ * 512MiB cap forced eff2 here (per_job ~238MiB at fx18 sizing),
+ * far from oracle parity.  Other algs keep the 512MiB cap. */
+#define AAE_LZRAVEN_BUDGET_CAP_BYTES ((uint64_t)1221 << 20)
+static uint64_t mem_budget_bytes(alg_kind ak) {
     const char *env = getenv("AAE_MEMBUDGET_MB");
     if (env && *env) {
         char *e = NULL;
@@ -1315,7 +1324,14 @@ static uint64_t mem_budget_bytes(void) {
     uint64_t mem = 0;
     size_t len = sizeof mem;
     if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) != 0 || !mem)
-        return (uint64_t)512 << 20;
+        return ak == ALG_LZRAVEN ? AAE_LZRAVEN_BUDGET_CAP_BYTES
+                                 : ((uint64_t)512 << 20);
+    if (ak == ALG_LZRAVEN) {
+        uint64_t b = mem / 8;
+        return b < AAE_LZRAVEN_BUDGET_CAP_BYTES
+                   ? b
+                   : AAE_LZRAVEN_BUDGET_CAP_BYTES;
+    }
     uint64_t b = mem / 4;
     uint64_t cap = (uint64_t)512 << 20;
     return b < cap ? b : cap;
@@ -1341,7 +1357,7 @@ static uint64_t per_job_bytes(alg_kind ak, size_t blocksize) {
 static int thr_budget_cap(int treq, alg_kind ak, size_t blocksize) {
     uint64_t budget, per, fixed_est = (uint64_t)32 << 20, allow;
     if (treq <= 1) return treq;
-    budget = mem_budget_bytes();
+    budget = mem_budget_bytes(ak);
     if (budget <= fixed_est) return 1;
     per = per_job_bytes(ak, blocksize);
     allow = (budget - fixed_est) / per;
