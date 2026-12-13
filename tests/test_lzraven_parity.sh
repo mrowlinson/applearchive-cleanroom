@@ -1,0 +1,221 @@
+#!/bin/sh
+# test_lzraven_parity.sh -- lzraven oracle-parity RATCHET (fx19 C2b).
+# Self-contained stream126 + corpus37 sweep (fx8 sweep.py/corpus.py
+# drivers landed into tests/): C stream harness (tests/stream-harness-main.c
+# + src/c/lzravenc.c, same build as test_lzraven_c.sh) vs
+# compression_tool, and aae-cli aar-encode --alg lzraven vs aa archive,
+# per cell. Verdicts are compared against the PINNED MATCH/BAD sets
+# below (provenance: fx8 sweep-new/corpus-new logs; reproduced exact at
+# 825cd6ce5 by the r16gates B5 census -- stream MATCH114/BAD12,
+# corpus MATCH20/BAD17). ANY flip either direction (MATCH->BAD or
+# BAD->MATCH, incl. REJ/ERR) is RED. BAD cells print their pinned
+# first-divergence note (r16 token census); unexpected BAD cells print
+# the computed first-divergent byte offset. Update pins only when an
+# encoder change is measured against the oracle in the same commit.
+# Usage: TMPDIR=<nvme-scratch> sh tests/test_lzraven_parity.sh [workdir]
+# Env: CLI (default $ROOT/build/aae-cli), AA_BIN (oracle dir, default
+# /usr/bin; CT=$AA_BIN/compression_tool, AA=$AA_BIN/aa), CT/AA override.
+# Exit 0 GREEN (all cells as pinned) / 1 any flip / 2 setup error.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
+: "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
+WORK=${1:-$(mktemp -d "$TMPDIR/lzravparity.XXXXXX")}
+mkdir -p "$WORK" || exit 2
+_CLI_SET=${CLI:-}
+CLI=${CLI:-$ROOT/build/aae-cli}
+AA_BIN=${AA_BIN:-/usr/bin}
+CT=${CT:-$AA_BIN/compression_tool}
+AA=${AA:-$AA_BIN/aa}
+if [ ! -x "$CLI" ] && [ -z "$_CLI_SET" ]; then
+  echo "== build CLI into $WORK/cli-build (default $CLI missing) =="
+  make -C "$ROOT" OUTDIR="$WORK/cli-build" >"$WORK/cli-build.log" 2>&1 \
+    || { tail -20 "$WORK/cli-build.log" >&2; echo "CLI build failed" >&2; exit 2; }
+  CLI=$WORK/cli-build/aae-cli
+fi
+[ -x "$CLI" ] || { echo "need CLI binary: $CLI (CLI=... or make)" >&2; exit 2; }
+[ -x "$CT" ] || { echo "need oracle compression_tool: $CT (AA_BIN/CT)" >&2; exit 2; }
+[ -x "$AA" ] || { echo "need oracle aa: $AA (AA_BIN/AA)" >&2; exit 2; }
+command -v cc >/dev/null || { echo "need cc" >&2; exit 2; }
+command -v python3 >/dev/null || { echo "need python3" >&2; exit 2; }
+mkdir -p "$WORK" || exit 2
+echo "== build C stream harness (committed sources only) =="
+cc -O2 -Wall -Wextra -std=c11 -I"$ROOT/src/c" \
+  -DSTREAM_ENCODE_FN=lzraven_encode_stream -DSTREAM_PROG='"lzraven"' \
+  -DSTREAM_USAGE='"usage: lzraven.py --raw INFILE OUTFILE"' \
+  -DSTREAM_REFUSE_FMT='"lzraven: unclosed: %s\n"' -DSTREAM_REFUSE_RC=1 \
+  -DSTREAM_REQUIRE_RAW=1 \
+  -o "$WORK/ravstream" "$HERE/stream-harness-main.c" "$ROOT/src/c/lzravenc.c" \
+  || { echo "harness build failed" >&2; exit 2; }
+export ROOT WORK CLI CT AA RAVSTREAM="$WORK/ravstream"
+exec python3 - <<'PYEOF'
+import os, random, shutil, subprocess, sys
+ROOT, WORK = os.environ["ROOT"], os.environ["WORK"]
+CT, AA = os.environ["CT"], os.environ["AA"]
+CLI, RAV = os.environ["CLI"], os.environ["RAVSTREAM"]
+SIZES = [0, 1, 63, 64, 65, 100, 820, 821, 1000, 5000, 65536, 300000, 524288, 1048576]
+PATS = ["zero", "A41", "p2", "p3", "p16", "z64k", "text", "rand", "struct"]
+CSIZES = [0, 1, 63, 64, 65, 100, 1000, 65536, 524288, 1048576]
+
+def gen(pat, n):
+    if pat == "zero": return b"\x00" * n
+    if pat == "A41": return b"A" * n
+    if pat == "p2": return (b"AB" * ((n // 2) + 1))[:n]
+    if pat == "p3": return (b"ABC" * ((n // 3) + 1))[:n]
+    if pat == "p16":
+        t = b"0123456789abcdef"; return (t * ((n // 16) + 1))[:n]
+    if pat == "z64k":
+        b = bytearray(b"\x00" * n)
+        for i in range(65535, n, 65536): b[i] = 0xFF
+        return bytes(b)
+    if pat == "text":
+        t = b"hello world this is a greeting from the test bed. pack my box with five dozen liquor jugs. 0123456789\n"
+        return (t * ((n // len(t)) + 1))[:n]
+    if pat == "rand": return random.Random(42).randbytes(n)
+    if pat == "struct":
+        out = bytearray(); i = 0
+        while len(out) < n:
+            out += bytes([(i * 7) & 0xFF]) * 32 + str(i % 100).encode().rjust(4, b" ") + b"\x00" * 28; i += 1
+        return bytes(out[:n])
+    raise ValueError(pat)
+
+# Pinned BAD sets + first-divergence notes (r16gates B5 token census
+# at 825cd6ce5; stream note groups, corpus note groups).
+BAD_STREAM = {}
+for _n in (820, 821, 1000, 5000, 65536, 300000, 524288, 1048576):
+    BAD_STREAM[f"struct-{_n}"] = "idx4 pos36 block0: ora NEW@36 len28 d32 vs ours LIT@36 (ours REPL0@37 len27)"
+for _n in (300000, 524288, 1048576):
+    BAD_STREAM[f"z64k-{_n}"] = "idx381 pos131403 block0: ora REPL0@131403 len348 d65536 vs ours LIT@131403,LIT@131404,REPL0@131405"
+BAD_STREAM["text-1048576"] = "idx1601 pos525680 block1: ora REPL0 len348 d102 vs ours LIT@525680 (tokens match thru block0 + 1392B of block1, not at boundary)"
+BAD_CORPUS = {
+    "bed-hello": "idx159 pos300 block0: ora LIT@300 vs ours NEW@300 len2 d62",
+}
+for _n in (63, 64, 65, 100, 1000, 65536, 524288, 1048576):
+    BAD_CORPUS[f"struct{_n}"] = "idx110-113 pos221-223 block0: ora NEW len26-28 d30-32 vs ours LIT@221"
+for _n in (63, 64, 65, 100, 1000):
+    BAD_CORPUS[f"text{_n}"] = "idx135-136 pos217 block0: ora NEW@217 len2 d133 vs ours LIT@217"
+for _n in (65536, 524288, 1048576):
+    BAD_CORPUS[f"text{_n}"] = "idx167 pos256 block0: ora LIT@256 vs ours NEW@256 len2 d170"
+
+FLIPS = []
+
+def firstdiff(a, b):
+    for i in range(min(len(a), len(b))):
+        if a[i] != b[i]: return i
+    return min(len(a), len(b)) if len(a) != len(b) else -1
+
+def verdict(kind, cid, got, pinned, note_extra=""):
+    want = "BAD" if cid in pinned else "MATCH"
+    if got != want:
+        FLIPS.append(f"{cid} got={got} want={want}")
+        print(f"FLIP {kind} {cid} got={got} want={want} {note_extra}", flush=True)
+    elif got == "BAD":
+        print(f"BAD {kind} {cid} pinned: {pinned[cid]}", flush=True)
+    else:
+        print(f"MATCH {kind} {cid}", flush=True)
+    return got
+
+def runone(cmd, timeout=120):
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        return r.returncode
+    except subprocess.TimeoutExpired:
+        return -999
+
+# ---- stream126 ----
+SW = os.path.join(WORK, "stream"); os.makedirs(SW, exist_ok=True)
+s_in, s_ora, s_got = SW + "/in", SW + "/ora", SW + "/got"
+s_counts = {"MATCH": 0, "BAD": 0, "REJ": 0, "ERR": 0}
+s_total = 0
+for pat in PATS:
+    for n in SIZES:
+        cid = f"{pat}-{n}"; s_total += 1
+        open(s_in, "wb").write(gen(pat, n))
+        for p in (s_ora, s_got):
+            if os.path.exists(p): os.remove(p)
+        ro = runone([CT, "-encode", "-a", "lzraven", "-i", s_in, "-o", s_ora], 60)
+        rg = runone([RAV, "--raw", s_in, s_got], 60)
+        extra = ""
+        if ro != 0:
+            got, extra = "ERR", f"ora_rc={ro}"
+        elif rg != 0:
+            got, extra = "REJ", f"ora_sz={os.path.getsize(s_ora)}"
+        else:
+            ob = open(s_ora, "rb").read(); gb = open(s_got, "rb").read()
+            if ob == gb:
+                got = "MATCH"
+            else:
+                got = "BAD"
+                extra = f"firstdiff@{firstdiff(ob, gb)} ora_sz={len(ob)} got_sz={len(gb)}"
+        s_counts[got] = s_counts.get(got, 0) + 1
+        verdict("stream", cid, got, BAD_STREAM, extra)
+print(f"stream126 total={s_total} MATCH={s_counts.get('MATCH',0)} BAD={s_counts.get('BAD',0)} "
+      f"REJ={s_counts.get('REJ',0)} ERR={s_counts.get('ERR',0)} "
+      f"pinnedMATCH={126 - len(BAD_STREAM)} pinnedBAD={len(BAD_STREAM)}", flush=True)
+
+# ---- corpus37 ----
+def freeze(d):
+    for root, dirs, files in os.walk(d):
+        for x in dirs + files: os.utime(os.path.join(root, x), (981173106, 981173106))
+    os.utime(d, (981173106, 981173106))
+
+def struct_bytes(n):
+    return gen("struct", n)
+
+def tile_bytes(n):
+    return gen("text", n)
+
+CW = os.path.join(WORK, "corpus"); os.makedirs(CW, exist_ok=True)
+cells = []
+cells.append(("bed-empty", lambda d: None))
+cells.append(("bed-oneempty", lambda d: open(os.path.join(d, "f.bin"), "wb").write(b"")))
+cells.append(("bed-onebyte", lambda d: open(os.path.join(d, "f.bin"), "wb").write(b"X")))
+def hello_setup(d):
+    src = os.path.join(ROOT, "vectors/selfgen/input/hello")
+    for f in os.listdir(src): shutil.copy(os.path.join(src, f), os.path.join(d, f))
+cells.append(("bed-hello", hello_setup))
+for sz in CSIZES:
+    cells.append((f"struct{sz}", (lambda data: lambda d: open(os.path.join(d, "f.bin"), "wb").write(data))(struct_bytes(sz))))
+for sz in CSIZES:
+    cells.append((f"text{sz}", (lambda data: lambda d: open(os.path.join(d, "f.bin"), "wb").write(data))(tile_bytes(sz))))
+for sz in CSIZES:
+    cells.append((f"rand{sz}", (lambda data: lambda d: open(os.path.join(d, "f.bin"), "wb").write(data))(random.Random(42).randbytes(sz))))
+for sz in (821, 5000, 1048576):
+    cells.append((f"zero{sz}diag", (lambda data: lambda d: open(os.path.join(d, "f.bin"), "wb").write(data))(b"\x00" * sz)))
+
+c_counts = {"MATCH": 0, "BAD": 0, "REJ": 0, "ERR": 0}
+c_total = 0
+for tag, setup in cells:
+    c_total += 1
+    d = os.path.join(CW, tag)
+    if os.path.exists(d): shutil.rmtree(d)
+    os.makedirs(d); setup(d); freeze(d)
+    ora = os.path.join(CW, tag + ".ora.aar"); gotp = os.path.join(CW, tag + ".got.aar")
+    for p in (ora, gotp):
+        if os.path.exists(p): os.remove(p)
+    ro = runone([AA, "archive", "-a", "lzraven", "-t", "1", "-d", d, "-o", ora], 120)
+    rg = runone([CLI, "aar-encode", "--alg", "lzraven", "--threads", "1", d, gotp], 180)
+    extra = ""
+    if ro != 0 or rg != 0:
+        got = "REJ" if ro == 0 and rg != 0 else "ERR"
+        extra = f"ora_rc={ro} got_rc={rg}"
+    elif open(ora, "rb").read() == open(gotp, "rb").read():
+        got = "MATCH"
+    else:
+        ob = open(ora, "rb").read(); gb = open(gotp, "rb").read()
+        got = "BAD"
+        extra = f"firstdiff@{firstdiff(ob, gb)} ora_sz={len(ob)} got_sz={len(gb)}"
+    c_counts[got] = c_counts.get(got, 0) + 1
+    verdict("corpus", tag, got, BAD_CORPUS, extra)
+print(f"corpus37 total={c_total} MATCH={c_counts.get('MATCH',0)} BAD={c_counts.get('BAD',0)} "
+      f"REJ={c_counts.get('REJ',0)} ERR={c_counts.get('ERR',0)} "
+      f"pinnedMATCH={37 - len(BAD_CORPUS)} pinnedBAD={len(BAD_CORPUS)}", flush=True)
+
+if s_total != 126 or c_total != 37:
+    print(f"PARITY-SETUP-ERROR totals stream={s_total} corpus={c_total}", flush=True)
+    sys.exit(2)
+if FLIPS:
+    print(f"LZRAVEN-PARITY-RED flips={len(FLIPS)}: {'; '.join(FLIPS)}", flush=True)
+    sys.exit(1)
+print("LZRAVEN-PARITY-GREEN stream126 MATCH=114 BAD=12 corpus37 MATCH=20 BAD=17 (all as pinned)", flush=True)
+PYEOF

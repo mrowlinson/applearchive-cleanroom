@@ -59,12 +59,15 @@ $(OUTDIR)/aae-cli-test: $(CLI_SRCS) $(CLI_HDRS)
 # aae-cli-test, runs tests/test_aead_c.sh against it (its leg7 re-runs
 # tests/test_aea_enc.sh via the shim), then tests/test_aea_enc.sh
 # directly against proto/aead.py (py --fixed-* via AAE_TEST_FLAGS=1,
-# also exported by the script itself). Needs TMPDIR set to NVME
+# also exported by the script itself), then the fx19 lzraven parity
+# ratchet (tests/test_lzraven_parity.sh, standalone-runnable too).
+# Needs TMPDIR set to NVME
 # scratch in the environment (scripts refuse to run without it),
 # AEAD_PY/LZFSE_BIN as for test_aea_enc.sh, and oracle `aea` in PATH.
 test: $(OUTDIR)/aae-cli-test
 	AAE_TEST_FLAGS=1 CLI=$(abspath $(OUTDIR)/aae-cli-test) sh tests/test_aead_c.sh
 	AAE_TEST_FLAGS=1 sh tests/test_aea_enc.sh
+	CLI=$(abspath $(OUTDIR)/aae-cli-test) sh tests/test_lzraven_parity.sh
 
 # Test-only verifier (NOT in all, NOT shipped).
 # C10-1: $(OUTDIR)/rgramc carries the generated files + generator
@@ -123,6 +126,9 @@ FUZZ_CC ?= cc
 FUZZ_CFLAGS ?= -O1 -g -Wall -std=c11 -fsanitize=address,undefined -fsanitize-coverage=trace-pc-guard -fno-sanitize-recover=all
 FUZZ_REPLAY_CFLAGS ?= -O1 -g -Wall -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=all
 FUZZ_BURST_SECS ?= 5
+# fx19 C1: burst RNG seed (driver.c FUZZ_SEED env; default fixed 1 =
+# reproducible bursts). Override: make fuzz-smoke FUZZ_SEED=42.
+FUZZ_SEED ?= 1
 FUZZDIR := tests/fuzz
 FUZZBIN := $(OUTDIR)/fuzz
 FUZZ_PY := $(if $(strip $(AEAD_PY)),$(AEAD_PY),python3)
@@ -162,11 +168,14 @@ $(FUZZBIN)/creplay_aead: $(FUZZDIR)/harness-src/creplay_aead.c src/c/aeadc.c src
 	$(FUZZ_CC) $(FUZZ_REPLAY_CFLAGS) -I$(LZMA_PREFIX)/include -o $@ $(FUZZDIR)/harness-src/creplay_aead.c -lz $(LZMA_DYLIB) -lcompression
 
 # `make fuzz-smoke`: seeds-once smoke (all harnesses exit 0, no sanitizer
-# hits) + one FUZZ_BURST_SECS burst per harness (<=10s each, enforced) +
-# repro replay table (C vs py rc on tests/fuzz/repros, report-only, NOT
-# gated: D1-D5 fixes may land separately). Wall budget <=180s at defaults.
+# hits) + one FUZZ_BURST_SECS burst per harness (<=10s each, enforced;
+# FUZZ_SEED default 1 fixed, fx19 C1) + repro replay table (C vs py on
+# tests/fuzz/repros, GATED since fx19 C1: repro_replay.py asserts pinned
+# rc + stderr-first-line + stdout/tree sha256 per repro and exits
+# nonzero on any mismatch). Needs AEAD_PY venv python (lz4+cryptography)
+# for the py legs. Wall budget <=180s at defaults.
 fuzz-smoke: $(FUZZ_HARNESS_BINS) $(FUZZ_REPLAY_BINS) $(OUTDIR)/aae-cli
-	@FUZZ_BIN_ABS="$(abspath $(FUZZBIN))" OUTDIR_ABS="$(abspath $(OUTDIR))" FUZZ_BURST_SECS="$(FUZZ_BURST_SECS)" FUZZ_PY="$(FUZZ_PY)" sh $(FUZZDIR)/run-smoke.sh
+	@FUZZ_BIN_ABS="$(abspath $(FUZZBIN))" OUTDIR_ABS="$(abspath $(OUTDIR))" FUZZ_BURST_SECS="$(FUZZ_BURST_SECS)" FUZZ_SEED="$(FUZZ_SEED)" FUZZ_PY="$(FUZZ_PY)" sh $(FUZZDIR)/run-smoke.sh
 
 clean:
 	rm -f $(OUTDIR)/aae-cli $(OUTDIR)/aae-cli-test $(OUTDIR)/aad $(OUTDIR)/rgramc

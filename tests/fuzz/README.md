@@ -30,7 +30,9 @@ resource dirs (bounded search of /Applications, homebrew Cellar,
     final `DONE iters=N cov=C pool=P`.
   - The current input is written to `CURFILE` before every iteration,
     so a crash/hang preserves the exact repro input.
-  - RNG seed is time^pid based: runs are NOT reproducible. Replay a
+  - RNG seed: `FUZZ_SEED` env (fx19 C1; default fixed `1`, plumbed by
+    `run-smoke.sh`/`Makefile`). Bursts are seeded, reproducible per
+    iteration count (the timed loop still cuts by wall clock). Replay a
     crash from CURFILE with `harness-src/replay_min.py` instead.
 
 Honest limits (vs libFuzzer): no trace-cmp/value profiling (magic-byte
@@ -69,17 +71,31 @@ make fuzz-smoke FUZZ_BURST_SECS=10 OUTDIR=/path/to/build
 
 `make fuzz-smoke` = (1) seeds-once smoke: every harness exits 0 on its
 corpus, `SMOKE ok` printed, zero sanitizer hits — GATED; (2) one timed
-burst per harness (`FUZZ_BURST_SECS`, default 5, hard cap 10 enforced)
-— GATED; (3) repro replay table from `harness-src/repro_replay.py`
-(C `aae-cli` decode/list + py `proto/aad.py` decode on the D1–D3
-archives; `creplay_*` vs py `decode_block`/`decomp` on the block
-repros) — REPORT ONLY, never gated, because D1–D5 fixes land in
-separate lanes and will flip rows. Logs land in `$(OUTDIR)/fuzz/logs/`.
+burst per harness (`FUZZ_BURST_SECS`, default 5, hard cap 10 enforced;
+`FUZZ_SEED`, default fixed 1) — GATED; (3) repro replay table from
+`harness-src/repro_replay.py` (C `aae-cli` decode/list + py
+`proto/aad.py` decode on the D1–D3 archives; `creplay_*` vs py
+`decode_block`/`decomp` on the block repros) — GATED since fx19 C1:
+`repro_replay.py` asserts the pinned EXPECTED tables (per impl: rc,
+stderr first line, stdout sha256, decoded-tree sha256) and exits
+nonzero on any mismatch, and `run-smoke.sh` fails the run on it. (It
+was report-only before fx19 and stayed GREEN through the fx9
+reversions — r16gates C1. Update a pin only with oracle evidence.)
+Logs land in `$(OUTDIR)/fuzz/logs/`.
 Runs set `ASAN_OPTIONS=allocator_may_return_null=1:detect_leaks=0`
 (the driver pool intentionally retains allocations) and
 `UBSAN_OPTIONS=print_stacktrace=1`. The py side of the replay uses
 `$AEAD_PY` when set (else `python3`); lzfse payloads additionally need
 `LZFSE_DYLIB` for the proto ctypes loader. Paths must be space-free.
+
+Python runtime (C12, r18misc): the py twin requires the venv deps
+`lz4` + `cryptography` (imported at `proto/aead.py:39` and `:40-45`).
+Stock `/usr/bin/python3` (CLT 3.9.x) has neither, so the aead py path
+dies at import there — `/usr/bin/python3` is unsupported for aead
+legs; the aad-only path works under 3.9. Point `AEAD_PY` at the venv
+python (e.g. `/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python`);
+with a plain `python3` the replay py legs now fail closed RED
+(`ERRModuleNotFoundError` mismatches) instead of printing INFO rows.
 
 Full manual bursts (the r9 shape; coverage saturates fast, so prefer
 the diff drivers for new findings):
@@ -110,9 +126,13 @@ byte 7 = sstr, and truncate to that profile's prologue length
 
 ## Repros (D1–D5 witnesses)
 
-`repros/` holds the smallest witnesses. Expected rows below are as
-replayed at the fx11 landing base (22b071f7); the `make fuzz-smoke`
-replay leg prints the live table — rows flip as fixes land, by design.
+`repros/` holds the smallest witnesses. The table below is the fx11
+landing snapshot (22b071f7, historical). Since fx19 C1 the live
+`make fuzz-smoke` replay leg ASSERTS pinned expectations
+(`EXPECTED_ARCHIVE`/`EXPECTED_BLOCK` in `harness-src/repro_replay.py`,
+pinned at 825cd6ce5 post-fx9): every repro now agrees C==py —
+short-* reject rc1, trail-* accept rc0, idx rc0, all block repros
+REJECT both sides.
 
 | file | class | C | py | note |
 |---|---|---|---|---|
