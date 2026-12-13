@@ -109,7 +109,11 @@ def _bounded_zlib(payload, unc):
             return None, unc + 1
         if not d.eof:
             continue
-        return out, unc
+        # fx9decparity D2: exact length at eof (C aad tri-state
+        # size-mismatch got=actual; oracle rejects short-pbzz).
+        if len(out) == unc:
+            return out, unc
+        return None, len(out)
     return None, 0
 
 
@@ -127,7 +131,10 @@ def _bounded_lzma(payload, unc):
         # needs_input False = output pending past the cap (overflow);
         # True = stream truncated awaiting more input.
         return (None, unc + 1) if not d.needs_input else (None, 0)
-    return out, unc
+    # fx9decparity D2: exact length at eof (oracle rejects short-pbzx).
+    if len(out) == unc:
+        return out, unc
+    return None, len(out)
 
 
 def decode_block(magic, payload, unc, comp):

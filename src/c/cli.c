@@ -879,12 +879,12 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
         {
             int r = inflate(&zs, Z_FINISH);
             size_t got = zs.total_out;
-            uInt left = zs.avail_in;
             inflateEnd(&zs);
-            /* A8#7: bytes past the 4-byte adler trailer are trailing
-             * garbage -> corrupt. (left<4 = truncated trailer stays
-             * accepted, legacy fallback/aad parity.) */
-            if (r != Z_STREAM_END || got != unc || left > 4) {
+            /* fx9decparity D3 (was A8#7): trailing-in-payload past
+             * the adler trailer is IGNORED by oracle (trail-pbzz:
+             * oracle decode+list rc0, first-hand) and by aad.c/py
+             * decode; list must match. Exact got==unc still required. */
+            if (r != Z_STREAM_END || got != unc) {
                 free(out);
                 *fail = 1;
                 return NULL;
@@ -945,13 +945,9 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
             r = lzma_code(&zs, LZMA_FINISH);
             have = cap - zs.avail_out;
             if (r == LZMA_STREAM_END) {
-                /* A8#7: trailing payload after STREAM_END is corrupt. */
-                if (zs.avail_in != 0) {
-                    free(out);
-                    lzma_end(&zs);
-                    *fail = 1;
-                    return NULL;
-                }
+                /* fx9decparity D3 (was A8#7): trailing payload after
+                 * STREAM_END ignored by oracle (trail-pbzx oracle
+                 * decode+list rc0, first-hand); have==unc below. */
                 break;
             }
             if (r != LZMA_OK) {
@@ -1000,9 +996,9 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
         }
         /* Reuse the caller-cached scratch across blocks when it was
          * sized for this alg (A8#1 tag check); freed by the caller
-         * at list end. A8#7 note: compression_decode_buffer exposes
-         * no consumed-input count, so trailing-in-payload cannot be
-         * rejected on this path (pbzx/pbzz-fallback check it). */
+         * at list end. Trailing-in-payload ignored on every
+         * dec_block path per oracle (fx9decparity D3; this path
+         * exposes no consumed count, pbzz/pbzx now accept too). */
         if (scr->p == NULL || scr->alg != alg) {
             size_t scrn = compression_decode_scratch_buffer_size(alg);
             uint8_t *np = malloc(scrn ? scrn : 1);
@@ -1396,6 +1392,10 @@ static void lp_emit(ListParse *lp) {
         return;
     v = lp->pat_hasval ? lp->hdr + lp->pat_off : NULL;
     n = lp->pat_hasval ? lp->pat_len : 0;
+    /* fx9decparity D1-list: oracle text list truncates PAT at first
+     * NUL (strlen semantics, idx-00455 prints "he"); JSON helper
+     * jb_put_json_str already truncates. */
+    { size_t m = 0; while (m < n && v[m]) m++; n = m; }
     if (lp->live) {
         /* A8#30: checked live writes (see lp_emit_json). */
         if ((n && fwrite(v, 1, n, stdout) != n) ||

@@ -84,6 +84,13 @@ def _comp_lib():
 
 
 def _cap_decode(alg, data, size, fail_msg):
+    # fx9decparity D5: reject compressed size==0 at entry, mirroring
+    # C cap_decode ol==0. Oracle entry unreachable: valid-MAC AEA
+    # probe (osz=0, csz=empty-frame>0) -> oracle rc1 "Invalid
+    # segment sizes" before decomp; control rc0. Aad-family bed6b:
+    # both sides reject unc==0/comp>0.
+    if size == 0:
+        raise FmtErr(fail_msg)
     lib = _comp_lib()
     scr = _comp_scr.get(alg)
     if scr is None:
