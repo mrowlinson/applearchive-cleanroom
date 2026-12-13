@@ -1818,10 +1818,23 @@ static int x_decomp(const uint8_t *in, size_t il, size_t osz,
 static int cap_decode(int alg, const char *ename,
                       const uint8_t *in, size_t il,
                       uint8_t *out, size_t ol) {
-    if (ol == 0) return fail("%s failed", ename);
-    size_t got = compression_decode_buffer(out, ol, in, il, NULL,
+    /* fx9decparity D5: ol==0 rejects (py _cap_decode mirror; oracle
+     * file path rejects osz=0/csz>0 segment sizes before decomp,
+     * valid-MAC probe — entry accept unreachable).
+     * fx9decparity D4: decode into ol+1 like py/aad, success iff
+     * got==ol; at exactly ol the buffer API caps over-long streams
+     * at ol and truncation passed silently. Defense-in-depth at
+     * entry: seg MAC (dec_ver) is verified before decomp in
+     * seg_decrypt_core, so file-path reach needs a valid-MAC
+     * key-holder craft; entry parity is the point. */
+    if (ol == 0 || ol == (size_t)-1) return fail("%s failed", ename);
+    uint8_t *tmp = malloc(ol + 1);
+    if (!tmp) return fail("out of memory");
+    size_t got = compression_decode_buffer(tmp, ol + 1, in, il, NULL,
                                            (compression_algorithm)alg);
-    if (got != ol) return fail("%s failed", ename);
+    if (got != ol) { free(tmp); return fail("%s failed", ename); }
+    memcpy(out, tmp, ol);
+    free(tmp);
     return 0;
 }
 static int cap_encode(int alg, const char *ename,
