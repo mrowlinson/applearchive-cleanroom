@@ -1970,17 +1970,20 @@ anomaly:
 }
 
 /* ---- extract ---- */
-/* Gated parents (G9 modal, NOTE-048): never create through or write
- * through a non-dir parent. Missing components are created 0755;
- * existing non-dir components (symlink/file/...) are unlinked +
- * replaced with a real dir 0755 and recorded in repl[] (dedup).
- * Children under a replaced prefix fail modally (83058800 pair +
- * `creating fs object` third line on non-F kinds (L/P per A-027#1;
- * F never), flushed in archive order post phase-1 per A-026#5);
- * siblings elsewhere proceed. D-under-replaced takes the F-shape
- * (hypothesis, unprobed); H PATH-side pair is a hypothesis (A-027#2
- * covers TARGET-side only). Head/count shared with other classes
- * (first-failure head, one joint count, A-027#3). */
+/* Gated parents (G9 modal, NOTE-048) + fx4 cluster A: never create
+ * through or write through a non-dir parent. Missing components
+ * are created 0755; existing non-dir components below the root
+ * (symlink/file/fifo/...) are left UNTOUCHED (never unlinked or
+ * replaced, oracle E05-E10/E24) and recorded in repl[] purely as
+ * blocked-parent taint. Children under a blocked prefix fail
+ * modally (83058800 pair + `creating fs object` third line on
+ * non-F kinds (D/L/P per fx4 E08 + A-027#1; F never), flushed in
+ * archive order post phase-1 per A-026#5); siblings elsewhere
+ * proceed. Explicit D targets still replace occupants via
+ * mkone_dir without taint (fx4 cluster B). H PATH-side pair is a
+ * hypothesis (A-027#2 covers TARGET-side only). Head/count shared
+ * with other classes (first-failure head, one joint count,
+ * A-027#3). */
 #define REPLC 8
 /* R17: repl lens precomputed alongside entries. A2-07/B4-24: the
  * table grows dynamically (was a silent 64-entry cap: replaced
@@ -2142,13 +2145,17 @@ static void pc_insert(PCache *c, const char *prefix, size_t plen,
     c->alen += plen;
     pc_hash_add(c, c->n - 1);
 }
-static int mkone(char *prefix, size_t plen, Repl *repl, PCache *cache) {
+/* fx4 cluster B: mkone_dir is the D-entry/root creator: a non-dir
+ * occupant is unlinked+replaced with a real dir and CACHED as
+ * verified (no repl taint: children then extract normally, oracle
+ * E12/E12b rc0). Used for explicit D targets and the caller root. */
+static int mkone_dir(char *prefix, size_t plen, PCache *cache) {
     struct stat st;
     assert(strlen(prefix) == plen);
     if (pc_lookup(cache, prefix, plen)) return 0;
     if (!lstat(prefix, &st)) {
         if (S_ISDIR(st.st_mode)) {
-            pc_insert(cache, prefix, plen, repl);
+            pc_insert(cache, prefix, plen, NULL);
             return 0;
         }
         if (unlink(prefix)) return -1;
@@ -2161,32 +2168,66 @@ static int mkone(char *prefix, size_t plen, Repl *repl, PCache *cache) {
             struct stat st2;
             if (!lstat(prefix, &st2)) {
                 if (!S_ISDIR(st2.st_mode)) return -1;
-                if (repl_add(repl, prefix, plen)) return -1;
+                pc_insert(cache, prefix, plen, NULL);
                 return 0;
             }
         }
         if (mkdir(prefix, 0755)) {
             if (errno == EEXIST && !lstat(prefix, &st) &&
                 S_ISDIR(st.st_mode)) {
-                if (repl_add(repl, prefix, plen)) return -1;
+                pc_insert(cache, prefix, plen, NULL);
                 return 0;
             }
             return -1;
         }
-        if (repl_add(repl, prefix, plen)) return -1; /* never cached */
+        pc_insert(cache, prefix, plen, NULL);
         return 0;
     }
     if (mkdir(prefix, 0755)) {
         if (errno == EEXIST && !lstat(prefix, &st) && S_ISDIR(st.st_mode)) {
+            pc_insert(cache, prefix, plen, NULL);
+            return 0;
+        }
+        return -1;
+    }
+    pc_insert(cache, prefix, plen, NULL);
+    return 0;
+}
+/* fx4 cluster A: parent components below the extraction root are
+ * NEVER replaced. A non-dir occupant stays untouched, is recorded
+ * in repl[] purely as a blocked-parent taint (so the child takes
+ * the modal cfail path and nothing is created beneath it), and
+ * 2 (blocked) is returned. Components at/above the root keep the
+ * trusted mkone_dir semantics (root init already verified them). */
+static int mkone_parent(char *prefix, size_t plen, Repl *repl,
+                        PCache *cache, size_t rootlen) {
+    struct stat st;
+    assert(strlen(prefix) == plen);
+    if (pc_lookup(cache, prefix, plen)) return 0;
+    if (plen <= rootlen) return mkone_dir(prefix, plen, cache);
+    if (!lstat(prefix, &st)) {
+        if (S_ISDIR(st.st_mode)) {
             pc_insert(cache, prefix, plen, repl);
             return 0;
+        }
+        if (repl_add(repl, prefix, plen)) return -1;
+        return 2; /* blocked parent: untouched, no mkdir beneath */
+    }
+    if (mkdir(prefix, 0755)) {
+        if (errno == EEXIST && !lstat(prefix, &st)) {
+            if (S_ISDIR(st.st_mode)) {
+                pc_insert(cache, prefix, plen, repl);
+                return 0;
+            }
+            if (repl_add(repl, prefix, plen)) return -1;
+            return 2;
         }
         return -1;
     }
     pc_insert(cache, prefix, plen, repl);
     return 0;
 }
-static int mkdirs(const char *path, Repl *repl, PCache *cache) {
+static int mkdirs_root(const char *path, PCache *cache) {
     char tmp[4096];
     size_t i, n = strlen(path);
     if (n >= sizeof tmp) return -1;
@@ -2194,12 +2235,28 @@ static int mkdirs(const char *path, Repl *repl, PCache *cache) {
     for (i = 1; i < n; i++) {
         if (tmp[i] == '/') {
             tmp[i] = 0;
-            int r = mkone(tmp, i, repl, cache);
+            int r = mkone_dir(tmp, i, cache);
             tmp[i] = '/';
             if (r) return -1;
         }
     }
-    return mkone(tmp, n, repl, cache);
+    return mkone_dir(tmp, n, cache);
+}
+static int mkdirs_parent(const char *path, Repl *repl, PCache *cache,
+                         size_t rootlen) {
+    char tmp[4096];
+    size_t i, n = strlen(path);
+    if (n >= sizeof tmp) return -1;
+    memcpy(tmp, path, n + 1);
+    for (i = 1; i < n; i++) {
+        if (tmp[i] == '/') {
+            tmp[i] = 0;
+            int r = mkone_parent(tmp, i, repl, cache, rootlen);
+            tmp[i] = '/';
+            if (r) return r;
+        }
+    }
+    return mkone_parent(tmp, n, repl, cache, rootlen);
 }
 /* true if any strict parent-prefix of target was replaced */
 static int under_replaced(const char *target, const Repl *repl) {
@@ -2375,19 +2432,36 @@ static void rec_cf(Cf *cfs, size_t *ncfs, size_t cap,
  * leading slash for empty root, never `root/` for rel=".", never
  * a double slash after a trailing-slash root); no trailing slash
  * is emitted. Empty/"." segments are skipped as before. */
+/* fx4 clusters E+D: rel is truncated at the first NUL before any
+ * segment processing (oracle strlen semantics: a\0/../../evil ->
+ * file a). Name rules on the truncated form: trailing '/' refuses
+ * (-2, caller aborts Invalid-entry-path); an interior '.' segment
+ * (not first, not last) or an interior empty segment ('//') also
+ * -2. Leading './' and a trailing '/.' segment are stripped.
+ * '..' stays -1 (traversal abort, pre-existing stanza). */
 static int safe_join(const char *root, size_t rootlen,
                      const unsigned char *rel, size_t rlen,
                      char *out, size_t outcap) {
+    size_t eff = 0;
+    while (eff < rlen && rel[eff]) eff++;
+    rlen = eff;
     if (!rlen || rel[0] == '/') return -1;
+    if (rel[rlen - 1] == '/') return -2;
     size_t o = rootlen;
     if (o + 1 + rlen + 1 > outcap) return -1;
     memcpy(out, root, o);
     size_t i = 0;
+    int segidx = 0;
     while (i < rlen) {
         size_t j = i;
         while (j < rlen && rel[j] != '/') j++;
         size_t seg = j - i;
-        if (seg == 0 || (seg == 1 && rel[i] == '.')) { /* skip */ }
+        int last = (j >= rlen);
+        if (seg == 0) return -2; /* interior '//' */
+        else if (seg == 1 && rel[i] == '.') {
+            if (segidx != 0 && !last) return -2; /* interior '.' */
+            /* leading './' or trailing '/.' segment: skip */
+        }
         else if (seg == 2 && rel[i] == '.' && rel[i + 1] == '.') return -1;
         else {
             if (o > 0 && out[o - 1] != '/')
@@ -2395,13 +2469,18 @@ static int safe_join(const char *root, size_t rootlen,
             memcpy(out + o, rel + i, seg);
             o += seg;
         }
+        segidx++;
         i = j + 1;
     }
     out[o] = 0;
     return 0;
 }
 
-static int ensure_parent(char *target, Repl *repl, PCache *cache) {
+/* fx4: 0 = parent ready, 2 = blocked non-dir parent below root
+ * (occupant untouched; child then modal-fails via repl taint),
+ * -1 = real mkdir failure (caller aborts as before). */
+static int ensure_parent(char *target, Repl *repl, PCache *cache,
+                         size_t rootlen) {
     char *sl = strrchr(target, '/');
     int r;
     if (!sl) return 0;
@@ -2409,7 +2488,7 @@ static int ensure_parent(char *target, Repl *repl, PCache *cache) {
      * exists by definition; truncating to "" made mkdirs fail. */
     if (sl == target) return 0;
     *sl = 0;
-    r = mkdirs(target, repl, cache);
+    r = mkdirs_parent(target, repl, cache, rootlen);
     *sl = '/';
     return r;
 }
@@ -2650,16 +2729,129 @@ static void extract_flush_fsts(const Item *items, const size_t *fsts,
     }
 }
 
+/* fx4 cluster C: archive-created target kinds (D/F/L/P/H), keyed by
+ * joined target bytes in the parena arena + open-addressing index.
+ * Type-changing duplicates keep the FIRST occupant and count one
+ * failure (oracle stanzas per new kind, probed W5-W7/D1-D3); same
+ * kind proceeds except L->L and P->P (File-exists) and D->F (the
+ * pre-existing EISDIR path). Pre-planted occupants are never in
+ * the table, so their replace semantics are unchanged. */
+typedef struct { uint32_t off; uint32_t len; char kind; } SeenEnt;
+typedef struct { SeenEnt *tab; size_t cap; size_t n; } Seen;
+static int seen_find(const Seen *sn, const char *arena,
+                     const char *target, size_t tlen, char *kind_out) {
+    if (!sn->tab || !sn->cap) return 0;
+    size_t mask = sn->cap - 1;
+    size_t s = pc_hash(target, tlen) & mask;
+    while (sn->tab[s].kind) {
+        if (sn->tab[s].len == tlen &&
+            !memcmp(arena + sn->tab[s].off, target, tlen)) {
+            *kind_out = sn->tab[s].kind;
+            return 1;
+        }
+        s = (s + 1) & mask;
+    }
+    return 0;
+}
+static int seen_grow(Seen *sn, const char *arena) {
+    size_t nc = sn->cap ? sn->cap * 2 : 64;
+    SeenEnt *nt = (SeenEnt *)calloc(nc, sizeof *nt);
+    if (!nt) return -1;
+    size_t mask = nc - 1;
+    for (size_t i = 0; i < sn->cap; i++) {
+        if (!sn->tab[i].kind) continue;
+        size_t s = pc_hash(arena + sn->tab[i].off, sn->tab[i].len) & mask;
+        while (nt[s].kind) s = (s + 1) & mask;
+        nt[s] = sn->tab[i];
+    }
+    free(sn->tab);
+    sn->tab = nt;
+    sn->cap = nc;
+    return 0;
+}
+static int seen_register(Seen *sn, char **parena, size_t *pa_len,
+                         size_t *pa_cap, const char *target, size_t tlen,
+                         char kind) {
+    char prev;
+    if (seen_find(sn, *parena, target, tlen, &prev)) return 0;
+    if ((sn->n + 1) * 10 > sn->cap * 7 && seen_grow(sn, *parena))
+        return -1;
+    uint32_t off;
+    if (pa_push(parena, pa_len, pa_cap,
+                (const unsigned char *)target, tlen, &off))
+        return -1;
+    size_t mask = sn->cap - 1;
+    size_t s = pc_hash(target, tlen) & mask;
+    while (sn->tab[s].kind) s = (s + 1) & mask;
+    sn->tab[s].off = off;
+    sn->tab[s].len = (uint32_t)tlen;
+    sn->tab[s].kind = kind;
+    sn->n++;
+    return 0;
+}
+static void abs_path_of(const char *path, char *buf, size_t cap) {
+    if (path[0] == '/') {
+        snprintf(buf, cap, "%s", path);
+    } else {
+        char cwd[4096];
+        if (getcwd(cwd, sizeof cwd))
+            snprintf(buf, cap, "%s/%s", cwd, path);
+        else
+            snprintf(buf, cap, "%s", path);
+    }
+}
+/* type-changing (or L->L/P->P) duplicate: keep first, count 1,
+ * oracle stanza for the attempted new kind; prev 'P' -> F is the
+ * deterministic-modal deliberate divergence (oracle hangs in a
+ * blocking fifo open; see report). */
+static void dup_fail(int *hdr, unsigned *fails, unsigned *sfails,
+                     char nk, char prev, const unsigned char *raw,
+                     size_t rawlen, const char *target) {
+    size_t eff = 0;
+    while (eff < rawlen && raw[eff]) eff++;
+    if (nk == 'D') {
+        print_hdr(hdr, 0xc804d800);
+        fprintf(stderr, "mkdir failed: %.*s\ncreating fs object: %.*s\n",
+                (int)eff, raw, (int)eff, raw);
+    } else if (nk == 'L') {
+        print_hdr(hdr, 0xc8050011);
+        fprintf(stderr, "File exists: symlink %.*s\n"
+                "creating fs object: %.*s\n",
+                (int)eff, raw, (int)eff, raw);
+    } else if (nk == 'P') {
+        print_hdr(hdr, 0xc8051c11);
+        fprintf(stderr, "File exists: mkfifo %.*s\n"
+                "creating fs object: %.*s\n",
+                (int)eff, raw, (int)eff, raw);
+    } else if (prev == 'L') { /* F on archive symlink: ELOOP */
+        char ab[8192];
+        abs_path_of(target, ab, sizeof ab);
+        print_hdr(hdr, 0xc305ac3e);
+        fprintf(stderr, "Too many levels of symbolic links: %.*s\n"
+                "Too many levels of symbolic links: %s\n"
+                "opening output file: %s\n", (int)eff, raw, ab, ab);
+    } else { /* F on archive fifo: deterministic modal */
+        print_hdr(hdr, 0x83058800);
+        fprintf(stderr, "a parent of path is not a directory: %.*s\n"
+                "invalid path: %.*s\n", (int)eff, raw, (int)eff, raw);
+    }
+    (*fails)++;
+    (*sfails)++;
+}
+
 static void extract_hpass(const Item *items, const Hln *hlns,
                                 size_t nhlns, const char *root,
                                 size_t rootlen, char *parena, Repl *repl,
                                 PCache *cache, int *hdr, unsigned *fails,
-                                unsigned *sfails) {
+                                unsigned *sfails, Seen *seen,
+                                char **pa_ptr, size_t *pa_len_p,
+                                size_t *pa_cap_p) {
     {
         int hfailed = 0;
         for (size_t i = 0; i < nhlns; i++) {
             const Entry *l = items[hlns[i].idx].e_lnk;
-            char *hpath = parena + hlns[i].off;
+            char *hpath = *pa_ptr + hlns[i].off;
+            (void)parena;
             char src[4096];
             if (safe_join(root, rootlen, l->raw, l->rawlen, src, sizeof src)) {
                 print_hdr(hdr, 0xc8104800);
@@ -2690,10 +2882,14 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                         (int)l->rawlen, l->raw);
                 (*fails)++; hfailed = 1; continue;
             }
-            if (ensure_parent(hpath, repl, cache)) {
-                print_hdr(hdr, 0xc8104800);
-                fprintf(stderr, "aad: mkdir for link\n");
-                (*fails)++; hfailed = 1; continue;
+            { /* fx4: blocked parent (2) falls through to the
+               * under_replaced PATH-side modal check below */
+                int er = ensure_parent(hpath, repl, cache, rootlen);
+                if (er < 0) {
+                    print_hdr(hdr, 0xc8104800);
+                    fprintf(stderr, "aad: mkdir for link\n");
+                    (*fails)++; hfailed = 1; continue;
+                }
             }
             if (under_replaced(hpath, repl)) {
                 /* H PATH-side: inline pair (hypothesis; A-027#2
@@ -2706,10 +2902,31 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                         (int)hp->rawlen, hp->raw);
                 (*fails)++; (*sfails)++; hfailed = 1; continue;
             }
+            { /* fx4 cluster C: an archive-created occupant keeps
+               * the target (oracle link EEXIST, D9/D10 probes);
+               * pre-planted occupants are replaced as before. */
+                char prevk;
+                if (seen_find(seen, *pa_ptr, hpath, strlen(hpath),
+                              &prevk)) {
+                    char ab[8192], as[8192];
+                    abs_path_of(hpath, ab, sizeof ab);
+                    abs_path_of(src, as, sizeof as);
+                    print_hdr(hdr, 0xc8102411);
+                    fprintf(stderr, "File exists: link %s ->%s\n", ab, as);
+                    (*fails)++; hfailed = 1; continue;
+                }
+            }
             unlink(hpath);
             if (link(src, hpath)) {
                 print_hdr(hdr, 0xc8104800);
                 fprintf(stderr, "aad: link %s\n", hpath);
+                (*fails)++; hfailed = 1; continue;
+            }
+            char hb[4096];
+            snprintf(hb, sizeof hb, "%s", hpath);
+            if (seen_register(seen, pa_ptr, pa_len_p, pa_cap_p, hb,
+                              strlen(hb), 'H')) {
+                FAIL("out of memory\n");
                 (*fails)++; hfailed = 1; continue;
             }
         }
@@ -2779,9 +2996,12 @@ static int extract(const Item *items, size_t nitems, const char *root,
         free(repl->s); free(repl->ln); free(repl); free(nroot);
         return -1;
     }
+    Seen seen;
+    memset(&seen, 0, sizeof seen);
     { /* R17: root gated on main repl, then reset (replaced root
-       * must not taint all; contents discarded as scratch before) */
-        int ror = mkdirs(root, repl, &cache);
+       * must not taint all; contents discarded as scratch before).
+       * fx4: root creation is mkone_dir (trusted caller path). */
+        int ror = mkdirs_root(root, &cache);
         repl->n = 0;
         if (ror) {
             FAIL("mkdir %s\n", root);
@@ -2859,7 +3079,11 @@ static int extract(const Item *items, size_t nitems, const char *root,
             fails++; hdr = 1; aborted = 1; break;
         }
         if (!p || p->st != 'P') continue; /* no PAT key: skip */
-        if (!p->rawlen) {
+        /* fx4 cluster E: PAT effective length stops at first NUL;
+         * an all-NUL PAT takes the empty-PAT branch (oracle Z1). */
+        size_t pat_eff = 0;
+        while (pat_eff < p->rawlen && p->raw[pat_eff]) pat_eff++;
+        if (!pat_eff) {
             /* PAT-empty: D=root meta target; F=EISDIR counted; else skip */
             if (t->num == 'D') {
                 if (oom_abort(rec_put(&dirs[ndirs], &parena, &pa_len,
@@ -2876,17 +3100,50 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     break;
                 neis++;
                 fails++; sfails++;
+            } else if (t->num == 'L') {
+                /* fx4 probe Z2: empty-PAT L fails File-exists on
+                 * the root target (oracle rc1, counted). */
+                print_hdr(&hdr, 0xc8050011);
+                fprintf(stderr, "File exists: symlink \n"
+                        "creating fs object: \n");
+                fails++; sfails++;
             }
             continue;
         }
         char target[4096];
-        if (safe_join(root, rootlen, p->raw, p->rawlen, target, sizeof target)) {
+        int sj = safe_join(root, rootlen, p->raw, p->rawlen, target,
+                           sizeof target);
+        if (sj == -2) { /* fx4 cluster D: invalid entry path abort */
+            fprintf(stderr, "Extraction failed\n"
+                    "extract failedError 0xbd03c400\n"
+                    "Invalid entry path\n"
+                    "archive stream read error (header)\n"
+                    "stream cancelled\n");
+            fails++; hdr = 1; aborted = 1; break;
+        }
+        if (sj) {
             FAIL("bad path\n"); fails++; hdr = 1; aborted = 1; break;
         }
         size_t tlen = strlen(target);
         if (midchain && shortidx == (size_t)-1 && nitems > 0 &&
             k == nitems - 1)
             continue; /* midchain clean parse: last item dropped (E4) */
+        /* fx4 cluster C: type-changing duplicate keeps first. */
+        if (t->num == 'F' || t->num == 'D' || t->num == 'L' ||
+            t->num == 'P') {
+            char prevk = 0;
+            if (seen_find(&seen, parena, target, tlen, &prevk)) {
+                int proceed =
+                    (prevk == (char)t->num &&
+                     (t->num == 'F' || t->num == 'D')) ||
+                    (prevk == 'D' && t->num == 'F');
+                if (!proceed) {
+                    dup_fail(&hdr, &fails, &sfails, (char)t->num, prevk,
+                             p->raw, p->rawlen, target);
+                    continue;
+                }
+            }
+        }
         /* DAT-complete short files take the normal path (unclo FULL). */
         int shortfull = 0;
         size_t sdl = 0, sdoff = 0, sdav = 0;
@@ -2949,7 +3206,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                             * below-gate A-028-EMPTY (n6c) which falls
                             * through. Midchain want-0: EMPTY (cxA/E/F,
                             * tr6-class via A-028). */
-                if (ensure_parent(target, repl, &cache)) {
+                if (ensure_parent(target, repl, &cache, rootlen) < 0) {
                     FAIL("mkdir %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
@@ -2964,10 +3221,12 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     break; /* short rest skipped (H-target: silent) */
                 /* A2-22: same G3 occupant rule as the normal F path:
                  * a pre-planted symlink is unlinked, never followed
-                 * by fopen("wb") to its outside target. */
+                 * by fopen("wb") to its outside target. fx4 cluster
+                 * F: fifo occupants are unlinked too (never block). */
                 {
                     struct stat sst;
-                    if (!lstat(target, &sst) && S_ISLNK(sst.st_mode))
+                    if (!lstat(target, &sst) &&
+                        (S_ISLNK(sst.st_mode) || S_ISFIFO(sst.st_mode)))
                         unlink(target);
                 }
                 FILE *f = fopen(target, "wb");
@@ -2997,31 +3256,36 @@ static int extract(const Item *items, size_t nitems, const char *root,
                               &fails, &hdr, &aborted))
                     break;
                 nfiles++;
+                if (oom_abort(seen_register(&seen, &parena, &pa_len,
+                                            &pa_cap, target, tlen, 'F'),
+                              &fails, &hdr, &aborted))
+                    break;
                 break; /* rest skipped */
             } else {
                 shortstop = 1;
             }
         }
         if (t->num == 'D') {
-            if (ensure_parent(target, repl, &cache)) {
+            if (ensure_parent(target, repl, &cache, rootlen) < 0) {
                 FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
-            /* D-under-replaced: same modal rule (hypothesis) */
+            /* D-under-blocked: non-F triple (fx4 probe E08:
+             * oracle adds the creating-fs-object line for D). */
             if (modal_child_check((ModalCk){
                     .target = target, .repl = repl, .hts = hts,
                     .nhts = nhts, .check_htarget = 0,
-                    .raw = p->raw, .rawlen = p->rawlen, .islink = 0,
+                    .raw = p->raw, .rawlen = p->rawlen, .islink = 1,
                     .cfs = cfs, .ncfs = &ncfs, .cfcap = cfcap,
                     .parena = &parena, .pa_len = &pa_len,
                     .pa_cap = &pa_cap, .fails = &fails,
                     .sfails = &sfails }))
                 continue;
-            /* A2-23: one directory-creation path (mkone): verified
-             * existing dir kept, non-dir occupant unlinked+replaced
-             * and tracked in repl (G9; D MOD via phase 3), missing
-             * created 0755, EEXIST verified by lstat before trust. */
-            if (mkone(target, tlen, repl, &cache)) {
+            /* A2-23 + fx4 cluster B: mkone_dir replaces a non-dir
+             * occupant with a real dir but does NOT taint repl, so
+             * children extract rc0 (oracle E12/E12b); D MOD via
+             * phase 3. EEXIST verified by lstat before trust. */
+            if (mkone_dir(target, tlen, &cache)) {
                 FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
@@ -3031,8 +3295,12 @@ static int extract(const Item *items, size_t nitems, const char *root,
                           &fails, &hdr, &aborted))
                 break;
             ndirs++;
+            if (oom_abort(seen_register(&seen, &parena, &pa_len,
+                                        &pa_cap, target, tlen, 'D'),
+                          &fails, &hdr, &aborted))
+                break;
         } else if (t->num == 'F') {
-            if (ensure_parent(target, repl, &cache)) {
+            if (ensure_parent(target, repl, &cache, rootlen) < 0) {
                 FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
@@ -3091,8 +3359,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     neis++;
                     fails++; sfails++; continue;
                 }
-                if (!use_tmp && have_fst && S_ISLNK(fst.st_mode))
-                    unlink(target); /* G3: symlink occupant silent-replace */
+                if (!use_tmp && have_fst &&
+                    (S_ISLNK(fst.st_mode) || S_ISFIFO(fst.st_mode)))
+                    unlink(target); /* G3+fx4F: symlink/fifo occupant
+                                     * silent-replace (never block) */
                 char tmpath[8192];
                 FILE *f;
                 if (use_tmp) {
@@ -3189,6 +3459,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
                           &fails, &hdr, &aborted))
                 break;
             nfiles++;
+            if (oom_abort(seen_register(&seen, &parena, &pa_len,
+                                        &pa_cap, target, tlen, 'F'),
+                          &fails, &hdr, &aborted))
+                break;
             if (h && !first) {
                 uint32_t hoff;
                 if (oom_abort(pa_push(&parena, &pa_len, &pa_cap,
@@ -3207,7 +3481,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
             const Entry *l = it->e_lnk;
             if (lnk_or_abort(it, p, &fails, &hdr, &aborted))
                 break;
-            if (ensure_parent(target, repl, &cache)) {
+            if (ensure_parent(target, repl, &cache, rootlen) < 0) {
                 FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
@@ -3225,7 +3499,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 FAIL("link target too long\n");
                 fails++; hdr = 1; aborted = 1; break;
             }
-            memcpy(lbuf, l->raw, l->rawlen); lbuf[l->rawlen] = 0;
+            /* fx4 cluster E: LNK target truncates at first NUL. */
+            size_t leff = 0;
+            while (leff < l->rawlen && l->raw[leff]) leff++;
+            memcpy(lbuf, l->raw, leff); lbuf[leff] = 0;
             /* A2-27: record reserved before creation (nfiles++
              * only on success below, so a create failure still
              * gets no meta; an OOM here creates nothing). */
@@ -3240,6 +3517,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 fails++; hdr = 1; aborted = 1; break;
             }
             nfiles++;
+            if (oom_abort(seen_register(&seen, &parena, &pa_len,
+                                        &pa_cap, target, tlen, 'L'),
+                          &fails, &hdr, &aborted))
+                break;
         } else if (t->num == 'H') {
             if (lnk_or_abort(it, p, &fails, &hdr, &aborted))
                 break;
@@ -3254,7 +3535,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 nhlns++;
             }
         } else if (t->num == 'P') {
-            if (ensure_parent(target, repl, &cache)) {
+            if (ensure_parent(target, repl, &cache, rootlen) < 0) {
                 FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
@@ -3280,6 +3561,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 fails++; hdr = 1; aborted = 1; break;
             }
             nfiles++;
+            if (oom_abort(seen_register(&seen, &parena, &pa_len,
+                                        &pa_cap, target, tlen, 'P'),
+                          &fails, &hdr, &aborted))
+                break;
         } else if (t->num == 'S') {
             scols[nscols++] = k; /* flushed forward after files-meta */
             fails++; sfails++;
@@ -3315,7 +3600,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
     extract_flush_fsts(items, fsts, nfsts, &hdr);
     /* H pass (runs even on abort per HAB; trailer iff failure) */
     extract_hpass(items, hlns, nhlns, root, rootlen, parena, repl,
-                &cache, &hdr, &fails, &sfails);
+                &cache, &hdr, &fails, &sfails, &seen, &parena,
+                &pa_len, &pa_cap);
     /* phase 3: dirs meta, reverse (children-first); root=outdir in place */
     extract_dirs_meta(items, dirs, ndirs, parena, shortidx, &hdr,
                       &fails, &dirfail);
@@ -3323,6 +3609,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
         fprintf(stderr, "%u entries failed to extract\n", sfails);
     extract_free_all(files, dirs, scols, fsts, eis, hlcs, hlns, parena,
                      &cache, repl, cfs, hts);
+    free(seen.tab);
     free(hlc_idx);
     free(nroot);
     return fails ? 1 : 0;
