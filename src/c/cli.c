@@ -22,7 +22,9 @@
 #define _DARWIN_C_SOURCE 1
 #include <compression.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <lzma.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -180,6 +182,191 @@ static int mkdir_p(const char *path) {
 static int file_exists(const char *p) {
     struct stat st;
     return stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+/* ---------- stream-input spool + signal cleanup ----------
+ * Non-regular archive inputs (pipe/FIFO/char/socket, e.g. /dev/stdin
+ * on a pipe) are spooled to a regular temp file so the existing
+ * seek/pread backends run byte-identically to file mode (oracle:
+ * aa extract/list accept stdin pipes and named FIFOs, rc+tree ==
+ * file mode; "-" is a literal path there, not stdin). The spool is
+ * a named mkstemp file (backends reopen it by name); SIGINT/SIGTERM
+ * during spooling or consumption unlinks it and re-raises, matching
+ * the oracle tools' death-by-signal rc. atexit is the safety net for
+ * plain return exits. */
+static char g_spool_path[CLI_PATHBUF];
+static volatile sig_atomic_t g_spool_active;
+static struct sigaction g_spool_old[2];
+static int g_spool_installed[2];
+static int g_spool_on;
+static int g_spool_atexit_on;
+
+static void spool_sig_handler(int sig) {
+    if (g_spool_active)
+        unlink(g_spool_path);
+    if (g_spool_installed[0])
+        sigaction(SIGINT, &g_spool_old[0], NULL);
+    if (g_spool_installed[1])
+        sigaction(SIGTERM, &g_spool_old[1], NULL);
+    signal(sig, SIG_DFL);
+    {
+        /* The signal is blocked while its handler runs; unblock it
+         * or the re-raise only pends and the _exit fallback fires
+         * (rc 128+sig instead of death-by-signal). */
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, sig);
+        sigprocmask(SIG_UNBLOCK, &set, NULL);
+    }
+    raise(sig);
+    _exit(128 + sig);
+}
+
+static void spool_atexit_cb(void) {
+    if (g_spool_active)
+        unlink(g_spool_path);
+}
+
+static void spool_install_cleanup(void) {
+    static const int sigs[2] = {SIGINT, SIGTERM};
+    int i;
+    if (!g_spool_atexit_on) {
+        g_spool_atexit_on = 1;
+        (void)atexit(spool_atexit_cb);
+    }
+    if (g_spool_on)
+        return;
+    g_spool_on = 1;
+    for (i = 0; i < 2; i++) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = spool_sig_handler;
+        sigemptyset(&sa.sa_mask);
+        if (sigaction(sigs[i], &sa, &g_spool_old[i]) == 0 &&
+            g_spool_old[i].sa_handler != SIG_IGN)
+            g_spool_installed[i] = 1;
+    }
+}
+
+static void spool_release(void) {
+    static const int sigs[2] = {SIGINT, SIGTERM};
+    int i;
+    if (g_spool_active) {
+        unlink(g_spool_path);
+        g_spool_active = 0;
+    }
+    if (g_spool_on) {
+        for (i = 0; i < 2; i++) {
+            if (g_spool_installed[i]) {
+                sigaction(sigs[i], &g_spool_old[i], NULL);
+                g_spool_installed[i] = 0;
+            }
+        }
+        g_spool_on = 0;
+    }
+}
+
+static void spool_begin(const char *path) {
+    snprintf(g_spool_path, sizeof g_spool_path, "%s", path);
+    g_spool_active = 1;
+    spool_install_cleanup();
+}
+
+/* Classify src for archive-input commands. 1: regular file (use src
+ * as-is, unchanged). 0: stream spooled to out (caller passes out to
+ * the backend, then calls spool_release). -1: stat failed (caller
+ * dies missing). -3: exists but neither regular nor stream (dir and
+ * block devices keep their existing per-command handling). -2:
+ * spool failed (die_msg already printed; caller returns 2). */
+static int spool_stream_input(const char *src, const char *who, char *out,
+                              size_t outsz) {
+    struct stat st;
+    char m[MSG_BUF];
+    const char *td;
+    int td_err = 0, ifd, ofd;
+    if (stat(src, &st) != 0)
+        return -1;
+    if (S_ISREG(st.st_mode))
+        return 1;
+    if (!S_ISFIFO(st.st_mode) && !S_ISCHR(st.st_mode) &&
+        !S_ISSOCK(st.st_mode))
+        return -3;
+    ifd = open(src, O_RDONLY);
+    if (ifd < 0) {
+        if (errno == ENOENT || errno == ENXIO)
+            return -1;
+        snprintf(m, sizeof m, "%s: cannot read input", who);
+        die_msg(m);
+        return -2;
+    }
+    td = getenv("TMPDIR");
+    if (!td || !*td)
+        td = "/Volumes/NVME/applearchive-cleanroom-ws/tmp";
+    if (mkdir_p(td) != 0)
+        td_err = errno ? errno : EIO;
+    else if (snprintf(g_spool_path, sizeof g_spool_path,
+                      "%s/aae-cli-in-XXXXXX", td) >=
+             (int)sizeof g_spool_path)
+        td_err = ENAMETOOLONG;
+    if (td_err) {
+        close(ifd);
+        snprintf(m, sizeof m, "%s: cannot use TMPDIR %s: %s", who, td,
+                 strerror(td_err));
+        die_msg(m);
+        return -2;
+    }
+    g_spool_active = 1;
+    spool_install_cleanup();
+    ofd = mkstemp(g_spool_path);
+    if (ofd < 0) {
+        int e = errno;
+        close(ifd);
+        spool_release();
+        snprintf(m, sizeof m, "%s: cannot use TMPDIR %s: %s", who, td,
+                 strerror(e));
+        die_msg(m);
+        return -2;
+    }
+    for (;;) {
+        uint8_t buf[65536];
+        ssize_t n = read(ifd, buf, sizeof buf);
+        ssize_t w = 0;
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0) {
+            close(ifd);
+            close(ofd);
+            spool_release();
+            snprintf(m, sizeof m, "%s: cannot read input", who);
+            die_msg(m);
+            return -2;
+        }
+        if (n == 0)
+            break;
+        while (w < n) {
+            ssize_t k = write(ofd, buf + w, (size_t)(n - w));
+            if (k < 0 && errno == EINTR)
+                continue;
+            if (k <= 0) {
+                close(ifd);
+                close(ofd);
+                spool_release();
+                snprintf(m, sizeof m, "%s: stdin spool failed", who);
+                die_msg(m);
+                return -2;
+            }
+            w += k;
+        }
+    }
+    close(ifd);
+    if (close(ofd) != 0) {
+        spool_release();
+        snprintf(m, sizeof m, "%s: stdin spool failed", who);
+        die_msg(m);
+        return -2;
+    }
+    snprintf(out, outsz, "%s", g_spool_path);
+    return 0;
 }
 
 /* ---------- probe ---------- */
@@ -562,31 +749,49 @@ static int cmd_aar_decode(int argc, char **argv) {
     src = pos[0];
     dst = pos[1];
     thr = opt_val(opts, nflags, "threads");
-    if (!file_exists(src)) {
-        free(pos);
-        return die_missing(src);
-    }
-    (void)av_push(&a, "aad");
-    (void)av_push(&a, src);
-    (void)av_push(&a, dst);
-    av_opt(&a, "--threads", thr);
-    (void)av_push(&a, NULL);
-    free(pos);
-    if (a.oom) {
-        free(a.v);
-        return die_msg("aar-decode: out of memory");
-    }
-    /* A8#12: mkdir only after the argv build + OOM check pass, so a
-     * failed run leaves no created OUTDIR behind. */
-    if (mkdir_p(dst) != 0) {
-        snprintf(m, sizeof m, "cannot mkdir: %s", dst);
-        free(a.v);
-        return die_msg(m);
-    }
     {
-        int rc = aad_main(a.n - 1, a.v);
-        free(a.v);
-        return rc;
+        /* Stream inputs (stdin pipe / FIFO) spool to a regular temp
+         * file first (oracle pipe parity); regular files take the
+         * identical path as before. Dirs/missing stay die_missing. */
+        char spath[CLI_PATHBUF];
+        int sr = spool_stream_input(src, "aar-decode", spath,
+                                    sizeof spath);
+        if (sr == -1 || sr == -3) {
+            free(pos);
+            return die_missing(src);
+        }
+        if (sr == -2) {
+            free(pos);
+            return 2;
+        }
+        (void)av_push(&a, "aad");
+        (void)av_push(&a, sr == 0 ? spath : src);
+        (void)av_push(&a, dst);
+        av_opt(&a, "--threads", thr);
+        (void)av_push(&a, NULL);
+        free(pos);
+        if (a.oom) {
+            free(a.v);
+            if (sr == 0)
+                spool_release();
+            return die_msg("aar-decode: out of memory");
+        }
+        /* A8#12: mkdir only after the argv build + OOM check pass, so a
+         * failed run leaves no created OUTDIR behind. */
+        if (mkdir_p(dst) != 0) {
+            snprintf(m, sizeof m, "cannot mkdir: %s", dst);
+            free(a.v);
+            if (sr == 0)
+                spool_release();
+            return die_msg(m);
+        }
+        {
+            int rc = aad_main(a.n - 1, a.v);
+            free(a.v);
+            if (sr == 0)
+                spool_release();
+            return rc;
+        }
     }
 }
 
@@ -1416,6 +1621,8 @@ static int cmd_aar_list(int argc, char **argv) {
     ScrCache lzw_scr = {NULL, COMPRESSION_LZFSE};
     int hard = 0, rc = 0;
     const char *inpath = NULL;
+    char spath[CLI_PATHBUF];
+    int spooled = 0;
     int json = 0, li;
     err[0] = 0;
     /* Argv: [--list-format json|text] IN (flag may precede or follow
@@ -1448,6 +1655,19 @@ static int cmd_aar_list(int argc, char **argv) {
     {
         static char list_obuf[65536];
         (void)setvbuf(stdout, list_obuf, _IOFBF, sizeof list_obuf);
+    }
+    {
+        /* Stream inputs spool to a regular file (oracle pipe/FIFO
+         * list parity); regular/other inputs keep the fopen ladder
+         * below byte-identical (missing/cannot-read as before). */
+        int sr = spool_stream_input(inpath, "aar-list", spath,
+                                    sizeof spath);
+        if (sr == -2)
+            return 2;
+        if (sr == 0) {
+            spooled = 1;
+            inpath = spath;
+        }
     }
     f = fopen(inpath, "rb");
     if (!f) {
@@ -1646,6 +1866,8 @@ out: /* Single exit ladder (A9#6 lp_free_all at every exit).
        * that never sets hard, and hard is only set on the break
        * paths that leave rc==0. Precedence here is hard first, then
        * rc, then the lp->oom latch (A9#9: rc2). */
+    if (spooled)
+        spool_release();
     fclose(f);
     free(paybuf);
     free(lzw_scr.p);
@@ -1977,13 +2199,19 @@ static int cmd_aea_id(int argc, char **argv) {
                      strerror(td_err));
             return die_msg(m);
         }
+        /* Named spool: the consumer reopens it by path, so it cannot
+         * be unlinked at create; SIGINT/SIGTERM cleanup unlinks it
+         * and re-raises (death-by-signal rc unchanged). */
+        spool_begin(path);
         fd = mkstemp(path);
         if (fd < 0) {
             int e = errno;
+            spool_release();
             snprintf(m, sizeof m, "aea-id: cannot use TMPDIR %s: %s", td,
                      strerror(e));
             return die_msg(m);
         }
+        snprintf(g_spool_path, sizeof g_spool_path, "%s", path);
         for (;;) {
             ssize_t w = 0;
             n = read(STDIN_FILENO, buf, sizeof buf);
@@ -1994,7 +2222,7 @@ static int cmd_aea_id(int argc, char **argv) {
             total += (unsigned long long)n;
             if (total > (1ULL << 30)) {
                 close(fd);
-                unlink(path);
+                spool_release();
                 return die_msg("aea-id: stdin spool too large");
             }
             while (w < n) {
@@ -2003,7 +2231,7 @@ static int cmd_aea_id(int argc, char **argv) {
                     continue;
                 if (k <= 0) {
                     close(fd);
-                    unlink(path);
+                    spool_release();
                     return die_msg("aea-id: stdin spool failed");
                 }
                 w += k;
@@ -2011,11 +2239,11 @@ static int cmd_aea_id(int argc, char **argv) {
         }
         if (n < 0) {
             close(fd);
-            unlink(path);
+            spool_release();
             return die_msg("aea-id: stdin read failed");
         }
         if (close(fd) != 0) {
-            unlink(path);
+            spool_release();
             return die_msg("aea-id: stdin spool failed");
         }
         /* Direct in-process call below with the spool path. */
@@ -2034,13 +2262,13 @@ static int cmd_aea_id(int argc, char **argv) {
         if (a.oom) {
             free(a.v);
             if (spool)
-                unlink(path);
+                spool_release();
             return die_msg("aea-id: out of memory");
         }
         outrc = aead_main(a.n - 1, a.v);
         free(a.v);
         if (spool)
-            unlink(path);
+            spool_release();
         return outrc;
     }
 }
