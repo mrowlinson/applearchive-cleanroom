@@ -177,10 +177,16 @@ echo "== cells refusal propagation (honest backend errors -> CLI exit 2 + marker
 mkdir -p "$WORK/zerosdir"
 head -c 2000 /dev/zero > "$WORK/zerosdir/z.bin"
 freeze "$WORK/zerosdir"
-# lzraven: zeros run + small block -> an all-zeros block N=1024 > scope 820 -> LzRavenUnclosed
+# lzraven acceptance (fx8 refusal removal): oracle NEVER refuses all-zero
+# slices >820 (r4: ct-a zero 1GiB rc0, no threshold; fx8: stream 95->114,
+# REJ10->0). Both run_impl legs (C binary / py src/aae-cli) accept rc0;
+# C bytes == oracle, py stored-guess frame-valid (PROTO GAP class).
+rm -f "$WORK/x-rav.aar"
 run_impl aar-encode --alg lzraven --block 1k --threads 1 "$WORK/zerosdir" "$WORK/x-rav.aar" 2>"$WORK/ref-rav.stderr"; rc=$?
-[ "$rc" -eq 2 ] && pass "refuse-rav-exit" || fail "refuse-rav-exit"
-grep -q "lzraven unclosed" "$WORK/ref-rav.stderr" && pass "refuse-rav-marker" || fail "refuse-rav-marker"
+[ "$rc" -eq 0 ] && pass "accept-rav-exit" || fail "accept-rav-exit"
+grep -q "unclosed" "$WORK/ref-rav.stderr" && fail "accept-rav-marker" || pass "accept-rav-marker"
+[ -s "$WORK/x-rav.aar" ] && pass "accept-rav-output" || fail "accept-rav-output"
+if run_impl aar-decode "$WORK/x-rav.aar" "$WORK/rt-rav" 2>/dev/null && diff -r "$WORK/zerosdir" "$WORK/rt-rav" >/dev/null 2>&1; then pass "accept-rav-roundtrip"; else fail "accept-rav-roundtrip"; fi
 # lzbitmap: zeros file trips the order0-hot1 guard -> LzBitmapMatchFound
 run_impl aar-encode --alg lzbitmap --threads 1 "$WORK/zerosdir" "$WORK/x-lzbm.aar" 2>"$WORK/ref-lzbm.stderr"; rc=$?
 [ "$rc" -eq 2 ] && pass "refuse-lzbm-exit" || fail "refuse-lzbm-exit"
