@@ -2438,7 +2438,7 @@ static int dec_root_parse(KD kd, const uint8_t *cmac, const uint8_t *auth,
      * MAC-validated complete clusters and fails at the truncation
      * point (oracle prefix parity). arc < prologue_end stays fatal. */
     (void)blen;
-    if (arc < prologue_end) return fail("truncated archive");
+    if (arc < prologue_end) return fail("Decryption failed");
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
     *orig_out = orig; *arc_out = arc; *segper_out = segper;
@@ -2460,7 +2460,7 @@ static int dec_cluster_header(cur *c, KD kd, int ci, uint32_t segper,
          * prefix hand-off in dec_clusters; never freed here. */
         if (cread(c, shsz * segper, &shs) || cread(c, 32, &nmac) ||
             cread(c, 32 * (size_t)segper, &sms))
-            { memset(chk, 0, sizeof chk); (void)obuf; return fail("truncated cluster header"); }
+            { memset(chk, 0, sizeof chk); (void)obuf; return fail("Decryption failed"); }
         size_t nsslen = 32 + 32 * (size_t)segper;
         uint8_t *nss = build_nss(nmac, sms, segper);
         if (!nss) { memset(chk, 0, sizeof chk); (void)obuf; return fail("out of memory"); }
@@ -2545,7 +2545,7 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
             for (size_t i = 0; i < need; i++) {
                 if (!fcodes[i]) continue;
                 if (fcodes[i] == DEC_F_TRUNC)
-                    err_set_tls("truncated segment");
+                    err_set_tls("Decryption failed");
                 else if (fcodes[i] == DEC_F_SIZE)
                     err_set_tls("segment size wrong");
                 else if (fcodes[i] == DEC_F_CKSUM)
@@ -2593,7 +2593,7 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
                     if (ct_ne(m, nmac, 32)) failed = 1;
                 }
                 if (failed) {
-                    err_set_tls(failed == 2 ? "truncated archive"
+                    err_set_tls(failed == 2 ? "Decryption failed"
                                             : "padding auth failed");
                     free(offs); free(trunc); free(plains);
                     free(plainls); free(fcodes); free(errs);
@@ -2714,7 +2714,7 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
     if (orig == 0) {
         if (arc > prologue_end) {
             uint8_t m[32];
-            if ((uint64_t)blen < arc) return fail("truncated archive"); /* D2 */
+            if ((uint64_t)blen < arc) return fail("Decryption failed"); /* D2 */
             /* HMAC(padkey, blob[pe:arc]) == cmac */
             hmac_sha256(padkey, 32, blob + prologue_end,
                         arc - prologue_end, m);
@@ -5676,7 +5676,7 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
     if (bs_dec < AEAD_MIN_SEG_SIZE || bs_dec > AEAD_MAX_SEG_SIZE) { fail("segment size wrong"); return -1; }
     /* D2: blen < arc proceeds; clusters emit as they validate and
      * the loop fails at the truncation point (oracle prefix). */
-    if (arc < prologue_end) { fail("truncated archive"); return -1; }
+    if (arc < prologue_end) { fail("Decryption failed"); return -1; }
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
     *prologue_end_out = prologue_end; memcpy(cmac_cur_out, cmac_cur, 32);
@@ -5743,7 +5743,7 @@ static int sdec_cluster_header(FILE *blobf, uint64_t blen, uint32_t segper,
                               32ull * (uint64_t)segper;
             if (hdr_pos < 0 || (uint64_t)hdr_pos > blen ||
                 hbytes > blen - (uint64_t)hdr_pos) {
-                fail("truncated cluster header"); return -1;
+                fail("Decryption failed"); return -1;
             }
             if (!shs_enc_buf) shs_enc_buf = malloc(shs_len ? shs_len : 1);
             if (!sms_buf) sms_buf = malloc(segper ? 32ull * segper : 1);
@@ -5759,7 +5759,7 @@ static int sdec_cluster_header(FILE *blobf, uint64_t blen, uint32_t segper,
                 !fread_exact(blobf, nmacb, 32) ||
                 !fread_exact(blobf, sms, 32ull * segper)) {
                 
-                fail("truncated cluster header"); return -1;
+                fail("Decryption failed"); return -1;
             }
             uint64_t segpos = (uint64_t)hdr_pos + hbytes;
             uint8_t *nss = build_nss(nmacb, sms, segper);
@@ -5841,7 +5841,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                                 (void)segwin_wait(win, k % nw_slots);
                                 if (sk->fcode) { sdec_fmsg(sk, winerr); break; }
                             }
-                            if (!winerr[0]) snprintf(winerr, sizeof winerr, "truncated segment");
+                            if (!winerr[0]) snprintf(winerr, sizeof winerr, "Decryption failed");
                             lfail = 1; lfail_flush = 1; break;
                         }
                         s->csz = csz; s->idx = (uint32_t)i_r; s->osz = osz;
@@ -5894,7 +5894,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                 if ((uint64_t)csz > avail) {
                     free(sh);
                     *flush_out = 1; *validated_out = total_plain;
-                    fail("truncated segment"); return -1;
+                    fail("Decryption failed"); return -1;
                 }
                 if ((size_t)csz > cdata_cap) {
                     /* A7-10: contents dead (prior segment consumed,
@@ -5916,7 +5916,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                 if (!fread_exact(blobf, cdata, csz)) {
                     free(sh);
                     *flush_out = 1; *validated_out = total_plain;
-                    fail("truncated segment"); return -1;
+                    fail("Decryption failed"); return -1;
                 }
                 uint8_t *plain = NULL; size_t plainl = 0;
                 int fcode = 0; char serr[256]; serr[0] = 0;
@@ -6017,7 +6017,7 @@ static int sdec_clusters(FILE *blobf, const char *outp,
                         : check_pad_auth(blobf, segpos, arc - segpos,
                                           padkey, nmacb) ? 1 : 0;
                     if (pad_bad) {
-                        fail(pad_bad == 2 ? "truncated archive"
+                        fail(pad_bad == 2 ? "Decryption failed"
                                           : "padding auth failed");
                         if (!has_range &&
                             sdec_trunc_to_quantum(outf, total_plain) == 0)
@@ -6108,7 +6108,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
     if (!odir) { fail("out of memory"); goto sdec_out; }
     if (orig == 0) {
         if (arc > prologue_end) {
-            if (blen < arc) { fail("truncated archive"); goto sdec_out; } /* D2 */
+            if (blen < arc) { fail("Decryption failed"); goto sdec_out; } /* D2 */
             if (check_pad_auth(blobf, prologue_end,
                                arc - prologue_end, padkey, cmac_cur)) {
                 fail("padding auth failed"); goto sdec_out;

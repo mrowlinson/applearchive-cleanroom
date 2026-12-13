@@ -424,14 +424,14 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
     if segsz > (256 << 20):
         raise FmtErr("segment size wrong")
     if range_off is not None and range_off < 0:
-        raise FmtErr("bad range offset")
+        raise FmtErr("Decryption")
     if range_size is not None and range_size < 0:
-        raise FmtErr("bad range size")
+        range_size = None  # bed Q3: negative size = absent (C/oracle)
     shsz = 8 + CKSUM_SIZE[ckalg]
     if orig != 0 and len(blob) < prologue_end + shsz * segper + 32 + 32 * segper:
-        raise FmtErr("truncated cluster header")
+        raise FmtErr("Decryption failed")
     if len(blob) < arc:
-        raise FmtErr("truncated archive")
+        raise FmtErr("Decryption failed")
     padkey = hkdf(32, kd.main, b"AEA_PAK")  # A-016B: interop const, NOTE-25 sanctioned
     if orig == 0:
         if arc > prologue_end and not hmac.compare_digest(
@@ -449,7 +449,7 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
         nmac = f.read(32)
         smacs = f.read(32 * segper)
         if len(smacs) < 32 * segper:
-            raise FmtErr("truncated cluster header")
+            raise FmtErr("Decryption failed")
         sh = dec_ver(chk, sh, nmac + smacs, cmac)
         for i in range(segper):
             h = sh[shsz * i:shsz * (i + 1)]
@@ -457,7 +457,7 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
             want_ck = h[8:]
             data = f.read(csz)
             if len(data) < csz:
-                raise FmtErr("truncated segment")
+                raise FmtErr("Decryption failed")
             data = dec_ver(kd.segkey(ck, i), data, b"", smacs[32 * i:32 * (i + 1)])
             seg_start = plain_pos
             plain_pos += osz
@@ -1132,6 +1132,15 @@ def _decrypt_cmd(a, blob):
     _validate_decrypt_argv(a)  # D3: syntax only; values unused below
     symkey, pw, recip, spub = load_key_args(
         a, "recipient_priv", "sign_pub", defer_sign=True)
+    if a.range_offset is not None and a.range_offset < 0:
+        # bed Q3 (aeadc.c do_decrypt): bare 'Decryption' (no prefix/NL),
+        # rc1, and an empty output file is created.
+        try:
+            _write_output(a.o, b"")
+        except (OSError, ValueError):
+            pass
+        sys.stderr.write("Decryption")
+        return 1
     out = decrypt_aea(blob, symkey, recip, pw, spub,
                       a.range_offset, a.range_size)
     _write_output(a.o, out)
