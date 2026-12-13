@@ -8,17 +8,19 @@
 # is required (perf7-P1); py lzraven.py is still stored-guess and diverges
 # from oracle by design, documented there, non-failing here.
 # Covers: zeros sweep T0..T3 + stored edges, stored randoms, greet,
-# unclosed refusals (exit code + stderr byte-identical), the rep cell
+# zeros>820 (C==oracle required; oracle never refuses, py stored-guess
+# gap documented non-failing), the rep cell
 # (C==oracle required + frame-valid; py stored-guess gap documented), and
 # the two e2e .aar cells incl. a 1k-block multi-block chain.
 # Mapping to tests/test_lzraven.sh cells: ZCELL lz-zN -> stream cells here;
-# RCELL lz-rN + lz-greet -> stored cells here; lz-uN -> refusal cells here;
+# RCELL lz-rN + lz-greet -> stored cells here; lz-uN -> zeros>820
+# C==oracle cells here (py stored-guess gap documented there);
 # rep -> C==oracle cell here (py gap documented); lz-e2e-* -> e2e cells here (also runnable with
 # ENC_BIN=$AAE_C in test_lzraven.sh).
 # UNIFIED MAPPING (cport-unify): old `"$AAE_C" <dir> <out> --alg lzraven ...`
 # e2e cells are now `"$CLI" aar-encode --alg lzraven ... <dir> <out>` — same
 # ae_main code path, same bytes, same exits (e2e cells are success paths;
-# refusal cells use the committed stream harness, untouched). Cell count and
+# zeros>820 cells use the committed stream harness, untouched). Cell count and
 # oracle comparisons unchanged.
 # Usage: TMPDIR=<nvme-scratch> sh tests/test_lzraven_c.sh [workdir]
 # Needs: CLI (default $ROOT/build/aae-cli), CT, AA. Exit 0 GREEN/1 RED/2 setup.
@@ -65,17 +67,26 @@ echo "== zeros-N sweep (T0..T3 + stored edges) =="
 for s in 0 1 2 16 62 63 64 65 100 124 125 126 127 128 129 200 255 256 257 300 380 381 382 383 398 399 400 408 409 440 472 473 474 488 505 511 512 600 728 729 730 731 746 747 756 757 788 804 805 820; do
   ZCELL "$s"
 done
-echo "== unclosed-N (both must refuse, stderr byte-identical) =="
+echo "== zeros>820-N (C==oracle required; py stored-guess gap documented) =="
+# Oracle never refuses zeros>820 (rc0 to 1GiB, black-box proven): C
+# routes these to the general encoder and must byte-match oracle.
+# Python lzraven.py has no general encoder: it accepts (stored-guess,
+# frame-valid) but bytes diverge by design -- documented, non-failing.
 for s in 821 1077 1500 524288; do
   head -c "$s" /dev/zero > "$WORK/u$s.bin" 2>/dev/null || { echo "FAIL u$s input"; FAIL=1; continue; }
   [ "$(sz "$WORK/u$s.bin")" -eq "$s" ] || { echo "FAIL u$s input-size"; FAIL=1; continue; }
+  "$CT" -encode -a lzraven -i "$WORK/u$s.bin" -o "$WORK/u$s.ora.rav" 2>/dev/null || { echo "FAIL u$s oracle rc"; FAIL=1; continue; }
+  rm -f "$WORK/u$s.py.rav"
   python3 "$ROOT/src/lzraven.py" --raw "$WORK/u$s.bin" "$WORK/u$s.py.rav" 2>"$WORK/u$s.py.err"; prc=$?
-  "$WORK/ravstream" --raw "$WORK/u$s.bin" "$WORK/u$s.c.rav" 2>"$WORK/u$s.c.err"; crc=$?
-  if [ "$prc" = "$crc" ] && [ "$crc" != 0 ] && cmp -s "$WORK/u$s.py.err" "$WORK/u$s.c.err"; then
-    chk "lz-u$s" str "ERROR" "0"
+  "$WORK/ravstream" --raw "$WORK/u$s.bin" "$WORK/u$s.c.rav" 2>"$WORK/u$s.c.err" || { echo "FAIL u$s C rc"; FAIL=1; continue; }
+  if cmp -s "$WORK/u$s.py.rav" "$WORK/u$s.c.rav"; then
+    echo "NOTE u$s: py==C (py rc=$prc)"
   else
-    echo "FAIL u$s: py rc=$prc C rc=$crc"; FAIL=1
+    echo "NOTE u$s: py!=C (py stored-guess gap, documented, non-failing; py rc=$prc)"
+    [ "$prc" = 0 ] || { echo "FAIL u$s py rc=$prc want 0 (acceptance parity)"; FAIL=1; }
   fi
+  if ! cmp -s "$WORK/u$s.ora.rav" "$WORK/u$s.c.rav"; then echo "FAIL u$s C!=oracle bytes"; FAIL=1; continue; fi
+  chk "lz-u$s" sha "$(sha "$WORK/u$s.c.rav")" "$(sz "$WORK/u$s.c.rav")"
 done
 echo "== stored cells (random + greet, py==C + pins) =="
 RCELL() { # tag size seed

@@ -1208,8 +1208,10 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
         t.kind = RV_LIT; t.byte = byte; t.len = 1;
         rv_relax(cx, d, pos, &t, c);
     }
-    /* rep1 */
-    if (m->rep[0] <= pos && d[pos] == d[pos - m->rep[0]]) {
+    /* rep1: offered only when the rep0 match is len1 (oracle offers
+     * the maximal rep0 token only; len>=2 goes to REPS/REPL below). */
+    if (m->rep[0] <= pos && d[pos] == d[pos - m->rep[0]] &&
+        rv_mlen(d, pos, m->rep[0], 2, cx->endpos) < 2) {
         double c = rv_bitcost(m->is_match[st][ps], 0) +
                    rv_symcost(RVBPTR(m, RVB_CMD(st)), 7);
         RvTok t = {0};
@@ -1659,22 +1661,18 @@ done:
 
 /* Boundary map (wave7 perf7-P1, oracle ct/aa parity corpus):
  * match iff n==0 (12B empty), n<64 (stored frame), all-zero
- * 64..820 (template payload T0..T3), or a non-zero slice whose
+ * 64..820 (template payload T0..T3), or a slice whose
  * general framed encode lands byte-identical (compressed frames
  * kept iff coded plen < chunk; else stored — random/greet/text-64
  * cells store exactly as before).  Landed classes (aa dir parity):
  * beds empty/one-empty/one-byte, random at all swept sizes,
  * structured file content <=65B.  Remaining divergent classes
- * (sizes/shas in the lane report): all-zero n>820 (refused here;
- * oracle compresses — kept refusal to preserve the python-parity
- * pinned cells); text-bearing inners (DP micro-divergences: the
- * oracle parse is exact-cost cheaper by ~10b/stream on those);
+ * (sizes/shas in the lane report): text-bearing inners (DP
+ * micro-divergences: the oracle parse is exact-cost cheaper by
+ * ~10b/stream on those);
  * structured content >=100B (micro-diffs, and at >=64KiB ours
  * compresses smaller — finder finds matches the oracle misses);
- * long zero runs >=~5KiB at some alignments (snapshot split
- * rep1+match vs oracle maximal match); second+ frames of purely
- * repetitive 1MiB-class slices (same split class at frame
- * starts); oracle match lengths shorter than maximal for a dist
+ * oracle match lengths shorter than maximal for a dist
  * (decoy class: len4 where 10 available). */
 
 /* Write one framed stream into o (caller sized it).
@@ -1721,12 +1719,10 @@ uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
     for (size_t i = 0; i < n; i++) {
         if (d[i]) { allzero = 0; break; }
     }
-    if (allzero && n > (size_t)LZRAVEN_SCOPE_MAX) {
-        snprintf(err, errcap, "zeros N=%zu beyond proto scope %d",
-                 n, LZRAVEN_SCOPE_MAX);
-        return NULL;
-    }
-    if (n >= 64 && !allzero)
+    /* All-zero slices past the T0..T3 template scope (820) route to
+     * the general framed encoder: the oracle never refuses (1GiB
+     * zeros rc0, black-box proven); 820 is only the template scope. */
+    if (n >= 64 && (!allzero || n > (size_t)LZRAVEN_SCOPE_MAX))
         return rv_encode_general(d, n, on, err, errcap);
     {
         /* n==0 empty, n<64 stored, all-zero 64..820 template: the

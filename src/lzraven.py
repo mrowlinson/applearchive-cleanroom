@@ -6,8 +6,13 @@ Scope (proto): single-frame streams only.
   - n < 64                     -> stored frame (bedded MIN_COMPRESS).
   - zeros, 64 <= n <= 820      -> synthesized T0/T1/T2/T3 payload
                                   (closed-form tiers + in-repo tables).
-  - zeros, n > 820             -> LzRavenUnclosed (honest error; sibling
-                                  lanes own T4+; never emit wrong bytes).
+  - zeros, n > 820             -> STORED-GUESS (PROTO GAP, same class as
+                                  non-zero >=64 below): the oracle never
+                                  refuses and compresses these, so bytes
+                                  diverge; frame stays valid. Refusal
+                                  removed for acceptance parity; byte
+                                  parity needs a general encoder (C owns
+                                  it in src/c/lzravenc.c).
   - non-zero, n < 64           -> stored frame (bedded MIN_COMPRESS).
   - non-zero, n >= 64          -> STORED-GUESS (PROTO GAP): general payload
                                   grammar unknown; output equals oracle iff
@@ -38,7 +43,7 @@ try:
 finally:
     sys.path[:] = _saved_path  # import-time path mutation must not persist
 
-RAV_SCOPE_MAX = 820  # zeros synthesis cap: T0..T3 (sibling lanes own T4+)
+RAV_SCOPE_MAX = 820  # zeros template scope: T0..T3 synthesis cap (not a refusal)
 
 
 class LzRavenUnclosed(Exception):
@@ -205,7 +210,9 @@ def _t3(off):
 
 
 def zeros_payload(n):
-    """Synthesize the compressed payload for n zeros. Raises if out of scope."""
+    """Synthesize the T0..T3 payload for n zeros (template scope <=820).
+    Raises LzRavenUnclosed past scope; encode_stream routes those to
+    stored-guess instead of refusing."""
     if n < 64:
         raise ValueError("zeros N=%d below MIN_COMPRESS scope (want >=64)" % n)
     if n <= 127:
@@ -227,8 +234,10 @@ def encode_stream(data):
         return MAGIC + bytes(8)
     if n < MIN_COMPRESS:
         pay, store = data, 1
-    elif not any(data):  # all zeros, >= MIN_COMPRESS
+    elif not any(data) and n <= RAV_SCOPE_MAX:  # all zeros, template scope
         pay, store = zeros_payload(n), 0
+    elif not any(data):  # all zeros past template scope: stored-guess gap
+        pay, store = data, 1
     else:
         # PROTO GAP (stored-guess): general grammar unknown; byte-identical
         # iff oracle stores this input. Battery proves pinned cells.
