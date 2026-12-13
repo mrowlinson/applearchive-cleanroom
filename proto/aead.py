@@ -155,6 +155,10 @@ def scrypt_key(pw, salt, n):
 # BOTH encrypt and decrypt; shorter -> "Password is too short"
 # (oracle error 0xb9076000). Other profiles take keys, not passwords.
 MIN_PASSWORD_BYTES = 20
+# Oracle pw max (bisected fx1): stripped/file length <= 256 accepted,
+# 257+ -> "Password is too long" rc1 (file counted after trailing
+# CR/LF strip; direct value counted raw). C check_password mirror.
+MAX_PASSWORD_BYTES = 256
 
 
 def check_password(password):
@@ -162,6 +166,8 @@ def check_password(password):
         raise FmtErr("password required")
     if len(_pw_bytes(password)) < MIN_PASSWORD_BYTES:
         raise FmtErr("Password is too short")
+    if len(_pw_bytes(password)) > MAX_PASSWORD_BYTES:
+        raise FmtErr("Password is too long")
     return password
 
 
@@ -372,6 +378,13 @@ def _resolve_symkey(prof, sstr, pub, salt, symkey, recip_priv,
     if prof in (0, 2, 4):
         if sign_pub is None:
             raise FmtErr("sign_pub required")
+        # fx1pwargv D4: decrypt CLI passes sign_pub as a PATH (str),
+        # opened here -- the first point a signed profile needs it.
+        # Unsigned profiles never reach this branch, so a missing/
+        # garbage/empty -sign-pub path decrypts rc0 (oracle parity).
+        if isinstance(sign_pub, str):
+            with open(sign_pub, "rb") as fh:
+                sign_pub = fh.read()
         spub = load_pub(sign_pub, "sign_pub")
     return sender, recip, spub, symkey, salt
 
@@ -900,7 +913,7 @@ def _strip_trailing_eol(raw):
     return raw.rstrip(b"\r\n")
 
 
-def load_key_args(a, recip_name, sign_name):
+def load_key_args(a, recip_name, sign_name, defer_sign=False):
     """Shared encrypt/decrypt key loading -> (symkey, pw, recip, sign).
     key-file then key-value (later wins), password then password-file.
     Empty-string flag values are errors at the flag, not silently
@@ -931,10 +944,15 @@ def load_key_args(a, recip_name, sign_name):
             recip = fh.read()
     sign_path = getattr(a, sign_name, None)
     if sign_path is not None:
-        if not sign_path:
-            raise FmtErr("empty key path")
-        with open(sign_path, "rb") as fh:
-            sign = fh.read()
+        if defer_sign:
+            # fx1pwargv D4 (decrypt): keep the path unopened; opened
+            # in _resolve_symkey only for signed profiles 0/2/4.
+            sign = sign_path
+        else:
+            if not sign_path:
+                raise FmtErr("empty key path")
+            with open(sign_path, "rb") as fh:
+                sign = fh.read()
     return symkey, pw, recip, sign
 
 
@@ -1061,9 +1079,45 @@ def _encrypt_cmd(a, data):
     return 0
 
 
+# fx1pwargv D3: oracle decrypt accepts global -profile/-checksum,
+# validates SYNTAX only, values ignored (header wins -- decrypt reads
+# prof/sstr/ckalg from the parsed header, never these CLI values).
+# Profile: "" == absent; else strtol-style index 0..5 (leading ws ok,
+# trailing junk invalid) or exact profile name. Checksum: CKSUM_ENC
+# names; "" INVALID. Checksum validated before profile (oracle).
+PROFILE_NAMES = {
+    "hkdf_sha256_hmac__none__ecdsa_p256",
+    "hkdf_sha256_aesctr_hmac__symmetric__none",
+    "hkdf_sha256_aesctr_hmac__symmetric__ecdsa_p256",
+    "hkdf_sha256_aesctr_hmac__ecdhe_p256__none",
+    "hkdf_sha256_aesctr_hmac__ecdhe_p256__ecdsa_p256",
+    "hkdf_sha256_aesctr_hmac__scrypt__none",
+}
+
+
+def _dec_profile_syntax_ok(v):
+    if v is None or v == "":
+        return True
+    if v in PROFILE_NAMES:
+        return True
+    s = v.lstrip(" \t\n\r\v\f")  # strtol skips leading whitespace
+    body = s[1:] if s[:1] in ("+", "-") else s
+    if not body or not all("0" <= ch <= "9" for ch in body):
+        return False
+    return 0 <= int(s) <= 5
+
+
+def _validate_decrypt_argv(a):
+    if a.checksum is not None and a.checksum not in CKSUM_ENC:
+        raise FmtErr("Invalid checksum: %s" % a.checksum)
+    if not _dec_profile_syntax_ok(a.profile):
+        raise FmtErr("Invalid profile: %s" % a.profile)
+
+
 def _decrypt_cmd(a, blob):
+    _validate_decrypt_argv(a)  # D3: syntax only; values unused below
     symkey, pw, recip, spub = load_key_args(
-        a, "recipient_priv", "sign_pub")
+        a, "recipient_priv", "sign_pub", defer_sign=True)
     out = decrypt_aea(blob, symkey, recip, pw, spub,
                       a.range_offset, a.range_size)
     _write_output(a.o, out)
@@ -1084,6 +1138,8 @@ def main(argv):
     d.add_argument("--sign-pub", default=None)
     d.add_argument("--range-offset", type=int, default=None)
     d.add_argument("--range-size", type=int, default=None)
+    d.add_argument("--profile", default=None)  # D3: validate+ignore
+    d.add_argument("--checksum", default=None)  # D3: validate+ignore
     g = sub.add_parser("id")
     g.add_argument("-i", required=True)
     e = sub.add_parser("encrypt")
