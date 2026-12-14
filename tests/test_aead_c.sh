@@ -64,6 +64,7 @@ awk 'BEGIN{for(i=0;i<10000;i++)printf "line %05d The quick brown fox jumps over 
 head -c 3000000 /dev/urandom > "$WORK/multi.bin" # A22-52 INEFF 3MB (was 17MB); multi-cluster chain still exercised at 64k blocks
 PW="pw-20-bytes-long-ok!!"
 head -c 32 /dev/urandom > "$WORK/key32.bin"
+head -c 16 /dev/urandom > "$WORK/key16.bin" # fx52 D6: p0 --key file16 spelling
 openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/ec-priv.pem" 2>/dev/null
 openssl ec -in "$WORK/ec-priv.pem" -pubout -out "$WORK/ec-pub.pem" 2>/dev/null
 openssl ecparam -name secp384r1 -genkey -noout -out "$WORK/ec384-priv.pem" 2>/dev/null
@@ -218,6 +219,57 @@ ex0() { # $1=tag $2=want-msg-or-empty rest=args($CLI aeadc ... -o OUT)
   _out=$("$CLI" aeadc "$@" 2>&1); _rc=$?
   if [ $_rc -eq 1 ] && [ -n "$_out" ] && { [ -z "$_msg" ] || echo "$_out" | grep -qF -e "$_msg"; } && [ -f "$_tgt" ] && [ ! -s "$_tgt" ]; then ok "$_tag"; else bad "$_tag(rc=$_rc out=$_out tgt=$_tgt)"; fi
 }
+# fx52 D5 (r35gates7 C5): preseeded -o variants of the ex0 classes. Per the
+# r35 C5 oracle matrix (probe1.log C5 x30, preseed 100B 0640): validation-
+# first classes (badflag, prof9syn) leave the preseed INTACT (bytes+mtime);
+# post-open classes trunc0 it. ex0 above proves absent->0B only; these pin
+# the preseeded side (a validation-first truncator / post-open leaver would
+# pass ex0 and fail here).
+preseed() { # $1=tgt: 100B 'S' sentinel, 0640, mtime 2001-01-01, sibling .sent copy
+  head -c 100 /dev/zero | tr '\0' 'S' > "$1"
+  chmod 0640 "$1"
+  touch -t 200101010000 "$1"
+  cp "$1" "$1.sent"
+}
+expreI() { # $1=tag $2=want-exit $3=want-msg rst=args($CLI aeadc ... -o OUT): intact
+  _tag=$1; _wantrc=$2; _msg=$3; shift 3
+  _tgt=""; _po=""
+  for _a in "$@"; do if [ "$_po" = "-o" ]; then _tgt=$_a; fi; _po=$_a; done
+  [ -n "$_tgt" ] || { bad "$_tag(no-o-arg)"; return; }
+  preseed "$_tgt"; _mt0=$(stat -f %m "$_tgt")
+  _out=$("$CLI" aeadc "$@" 2>&1); _rc=$?
+  _mt1=missing; [ -f "$_tgt" ] && _mt1=$(stat -f %m "$_tgt")
+  if [ $_rc -eq "$_wantrc" ] && { [ -z "$_msg" ] || printf '%s' "$_out" | grep -qF -e "$_msg"; } && cmp -s "$_tgt" "$_tgt.sent" && [ "$_mt1" = "$_mt0" ]; then ok "$_tag"; else bad "$_tag(rc=$_rc out=$_out mt=$_mt1/$_mt0)"; fi
+  rm -f "$_tgt.sent"
+}
+expre0() { # $1=tag $2=want-msg rst=args($CLI aeadc ... -o OUT): preseed trunc0, rc1
+  _tag=$1; _msg=$2; shift 2
+  _tgt=""; _po=""
+  for _a in "$@"; do if [ "$_po" = "-o" ]; then _tgt=$_a; fi; _po=$_a; done
+  [ -n "$_tgt" ] || { bad "$_tag(no-o-arg)"; return; }
+  preseed "$_tgt"
+  _out=$("$CLI" aeadc "$@" 2>&1); _rc=$?
+  if [ $_rc -eq 1 ] && [ -n "$_out" ] && { [ -z "$_msg" ] || printf '%s' "$_out" | grep -qF -e "$_msg"; } && [ -f "$_tgt" ] && [ ! -s "$_tgt" ]; then ok "$_tag"; else bad "$_tag(rc=$_rc out=$_out tgt=$_tgt)"; fi
+  rm -f "$_tgt.sent"
+}
+p0c() { # fx52 D6 (r35gates7 C6): $1=tag $2=want-exit $3=want-firstline $4=tgt rst=encrypt-args
+  # p0 + any key spelling (presence gate, src/c/aeadc.c:6790): rc per spelling,
+  # first line pinned, and NO -o created (gate fires before -o creation).
+  _tag=$1; _wantrc=$2; _msg=$3; _tgt=$4; shift 4
+  rm -f "$_tgt"
+  _out=$("$CLI" aeadc "$@" 2>&1); _rc=$?
+  _first=$(printf '%s\n' "$_out" | head -n 1)
+  if [ $_rc -eq "$_wantrc" ] && printf '%s' "$_first" | grep -qF -e "$_msg" && [ ! -e "$_tgt" ]; then ok "$_tag"; else bad "$_tag(rc=$_rc first=$_first)"; fi
+}
+p0pre() { # fx52 D6 Essen cell: $1=tag $2=tgt rst=encrypt-args: preseeded -o intact
+  _tag=$1; _tgt=$2; shift 2
+  preseed "$_tgt"; _mt0=$(stat -f %m "$_tgt")
+  _out=$("$CLI" aeadc "$@" 2>&1); _rc=$?
+  _first=$(printf '%s\n' "$_out" | head -n 1)
+  _mt1=missing; [ -f "$_tgt" ] && _mt1=$(stat -f %m "$_tgt")
+  if [ $_rc -eq 1 ] && printf '%s' "$_first" | grep -qF -e "Invalid options for profile" && cmp -s "$_tgt" "$_tgt.sent" && [ "$_mt1" = "$_mt0" ]; then ok "$_tag"; else bad "$_tag(rc=$_rc first=$_first mt=$_mt1/$_mt0)"; fi
+  rm -f "$_tgt.sent"
+}
 ex err-bad-profile 1 "bad profile" encrypt --profile 9 --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 # bed Q3: ALL invalid profile forms -> rc1 bad profile (no rc2 split)
 ex err-prof-space 1 "bad profile" encrypt --profile ' ' --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
@@ -242,6 +294,33 @@ ex err-key31 1 "Error 0xcf06d400" encrypt --profile 1 --key-value hex:abcd -i "$
 ex err-kv-bare 1 "key-value must be hex:... or base64:... (oracle rejects bare)" encrypt --profile 1 --key-value abcd -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-rec384 1 "recipient_pub invalid" encrypt --profile 3 --recipient-pub "$WORK/ec384-pub.pem" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-sign384 1 "sign_priv invalid" encrypt --profile 2 --key "$WORK/key32.bin" --sign-priv "$WORK/ec384-priv.pem" -i "$WORK/msg.txt" -o "$WORK/x.aea"
+# fx52 D6 (r35gates7 C6, 72-cell matrix): encrypt p0 + key presence gate.
+# Spellings {--key file16, --key file32, --key-value hex16, --key '' empty,
+# --key=VAL attached} x orders {key-first, p0-first}: rc1, first line
+# "Invalid options for profile", absent -o stays absent (gate before -o
+# creation). Empty-string key MUST fire the gate (presence, not value --
+# a value-based gate would rc0-encrypt here and pass every cell above).
+p0c p0-key16-p1st 1 "Invalid options for profile" "$WORK/x.aea" encrypt --profile 0 --key "$WORK/key16.bin" -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-key16-k1st 1 "Invalid options for profile" "$WORK/x.aea" encrypt --key "$WORK/key16.bin" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-key32-p1st 1 "Invalid options for profile" "$WORK/x.aea" encrypt --profile 0 --key "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-key32-k1st 1 "Invalid options for profile" "$WORK/x.aea" encrypt --key "$WORK/key32.bin" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-kvhex16-p1st 1 "Invalid options for profile" "$WORK/x.aea" encrypt --profile 0 --key-value "hex:000102030405060708090a0b0c0d0e0f" -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-kvhex16-k1st 1 "Invalid options for profile" "$WORK/x.aea" encrypt --key-value "hex:000102030405060708090a0b0c0d0e0f" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-keyempty-p1st 1 "Invalid options for profile" "$WORK/x.aea" encrypt --profile 0 --key '' -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-keyempty-k1st 1 "Invalid options for profile" "$WORK/x.aea" encrypt --key '' --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-keyattached-p1st 1 "Invalid options for profile" "$WORK/x.aea" encrypt --profile 0 "--key=$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-keyattached-k1st 1 "Invalid options for profile" "$WORK/x.aea" encrypt "--key=$WORK/key32.bin" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+# fx52 D6 dashk pin: literal "-k VAL" spellings never reach the p0 gate --
+# C rejects the option itself rc2 (r35 C6 dashk rows; oracle rc1
+# "Invalid argument: -k"). Pinned to proven rc2 + absent -o, both orders;
+# the attached --key=VAL spelling above carries the Invalid-options pin.
+p0c p0-dashksep-p1st 2 "unrecognized arguments: -k" "$WORK/x.aea" encrypt --profile 0 -k "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-dashksep-k1st 2 "unrecognized arguments: -k" "$WORK/x.aea" encrypt -k "$WORK/key32.bin" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-dashkattached-p1st 2 "unrecognized arguments: -k" "$WORK/x.aea" encrypt --profile 0 "-k$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+p0c p0-dashkattached-k1st 2 "unrecognized arguments: -k" "$WORK/x.aea" encrypt "-k$WORK/key32.bin" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
+# fx52 D6 Essen: preseeded -o stays intact (gate order: invalid-options
+# before -o creation; r35 C6 preseed-intact rows, all spellings/orders).
+p0pre p0-pre-key32-p1st "$WORK/x.aea" encrypt --profile 0 --key "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/x.aea"
 # decrypt-side rejects on C blobs
 "$CLI" aeadc encrypt --profile 5 --password "$PW" -a none -i "$WORK/msg.txt" -o "$WORK/e5.aea" 2>/dev/null || bad e5-enc # A22-44 enc rc checked before err cells cascade
 ex0 err-wrongpw "Failed to unlock container" decrypt --password 'wrong-password-000000' -i "$WORK/e5.aea" -o "$WORK/x.out" # fx47 ex0: probe-proven 0B-create
@@ -261,6 +340,19 @@ cp "$WORK/e5.aea" "$WORK/sstr4.aea"; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WO
 # container" (+ tail Error 0xde0d0000 Invalid hardness parameter), all
 # pw-origin/archive combos -- was ours-internal "bad scrypt strength".
 ex err-sstr4 1 "Failed to unlock container" decrypt --password "$PW" -i "$WORK/sstr4.aea" -o "$WORK/x.out"
+# fx52 D5 preseeded variants (r35gates7 C5 matrix): intact = badflag(rc2)/prof9syn(rc1);
+# trunc0 = trunc8/profile7/badmagic/authcap/no-creds/wrongpw/wrongcred/sstr4/p5-keyextra.
+expreI pre-badflag 2 "unrecognized arguments: --bogus" decrypt --bogus -i "$WORK/e5.aea" -o "$WORK/x.out"
+expreI pre-prof9syn 1 "Invalid profile: 9" decrypt --profile 9 -i "$WORK/e5.aea" -o "$WORK/x.out"
+expre0 pre-trunc8 "Context creation failed" decrypt --password "$PW" -i "$WORK/trunc8.aea" -o "$WORK/x.out"
+expre0 pre-profile7 "Context creation failed" decrypt --password "$PW" -i "$WORK/prof7.aea" -o "$WORK/x.out"
+expre0 pre-badmagic "Context creation failed" decrypt --password "$PW" -i "$WORK/mag.aea" -o "$WORK/x.out"
+expre0 pre-authcap "Context creation failed" decrypt --password "$PW" -i "$WORK/authcap.aea" -o "$WORK/x.out"
+expre0 pre-no-creds "-password or -password-value is required" decrypt -i "$WORK/e5.aea" -o "$WORK/x.out"
+expre0 pre-wrongpw "Failed to unlock container" decrypt --password 'wrong-password-000000' -i "$WORK/e5.aea" -o "$WORK/x.out"
+expre0 pre-wrongcred "-key or -key-value is required" decrypt --password "$PW" -i "$WORK/p1-c.aea" -o "$WORK/x.out"
+expre0 pre-sstr4 "Failed to unlock container" decrypt --password "$PW" -i "$WORK/sstr4.aea" -o "$WORK/x.out"
+expre0 pre-p5-keyextra "-password or -password-value is required" decrypt --key "$WORK/key32.bin" -i "$WORK/e5.aea" -o "$WORK/x.out"
 # strength-ok: no-op copy decrypts fine
 cp "$WORK/e5.aea" "$WORK/sstrok.aea"
 "$CLI" aeadc decrypt --password "$PW" -i "$WORK/sstrok.aea" -o "$WORK/sstrok.out" 2>/dev/null && cmp -s "$WORK/sstrok.out" "$WORK/msg.txt" && ok str-ok || bad str-ok
@@ -268,6 +360,7 @@ cp "$WORK/e5.aea" "$WORK/sstrok.aea"
 "$AEA" encrypt -profile 0 -sign-pub "$WORK/ec-pub.pem" -a none -i "$WORK/msg.txt" -o "$WORK/p0u.aea" 2>/dev/null || bad unsigned-setup
 "$AEA" decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/x.out" 2>/dev/null && bad unsigned-ora || ok unsigned-ora
 ex0 err-unsigned "" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/x.out" # fx47 ex0: probe-proven 0B-create
+expre0 pre-unsigned "" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/x.out" # fx52 D5 preseed trunc0 (fx47 ex0 class)
 # id + id-auth
 "$CLI" aeadc id -i "$WORK/p1-c.aea" > "$WORK/id1.out" 2>/dev/null && grep -qE '^[0-9a-f]{64}$' "$WORK/id1.out" && ok id || bad id
 "$AEA" id -i "$WORK/p1-c.aea" > "$WORK/id1o.out" 2>/dev/null && cmp -s "$WORK/id1.out" "$WORK/id1o.out" && ok id-ora || bad id-ora
@@ -291,6 +384,8 @@ done
 # range-size garbage/sentinel -> rc0 full out (+warn on garbage-suffix)
 ex0 err-rangeoff-neg "Decryption" decrypt --key "$WORK/key32.bin" --range-offset '-1' -i "$WORK/rng.aea" -o "$WORK/x.out" # fx47 ex0: probe-proven 0B-create
 ex0 err-rangeoff-4x "invalid size: 4xDecryption" decrypt --key "$WORK/key32.bin" --range-offset '4x' -i "$WORK/rng.aea" -o "$WORK/x.out" # fx47 ex0: probe-proven 0B-create
+expre0 pre-rangeoff-neg "Decryption" decrypt --key "$WORK/key32.bin" --range-offset '-1' -i "$WORK/rng.aea" -o "$WORK/x.out" # fx52 D5 preseed trunc0
+expre0 pre-rangeoff-4x "invalid size: 4xDecryption" decrypt --key "$WORK/key32.bin" --range-offset '4x' -i "$WORK/rng.aea" -o "$WORK/x.out" # fx52 D5 preseed trunc0 (C leg; py rangeoff-4x is argparse-rc2 intact, see aea-battery fx52 note)
 rm -f "$WORK/rgoff.out"
 "$CLI" aeadc decrypt --key "$WORK/key32.bin" --range-offset ' ' -i "$WORK/rng.aea" -o "$WORK/rgoff.out" 2>/dev/null; _rc=$?
 if [ $_rc -eq 1 ] && [ -f "$WORK/rgoff.out" ] && [ ! -s "$WORK/rgoff.out" ]; then ok rangeoff-space-0b; else bad rangeoff-space-0b; fi
