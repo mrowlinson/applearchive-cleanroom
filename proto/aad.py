@@ -35,6 +35,13 @@ class _SoleDotdot(FmtErr):
     pass
 
 
+class _MetaEacces(Exception):
+    """fx55 (r38fs9 #1): meta fd-open EACCES — caller prints the
+    oracle EACCES stanza and skips remaining meta for that entry.
+    Standalone (not FmtErr) so only meta sites handle it."""
+    pass
+
+
 # inner parse failure classes (oracle wrapper per class; prefix kept)
 (PF_OK, PF_TAIL, PF_BADMAGIC, PF_HDRCUT,
  PF_VALUEOVERRUN, PF_BADSUBTYPE, PF_BLOBOVERRUN, PF_HSIZEMISMATCH,
@@ -419,8 +426,9 @@ def safe_join(root, rel):
         rel = rel[:_nul]
     if not rel or rel[:1] == b"/" or rel.endswith(b"/"):
         raise FmtErr("path traversal")
-    if rel == b"..":
-        # fx53 (r36fs8 F1'): sole '..' component — modal class.
+    if rel == b".." or rel == b"./..":
+        # fx53 sole '..' — modal class; fx55 (r38fs9 #3): "./.."
+        # too (only that spelling; "././.." abort-class probed).
         raise _SoleDotdot("path traversal")
     parts = rel.split(b"/")
     out = _lit_abs(root)
@@ -526,11 +534,15 @@ def apply_xattr_only(target, entries, blobs, islink, root=None):
             # legacy path verdict. C mirror: apply_xattr_only.
             try:
                 pfd, base = _open_parent_fd(target, root)
+            except PermissionError:
+                raise _MetaEacces("setxattr target unavailable")
             except OSError:
                 raise FmtErr("setxattr target unavailable")
             try:
                 fd = os.open(base, os.O_RDONLY | os.O_NONBLOCK
                              | getattr(os, "O_NOFOLLOW", 0), dir_fd=pfd)
+            except PermissionError:
+                raise _MetaEacces("setxattr target unavailable")
             except OSError:
                 raise FmtErr("setxattr target unavailable")
             finally:
@@ -588,7 +600,21 @@ def _set_crtime_fd(fd, raw):
         pass
 
 
+def _set_mode_fd(fd, mode):
+    """fx55 (r38fs9 #5): suid/sgid mode on pinned fd via
+    fsetattrlist ATTR_CMN_ACCESSMASK (fchmod strips on nosuid;
+    oracle preserves, probe-proven). True on success."""
+    try:
+        libc = _lib()
+        al = _AttrList(5, 0, 0x20000, 0, 0, 0, 0)  # ATTR_CMN_ACCESSMASK
+        buf = ctypes.create_string_buffer(struct.pack("<I", mode), 4)
+        return libc.fsetattrlist(fd, ctypes.byref(al), buf, 4, 0) == 0
+    except Exception:
+        return False
+
+
 def apply_rest(target, entries, blobs, islink, root=None):
+    """-> 1 iff fd-arm open failed EACCES (fx55 #1), else 0/None."""
     mod = _uintval(entries, b"MOD")
     # uid/gid truncated to uid_t/gid_t (C cast); 0xFFFFFFFF is the
     # no-change sentinel. Only the caller's own uid/gid are applied:
@@ -616,6 +642,8 @@ def apply_rest(target, entries, blobs, islink, root=None):
                              | getattr(os, "O_NOFOLLOW", 0), dir_fd=pfd)
             finally:
                 os.close(pfd)
+        except PermissionError:
+            return 1
         except OSError:
             return
         try:
@@ -630,11 +658,18 @@ def apply_rest(target, entries, blobs, islink, root=None):
                 except (OSError, OverflowError, ValueError):
                     pass
             if mod is not None:
-                # chmod strips SUID/SGID/sticky: & 0o777 (py parity)
-                try:
-                    os.fchmod(fd, mod & 0o777)
-                except (OSError, OverflowError, ValueError):
+                # fx55 #5: suid/sgid-carrying modes via
+                # fsetattrlist (fchmod &0o777 strips them even on
+                # suid volumes); normal modes unchanged (& 0o777).
+                if (mod & 0o6000) and _set_mode_fd(fd, mod & 0o7777):
                     pass
+                else:
+                    # & 0o7777 (was & 0o777): preserves sticky on
+                    # the normal path exactly as C fchmod does.
+                    try:
+                        os.fchmod(fd, mod & 0o7777)
+                    except (OSError, OverflowError, ValueError):
+                        pass
             _mtm = _tsval(entries, b"MTM")
             if _mtm is not None:
                 try:
@@ -653,6 +688,13 @@ def apply_rest(target, entries, blobs, islink, root=None):
     if uid_arg >= 0 or gid_arg >= 0:
         try:
             os.lchown(target, uid_arg, gid_arg)
+        except (OSError, OverflowError, ValueError):
+            pass
+    # fx55 (r38fs9 #7): symlink lstat mode = archive MOD exactly
+    # (oracle probed under umask 077); os.symlink alone = 0777&~umask.
+    if mod is not None:
+        try:
+            os.chmod(target, mod & 0o7777, follow_symlinks=False)
         except (OSError, OverflowError, ValueError):
             pass
     mtm = _tsval(entries, b"MTM")
@@ -736,6 +778,27 @@ class _BlockedParent(Exception):
     records the prefix purely as modal taint for the child."""
 
 
+def _open_dir_conn(name, follow, dir_fd=None):
+    """fx55 (r38fs9 #4): descend-open with x-only retry. Darwin
+    has no O_PATH; O_EXEC|O_DIRECTORY (O_SEARCH) is the search-only
+    analogue (usable dirfd, probe-proven) — hasattr-guarded, retry
+    on EACCES only, follow/NOFOLLOW split preserved. C mirror:
+    openat_dir src/aad.c."""
+    _flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+              | (0 if follow else getattr(os, "O_NOFOLLOW", 0)))
+    try:
+        return os.open(name, _flags, dir_fd=dir_fd)
+    except PermissionError:
+        _ex = getattr(os, "O_EXEC", None)
+        if _ex is None:
+            _ex = getattr(os, "O_PATH", None)
+        if _ex is None:
+            raise
+        return os.open(name, _ex | getattr(os, "O_DIRECTORY", 0)
+                       | (0 if follow else
+                          getattr(os, "O_NOFOLLOW", 0)), dir_fd=dir_fd)
+
+
 def _mkparents(path, repl, boundary=None, block_below=False):
     """Gated parents (G9 modal, NOTE-048): missing -> mkdir 0755;
     non-dir occupant -> unlink + mkdir 0755 + record in repl,
@@ -772,10 +835,7 @@ def _mkparents(path, repl, boundary=None, block_below=False):
 
     def _descend(seg, follow):
         nonlocal _fd
-        _nfd = os.open(seg, os.O_RDONLY
-                       | getattr(os, "O_DIRECTORY", 0)
-                       | (0 if follow else
-                          getattr(os, "O_NOFOLLOW", 0)), dir_fd=_fd)
+        _nfd = _open_dir_conn(seg, follow, dir_fd=_fd)
         os.close(_fd)
         _fd = _nfd
 
@@ -998,10 +1058,7 @@ def _open_parent_fd(path, root=None):
                     continue
                 cum = os.path.join(cum, comp)
                 _follow = cum == bnd or bnd.startswith(cum + os.sep)
-                nfd = os.open(comp, os.O_RDONLY
-                              | getattr(os, "O_DIRECTORY", 0)
-                              | (0 if _follow else
-                                 getattr(os, "O_NOFOLLOW", 0)), dir_fd=fd)
+                nfd = _open_dir_conn(comp, _follow, dir_fd=fd)
                 os.close(fd)
                 fd = nfd
         except BaseException:
@@ -1017,8 +1074,7 @@ def _open_parent_fd(path, root=None):
         for comp in parent.split(os.sep):
             if comp in ("", "."):
                 continue
-            nfd = os.open(comp, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-                          | getattr(os, "O_NOFOLLOW", 0), dir_fd=fd)
+            nfd = _open_dir_conn(comp, False, dir_fd=fd)
             os.close(fd)
             fd = nfd
     except BaseException:
@@ -1120,7 +1176,8 @@ def _extract_htargets(items):
 def _extract_phase1(items, root, midchain, shortidx, shortpresent,
                     whole, shortend, inner, repl, htargets, files,
                     dirs, scols, fsts, eis, hlc_first, hlinks, cfails,
-                    hdr, failed, scount, aborted, shortstop, seen=None):
+                    hdr, failed, scount, aborted, shortstop, seen=None,
+                    hlc_bad=None):
     # phase 1: create everything, forward. aborts stop creation only.
     for k, (entries, blobs) in enumerate(items):
         if aborted or shortstop:
@@ -1129,7 +1186,8 @@ def _extract_phase1(items, root, midchain, shortidx, shortpresent,
             k, entries, blobs, items, root, midchain, shortidx,
             shortpresent, whole, shortend, inner, repl, htargets,
             files, dirs, scols, fsts, eis, hlc_first, hlinks, cfails,
-            hdr, failed, scount, aborted, shortstop, seen=seen)
+            hdr, failed, scount, aborted, shortstop, seen=seen,
+            hlc_bad=hlc_bad)
         if _stop:
             break
     return failed, scount, aborted, shortstop
@@ -1139,7 +1197,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
                   shortpresent, whole, shortend, inner, repl, htargets,
                   files, dirs, scols, fsts, eis, hlc_first, hlinks,
                   cfails, hdr, failed, scount, aborted, shortstop,
-                  seen=None):
+                  seen=None, hlc_bad=None):
     def abort(msg):
         if msg:
             print(msg, file=sys.stderr)
@@ -1307,7 +1365,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
         _stop, failed, scount, aborted = _extract_item_F(
             target, entries, blobs, k, pat, repl, htargets, hlc_first,
             files, fsts, eis, cfails, hdr, failed, scount, aborted, root,
-            seen=seen)
+            seen=seen, hlc_bad=hlc_bad)
         return (_stop, failed, scount, aborted, shortstop)
     elif typ == ord("L"):
         lst, lnk = _get(entries, b"LNK")
@@ -1490,7 +1548,8 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
 
 def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
                     hlc_first, files, fsts, eis, cfails, hdr, failed,
-                    scount, aborted, rootb=None, seen=None):
+                    scount, aborted, rootb=None, seen=None,
+                    hlc_bad=None):
     def abort(msg):
         if msg:
             print(msg, file=sys.stderr)
@@ -1502,14 +1561,17 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         failed += 1
         hdr[0] = True
         return (True, failed, scount, aborted)
+    _, hlc = _get(entries, b"HLC")
     _uc = _under_repl_cfail(pat, target, repl, False, cfails, htargets)
     if _uc == 1:
         return (False, failed, scount, aborted)  # H-target F: silent (A-027#2).
     if _uc == 2:
+        # fx55 F6: modal-blocked donor-designate poisons UINT cluster.
+        if isinstance(hlc, int) and hlc_bad is not None:
+            hlc_bad.setdefault(hlc, False)
         failed += 1
         scount += 1
         return (False, failed, scount, aborted)
-    _, hlc = _get(entries, b"HLC")
     if hlc is not None and hlc in hlc_first:
         # fx48 (r33fs7 F1'/r35gates7 D4): cohort link via pinned
         # parent dirfds + basenames + donor REG recheck at link
@@ -1558,6 +1620,11 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
             return (True, failed, scount, aborted)
         os.close(_sfd)
         os.close(_dfd)
+    elif isinstance(hlc, int) and hlc_bad is not None and hlc in hlc_bad:
+        # fx55 F6: poisoned cluster — refuse standalone (C mirror).
+        hlc_bad[hlc] = True
+        failed += 1
+        return (False, failed, scount, aborted)
     elif not any(kk == b"DAT" for kk, st, v in entries):
         fsts.append(entries)
         failed += 1
@@ -1572,6 +1639,8 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         _ws, _we = _write_file(target, blobs[b"DAT"], seen, rootb)
         if _ws == 1:
             eis.append(target)
+            if isinstance(hlc, int) and hlc_bad is not None:
+                hlc_bad.setdefault(hlc, False)  # fx55 F6
             failed += 1
             scount += 1
             return (False, failed, scount, aborted)
@@ -1656,14 +1725,55 @@ def _extract_parsefail(fcls, aborted, midchain, fsub, hdr, failed,
     return failed, scount
 
 
+def _eacces_abs(target):
+    s = target.rstrip("/") or "/"
+    return s if os.path.isabs(s) else os.path.join(os.getcwd(), s)
+
+
+def _eacces_file_stanza(hdr, entries, target):
+    # fx55 (r38fs9 #1): oracle file EACCES shape (C mirror).
+    _, pat = _get(entries, b"PAT")
+    _abs = _eacces_abs(target)
+    print_hdr(hdr, 0xc305ac0d)
+    print("Permission denied: %s\nPermission denied: %s\n"
+          "opening output file: %s" % (_show(pat), _abs, _abs),
+          file=sys.stderr)
+
+
+def _eacces_dir_stanza(hdr, target):
+    # fx55 (r38fs9 #1): oracle dir EACCES shape (C mirror).
+    print_hdr(hdr, 0xc806480d)
+    print("Permission denied: open: %s" % _eacces_abs(target),
+          file=sys.stderr)
+
+
 def _extract_files_meta(files, shortidx, hdr, failed, scount, root=None):
-    # phase 2: files meta, strict reverse
-    for target, entries, blobs, islink, kk in reversed(files):
+    # fx55 (r38fs9 #1): phase 2 ARCHIVE forward (was reverse);
+    # dirs pass stays last+reverse separately (C mirror).
+    for target, entries, blobs, islink, kk in files:
         if kk == shortidx:
-            apply_rest(target, entries, blobs, islink, root)
+            if apply_rest(target, entries, blobs,
+                          islink, root) == 1 and not islink:
+                _eacces_file_stanza(hdr, entries, target)
+                failed += 1
+                scount += 1
             continue
         try:
             apply_xattr_only(target, entries, blobs, islink, root)
+        except _MetaEacces:
+            if islink:
+                # unreachable (link arm never fd-opens); mirror
+                # C fall-through to the invalid-XAT stanza.
+                _, pat = _get(entries, b"PAT")
+                print_hdr(hdr, 0xe8012000)
+                print("invalid XAT blob\ninvalid XAT blob",
+                      file=sys.stderr)
+                print("applyEntryAttributes failed: %s" % _show(pat),
+                      file=sys.stderr)
+            else:
+                _eacces_file_stanza(hdr, entries, target)
+            failed += 1
+            scount += 1
         except FmtErr:
             _, pat = _get(entries, b"PAT")
             print_hdr(hdr, 0xe8012000)
@@ -1673,7 +1783,11 @@ def _extract_files_meta(files, shortidx, hdr, failed, scount, root=None):
             failed += 1
             scount += 1
         else:
-            apply_rest(target, entries, blobs, islink, root)
+            if apply_rest(target, entries, blobs,
+                          islink, root) == 1 and not islink:
+                _eacces_file_stanza(hdr, entries, target)
+                failed += 1
+                scount += 1
     return failed, scount
 
 
@@ -1681,7 +1795,7 @@ def _extract_flush_scols(scols, hdr):
     # S-flush, forward
     for entries in scols:
         _, pat = _get(entries, b"PAT")
-        print_hdr(hdr, 0xc8055000)
+        print_hdr(hdr, 0xc8053000)  # fx55 #6: oracle DEV header
         print("not implemented yet\ncreating fs object: %s" % _show(pat),
               file=sys.stderr)
 
@@ -1844,20 +1958,17 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
             # donor-swap probe: refusal line 'H' LNK not a regular
             # file: <lnk>, 0 plants (header 0xc8104800 ours vs oracle
             # 0xc8101c00, pre-existing family delta; C mirror).
-            _dsfd = None
             _dino = None
             try:
-                _dsfd = os.open(_sbase, os.O_RDONLY | os.O_NONBLOCK
-                                | getattr(os, "O_NOFOLLOW", 0),
-                                dir_fd=_sfd)
-                _dst = os.fstat(_dsfd)
+                # fx55 (r38fs9 #2): stat NOFOLLOW, no open — a
+                # mode0000 donor opens EACCES but stats fine
+                # (C fstatat mirror, aad.c donor recheck).
+                _dst = os.stat(_sbase, dir_fd=_sfd,
+                               follow_symlinks=False)
                 _dreg = stat.S_ISREG(_dst.st_mode)
                 _dino = (_dst.st_dev, _dst.st_ino)
             except OSError:
                 _dreg = False
-            finally:
-                if _dsfd is not None:
-                    os.close(_dsfd)
             if not _dreg:
                 os.close(_sfd)
                 os.close(_dfd)
@@ -1910,10 +2021,19 @@ def _extract_dirs_meta(dirs, shortidx, hdr, failed, root=None):
     # phase 3: dirs meta, reverse (children-first); root=outdir in place
     for target, entries, blobs, kk in reversed(dirs):
         if kk == shortidx:
-            apply_rest(target, entries, blobs, False, root)
+            if apply_rest(target, entries, blobs, False, root) == 1:
+                _eacces_dir_stanza(hdr, target)
+                print("applyEntryAttributes failed", file=sys.stderr)
+                failed += 1
+                dirfail = True
             continue
         try:
             apply_xattr_only(target, entries, blobs, False, root)
+        except _MetaEacces:
+            _eacces_dir_stanza(hdr, target)
+            print("applyEntryAttributes failed", file=sys.stderr)
+            failed += 1
+            dirfail = True
         except FmtErr:
             print_hdr(hdr, 0xe8012000)
             print("invalid XAT blob\ninvalid XAT blob", file=sys.stderr)
@@ -1921,7 +2041,11 @@ def _extract_dirs_meta(dirs, shortidx, hdr, failed, root=None):
             failed += 1
             dirfail = True
         else:
-            apply_rest(target, entries, blobs, False, root)
+            if apply_rest(target, entries, blobs, False, root) == 1:
+                _eacces_dir_stanza(hdr, target)
+                print("applyEntryAttributes failed", file=sys.stderr)
+                failed += 1
+                dirfail = True
     if dirfail:
         print("process dirs", file=sys.stderr)
     return failed
@@ -1962,6 +2086,7 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
     fsts = []
     eis = []
     hlc_first = {}
+    hlc_bad = {}  # fx55 F6: num -> refused-seen (insertion order)
     hlinks = []
     repl = []
     cfails = []
@@ -1978,7 +2103,7 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
         items, root, midchain, shortidx, shortpresent, whole,
         shortend, inner, repl, htargets, files, dirs, scols, fsts,
         eis, hlc_first, hlinks, cfails, hdr, failed, scount,
-        aborted, shortstop, seen=seen)
+        aborted, shortstop, seen=seen, hlc_bad=hlc_bad)
     _extract_flush_cfails(cfails, hdr)
     failed, scount = _extract_parsefail(fcls, aborted, midchain,
                                          fsub, hdr, failed, scount)
@@ -1988,6 +2113,11 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
                                          failed, scount, root)
     _extract_flush_scols(scols, hdr)
     _extract_flush_eis(eis, hdr)
+    # fx55 F6: poisoned-cluster line once per cluster (C mirror).
+    for _num, _ref in hlc_bad.items():
+        if _ref:
+            print("no valid DAT entry for cluster 0/%d" % _num,
+                  file=sys.stderr)
     _extract_flush_fsts(fsts, hdr)
     failed, scount = _extract_hlinks(hlinks, root, repl, hdr,
                                       failed, scount, seen=seen)
