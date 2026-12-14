@@ -203,7 +203,10 @@ def main(argv):
             from lzraven import wrap_pbzm, LzRavenUnclosed
             try:
                 data = wrap_pbzm(inner, blocksize=block)
-            except LzRavenUnclosed as e:
+            except (LzRavenUnclosed, ValueError) as e:
+                # fx29 C12: residual lzraven refusals (e.g. oversize
+                # compressed payload) take the canonical rc2 _fail
+                # shape, never the outer rc1 ValueError escape.
                 _fail(alg, "lzraven unclosed input: %s" % e)
         elif alg == "lzbitmap":
             try:

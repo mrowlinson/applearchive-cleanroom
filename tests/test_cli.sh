@@ -325,16 +325,13 @@ if run_impl aea-id "$WORK/e-p1.aea" >"$WORK/id-file.txt" 2>/dev/null \
    && cmp -s "$WORK/id-file.txt" "$WORK/id-stdin.txt" && cmp -s "$WORK/id-file.txt" "$WORK/id-ora.txt" \
    && grep -qE '^[0-9a-f]{64}$' "$WORK/id-stdin.txt"; then pass "id-stdin-spool"; else fail "id-stdin-spool"; fi # A22-19 oracle leg added
 # fx21 post-A8 (fx17cli): REG stdin takes /dev/stdin direct (src/c/cli.c:2203),
-# no spool + no TMPDIR touch, so bogus TMPDIR must NOT fail C aea-id and the
-# output must byte-match oracle (id-ora.txt above). Py leg differs: src/aae-cli:312
-# spools stdin unconditionally (mkstemp under TMPDIR :315-320), so pin its
-# rc!=0+aea-id label per-impl (oracle rc0 bytes above; do not force C onto py).
+# no spool + no TMPDIR touch, so bogus TMPDIR must NOT fail aea-id and the
+# output must byte-match oracle (id-ora.txt above). fx29 (r23misc C13): the
+# py wrapper mirrors the same direct path (src/aae-cli _aea_id_direct), so
+# BOTH modes pin rc0 + oracle bytes here; do not re-split per impl.
 touch "$WORK/spool-blocker"
 TMPDIR="$WORK/spool-blocker/sub" run_impl aea-id - <"$WORK/e-p1.aea" >"$WORK/id-bad.out" 2>"$WORK/id-bad.err"; rc=$?
-if [ "$IS_C" = 1 ]; then
-  if [ "$rc" -eq 0 ] && cmp -s "$WORK/id-bad.out" "$WORK/id-ora.txt"; then pass "id-regstdin-nospool";
-  else fail "id-regstdin-nospool"; fi
-elif [ "$rc" -ne 0 ] && grep -q "aea-id" "$WORK/id-bad.err"; then pass "id-regstdin-nospool";
+if [ "$rc" -eq 0 ] && cmp -s "$WORK/id-bad.out" "$WORK/id-ora.txt"; then pass "id-regstdin-nospool";
 else fail "id-regstdin-nospool"; fi
 # Spool-failure label coverage (moved off REG stdin): SOCK stdin is the remaining
 # src/c/cli.c:2208 spool class constructible in-battery (socketpair; grep found no
@@ -368,6 +365,36 @@ PYEOF
 src_rc=$?
 if [ "$src_rc" -eq 0 ] && grep -q "aea-id" "$WORK/id-sock.err"; then pass "id-spool-label";
 else fail "id-spool-label"; fi
+fi
+# fx29 (r23misc C13): SOCK stdin held open after the full AEA must exit
+# rc0 golden WITHOUT EOF (bounded spool stops at the prologue need;
+# both modes -- C cli.c bounded spool, py _aea_id_spooled).
+if command -v python3 >/dev/null 2>&1; then
+ID_SOCK_IS_C=$IS_C ID_SOCK_IMPL="$IMPL" ID_SOCK_TMPDIR="$WORK" \
+python3 - "$WORK/e-p1.aea" "$WORK/id-file.txt" <<'PYEOF'
+import os, socket, subprocess, sys
+fix, goldp = sys.argv[1:3]
+impl = os.environ["ID_SOCK_IMPL"]
+cmd = [impl, "aea-id", "-"] if os.environ.get("ID_SOCK_IS_C") == "1" else ["python3", impl, "aea-id", "-"]
+env = dict(os.environ); env["TMPDIR"] = os.environ["ID_SOCK_TMPDIR"]  # shell TMPDIR leaked bogus by the env-prefix fn call above (spool-label cell immune the same way)
+data = open(fix, "rb").read()
+gold = open(goldp, "rb").read()
+parent, child = socket.socketpair()
+proc = subprocess.Popen(cmd, stdin=child, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+child.close()
+try: parent.sendall(data)
+except OSError: pass  # child may exit on the prologue before we finish sending
+try:
+    out, _err = proc.communicate(timeout=15)  # parent stays OPEN: EOF never comes
+    rc = proc.returncode
+except subprocess.TimeoutExpired:
+    proc.kill(); proc.wait(); sys.exit(1)
+parent.close()
+sys.exit(0 if rc == 0 and out == gold else 1)
+PYEOF
+src_rc=$?
+if [ "$src_rc" -eq 0 ]; then pass "id-sock-held-noeof";
+else fail "id-sock-held-noeof"; fi
 fi
 
 echo "== cells encode.py error surface (canonical messages + exits) =="

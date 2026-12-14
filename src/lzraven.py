@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """lzraven encoder (proto). Black-box from compression_tool I/O only.
 
-Scope (proto): single-frame streams only.
+Scope (proto): single-frame streams (stored payloads >=1MiB split
+into <=512KiB stored frames, see below).
   - n == 0                     -> 12B empty form (bedded).
   - n < 64                     -> stored frame (bedded MIN_COMPRESS).
   - zeros, 64 <= n <= 820      -> synthesized T0/T1/T2/T3 payload
@@ -22,6 +23,10 @@ Scope (proto): single-frame streams only.
                                   zeros-runs inside structure, AAR inners of
                                   non-random dirs) MISMATCH oracle -> loud
                                   RED, never claimed green.
+  - stored payload >= 1MiB     -> split into <=512KiB stored frames
+                                  (fx29 C12: rc0 + frame-valid, no u32 F3
+                                  overflow; bytes stay stored-guess vs the
+                                  oracle's compressed stream, declared).
 
 Outer framing uses rb2.frame/MAGICS (see wrap_pbzm); the stream itself
 is magic 2b00caec + F2 (closed form) +
@@ -37,7 +42,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _saved_path = sys.path[:]
 sys.path.insert(0, _HERE)
 try:
-    from ravframe import MAGIC, MIN_COMPRESS, TRAILER, f2_expected
+    from ravframe import FRAME_CAP, MAGIC, MIN_COMPRESS, TRAILER, f2_expected
     from rb2 import DEFAULT_BLOCK, MAGICS, MAX_BLOCK, frame
     from rgram import _T2SCRAM, _T2W32, _T2W240, _T3CASC, _T3P245
 finally:
@@ -242,13 +247,25 @@ def encode_stream(data):
         # PROTO GAP (stored-guess): general grammar unknown; byte-identical
         # iff oracle stores this input. Battery proves pinned cells.
         pay, store = data, 1
-    if len(pay) >= (1 << 20):
-        # f3 = plen*4096+store would overflow the u32 F3 field
+    if len(pay) >= (1 << 20) and not store:
+        # f3 = plen*4096+store would overflow the u32 F3 field. Only a
+        # compressed payload could refuse here (proto templates are
+        # <=52B, so unreachable today); encode.py maps it to rc2.
         raise ValueError("lzraven payload too large for single frame: "
                          "%d bytes (want < 1048576)" % len(pay))
+    f2 = struct.pack("<I", f2_expected(n))
+    if len(pay) >= (1 << 20):
+        # Stored payload >= 1MiB (fx29 C12): split into FRAME_CAP
+        # stored frames (the --block 524288 path shape) instead of a
+        # hard rc1 -- frame-valid stored-guess, bytes still diverge
+        # from the oracle's compressed stream (declared above).
+        frames = b"".join(
+            struct.pack("<I", len(pay[i:i + FRAME_CAP]) * 4096 + store)
+            + pay[i:i + FRAME_CAP]
+            for i in range(0, len(pay), FRAME_CAP))
+        return MAGIC + f2 + frames + TRAILER
     f3 = len(pay) * 4096 + store
-    return (MAGIC + struct.pack("<I", f2_expected(n))
-            + struct.pack("<I", f3) + pay + TRAILER)
+    return MAGIC + f2 + struct.pack("<I", f3) + pay + TRAILER
 
 
 def wrap_pbzm(inner, blocksize=DEFAULT_BLOCK):
