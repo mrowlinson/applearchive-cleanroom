@@ -89,6 +89,49 @@ errpair() { # tag ora-args... -- pro-args...
   errpair_run "$WORK/.ep-pro" 2>/dev/null; _pro=$?; _psz=$(ep_size)
   if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ] && { [ "$_sz" = skip ] || { [ "$_osz" = 0 ] && [ "$_psz" = 0 ]; }; }; then ok "$_t"; else bad "$_t(ora=$_ora pro=$_pro osz=$_osz psz=$_psz)"; fi # A24-3 exact reject-code parity (was boolean nonzero); fx47 size0 assert
 }
+# fx52 D5 (r35gates7 C5): preseeded -o variants of the errpair classes.
+# errpair above rm's out.bin per leg (absent->0B); these preseed out.bin
+# with a 100B sentinel (0640, mtime 2001-01-01) before EACH leg and assert
+# the per-class oracle outcome: validation-first classes (badflag,
+# prof9syn) leave it intact (bytes+mtime), post-open classes trunc0 it.
+pre_seed_outbin() {
+  head -c 100 /dev/zero | tr '\0' 'S' > "$WORK/out.bin"
+  chmod 0640 "$WORK/out.bin"
+  touch -t 200101010000 "$WORK/out.bin"
+  cp "$WORK/out.bin" "$WORK/out.bin.sent"
+}
+errpre0() { # tag ora-args... -- pro-args... : both rc1, preseed trunc0
+  _t=$1; shift; _s=ora
+  : > "$WORK/.ep-ora"; : > "$WORK/.ep-pro"
+  for _a in "$@"; do
+    if [ "$_a" = "--" ]; then _s=pro; continue; fi
+    printf '%s\n' "$_a" >> "$WORK/.ep-$_s"
+  done
+  pre_seed_outbin
+  errpair_run "$WORK/.ep-ora" 2>/dev/null; _ora=$?; _osz=$(ep_size)
+  pre_seed_outbin
+  errpair_run "$WORK/.ep-pro" 2>/dev/null; _pro=$?; _psz=$(ep_size)
+  rm -f "$WORK/out.bin.sent"
+  if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ] && [ "$_osz" = 0 ] && [ "$_psz" = 0 ]; then ok "$_t"; else bad "$_t(ora=$_ora pro=$_pro osz=$_osz psz=$_psz)"; fi
+}
+errpreI() { # tag ora_rc pro_rc wantmsg(or empty) ora-args... -- pro-args... : intact
+  _t=$1; _orc=$2; _prc=$3; _msg=$4; shift 4; _s=ora
+  : > "$WORK/.ep-ora"; : > "$WORK/.ep-pro"
+  for _a in "$@"; do
+    if [ "$_a" = "--" ]; then _s=pro; continue; fi
+    printf '%s\n' "$_a" >> "$WORK/.ep-$_s"
+  done
+  pre_seed_outbin; _mt0=$(stat -f %m "$WORK/out.bin")
+  errpair_run "$WORK/.ep-ora" 2>"$WORK/.ep-oraerr"; _ora=$?
+  _ocmp=0; cmp -s "$WORK/out.bin" "$WORK/out.bin.sent" && [ "$(stat -f %m "$WORK/out.bin")" = "$_mt0" ] && _ocmp=1
+  pre_seed_outbin; _mt0=$(stat -f %m "$WORK/out.bin")
+  errpair_run "$WORK/.ep-pro" 2>"$WORK/.ep-proerr"; _pro=$?
+  _pcmp=0; cmp -s "$WORK/out.bin" "$WORK/out.bin.sent" && [ "$(stat -f %m "$WORK/out.bin")" = "$_mt0" ] && _pcmp=1
+  rm -f "$WORK/out.bin.sent"
+  _mok=1
+  if [ -n "$_msg" ]; then grep -qF -e "$_msg" "$WORK/.ep-oraerr" && grep -qF -e "$_msg" "$WORK/.ep-proerr" || _mok=0; fi
+  if [ "$_ora" -eq "$_orc" ] && [ "$_pro" -eq "$_prc" ] && [ "$_ocmp" -eq 1 ] && [ "$_pcmp" -eq 1 ] && [ "$_mok" -eq 1 ]; then ok "$_t"; else bad "$_t(ora=$_ora pro=$_pro ocmp=$_ocmp pcmp=$_pcmp mok=$_mok)"; fi
+}
 setup() { # tag cmd... : setup-leg assert; harness-error (exit 2) naming the leg (CL-28)
   _t=$1; shift
   timedrun "$@" 2>"$WORK/setup-err.txt" || { _rc=$?; echo "HARNESS-ERROR setup $_t failed rc=$_rc: $(cat "$WORK/setup-err.txt")" >&2; exit 2; } # A24-4 stderr kept; fx36 F3 timed setup leg (rc124 => HARNESS-ERROR, not stall)
@@ -344,6 +387,26 @@ cp "$WORK/p5.aea" "$WORK/pf7.aea" && printf '\007' | dd of="$WORK/pf7.aea" bs=1 
 errpair "err-profile7" aea decrypt -password-value "$PW" -i "$WORK/pf7.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pf7.aea" -o "$WORK/out.bin"
 cp "$WORK/p5.aea" "$WORK/pf1.aea" && printf '\001' | dd of="$WORK/pf1.aea" bs=1 seek=4 conv=notrunc 2>/dev/null
 errpair "err-profile1" aea decrypt -password-value "$PW" -i "$WORK/pf1.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pf1.aea" -o "$WORK/out.bin"
+# fx52 D5 preseeded variants (r35gates7 C5 matrix; authcap/sstr4 fixtures
+# added here, same byte recipes as tests/test_aead_c.sh fx41 family).
+# rangeoff-4x preseed deliberately absent here: py rejects it at argparse
+# (rc2, preseed intact) vs C/oracle trunc0 -- a parity assert would
+# false-RED on a known divergence outside the r35 C5 matrix; the C leg
+# pins trunc0 in test_aead_c.sh (pre-rangeoff-4x).
+cp "$WORK/p5.aea" "$WORK/authcap.aea" && printf '\001\000\000\004' | dd of="$WORK/authcap.aea" bs=1 seek=8 conv=notrunc 2>/dev/null
+cp "$WORK/p5.aea" "$WORK/sstr4.aea" && python3 -c "import sys;p=sys.argv[1];b=bytearray(open(p,'rb').read());b[7]=(b[7]+4)%256;open(p,'wb').write(bytes(b))" "$WORK/sstr4.aea"
+errpreI "pre-badflag" 1 2 "" aea decrypt -bogus -i "$WORK/p5.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --bogus -i "$WORK/p5.aea" -o "$WORK/out.bin"
+errpreI "pre-prof9syn" 1 1 "Invalid profile: 9" aea decrypt -profile 9 -i "$WORK/p5.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --profile 9 -i "$WORK/p5.aea" -o "$WORK/out.bin"
+errpre0 "pre-trunc8" aea decrypt -password-value "$PW" -i "$WORK/tr8.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/tr8.aea" -o "$WORK/out.bin"
+errpre0 "pre-profile7" aea decrypt -password-value "$PW" -i "$WORK/pf7.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/pf7.aea" -o "$WORK/out.bin"
+errpre0 "pre-badmagic" aea decrypt -password-value "$PW" -i "$WORK/mg.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/mg.aea" -o "$WORK/out.bin"
+errpre0 "pre-authcap" aea decrypt -password-value "$PW" -i "$WORK/authcap.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/authcap.aea" -o "$WORK/out.bin"
+errpre0 "pre-no-creds" aea decrypt -i "$WORK/p5.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt -i "$WORK/p5.aea" -o "$WORK/out.bin"
+errpre0 "pre-wrongpw" aea decrypt -password-value WRONG -i "$WORK/p5.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password WRONG -i "$WORK/p5.aea" -o "$WORK/out.bin"
+errpre0 "pre-wrongcred" aea decrypt -password-value "$PW" -i "$WORK/p1.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/p1.aea" -o "$WORK/out.bin"
+errpre0 "pre-sstr4" aea decrypt -password-value "$PW" -i "$WORK/sstr4.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/sstr4.aea" -o "$WORK/out.bin"
+errpre0 "pre-p5-keyextra" aea decrypt -key "$WORK/key32.bin" -i "$WORK/p5.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$WORK/key32.bin" -i "$WORK/p5.aea" -o "$WORK/out.bin"
+errpre0 "pre-rangeoff-neg" aea decrypt -password-value "$PW" -range-offset '-1' -i "$WORK/p5.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" --range-offset '-1' -i "$WORK/p5.aea" -o "$WORK/out.bin"
 openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/ec2-priv.pem" 2>/dev/null
 openssl ec -in "$WORK/ec2-priv.pem" -pubout -out "$WORK/ec2-pub.pem" 2>/dev/null
 errpair "err-wrongsign" aea decrypt -key "$WORK/key32.bin" -sign-pub "$WORK/ec2-pub.pem" -i "$WORK/p2.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$WORK/key32.bin" --sign-pub "$WORK/ec2-pub.pem" -i "$WORK/p2.aea" -o "$WORK/out.bin"
@@ -359,6 +422,7 @@ for spec in 384:secp384r1 521:secp521r1; do
 done
 setup "p0u" aea encrypt -profile 0 -sign-pub "$WORK/ec-pub.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p0u.aea"
 errpair "err-unsigned" aea decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/out.bin"
+errpre0 "pre-unsigned" aea decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/out.bin" # fx52 D5 preseed trunc0
 OIDU=$(aea id -i "$WORK/p0u.aea" 2>/dev/null)
 PIDU=$(timedrun "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/p0u.aea" 2>/dev/null) # fx36 F3 timed
 if [ "$OIDU" = "$PIDU" ] && [ -n "$OIDU" ]; then ok "id-unsigned"; else bad "id-unsigned"; fi
@@ -607,6 +671,64 @@ if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ]; then ok "err-pwdec-empty"; else bad "
 pwdec "short" "short" "Invalid password"
 pwdec "19" "xxxxxxxxxxxxxxxxxxx" "Failed to unlock container"
 pwdec "19B" "$(python3 -c "print('é'*9+'x',end='')")" "Failed to unlock container"
+
+# fx52 D6 (r35gates7 C6): encrypt p0 + key presence gate, py+oracle.
+# Spellings {--key file16, --key file32, --key-value hex16, --key '' empty,
+# attached --key=VAL} x orders {key-first, p0-first}: rc1 + first line
+# "Invalid options for profile" (py prefixed "aead: ", oracle bare), absent
+# -o stays absent per leg. Oracle has no "=" parser, so the attached
+# spelling compares as rc1 "Invalid argument: -key=..." instead (r35 C6
+# ora eq-file rows) -- ora compare only where the shape supports it.
+# Empty-string key must fire the gate (presence, not value).
+head -c 16 /dev/urandom > "$WORK/key16.bin"
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 0 --key "$WORK/key16.bin" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt -profile 0 -key "$WORK/key16.bin" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && [ "$_py1" = "aead: Invalid options for profile" ] && [ "$_or1" = "Invalid options for profile" ]; then ok "p0-key16-p1st"; else bad "p0-key16-p1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --key "$WORK/key16.bin" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt -key "$WORK/key16.bin" -profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && [ "$_py1" = "aead: Invalid options for profile" ] && [ "$_or1" = "Invalid options for profile" ]; then ok "p0-key16-k1st"; else bad "p0-key16-k1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 0 --key "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt -profile 0 -key "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && [ "$_py1" = "aead: Invalid options for profile" ] && [ "$_or1" = "Invalid options for profile" ]; then ok "p0-key32-p1st"; else bad "p0-key32-p1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --key "$WORK/key32.bin" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt -key "$WORK/key32.bin" -profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && [ "$_py1" = "aead: Invalid options for profile" ] && [ "$_or1" = "Invalid options for profile" ]; then ok "p0-key32-k1st"; else bad "p0-key32-k1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 0 --key-value "hex:000102030405060708090a0b0c0d0e0f" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt -profile 0 -key-value "hex:000102030405060708090a0b0c0d0e0f" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && [ "$_py1" = "aead: Invalid options for profile" ] && [ "$_or1" = "Invalid options for profile" ]; then ok "p0-kvhex16-p1st"; else bad "p0-kvhex16-p1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --key-value "hex:000102030405060708090a0b0c0d0e0f" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt -key-value "hex:000102030405060708090a0b0c0d0e0f" -profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && [ "$_py1" = "aead: Invalid options for profile" ] && [ "$_or1" = "Invalid options for profile" ]; then ok "p0-kvhex16-k1st"; else bad "p0-kvhex16-k1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 0 --key '' -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt -profile 0 -key '' -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && [ "$_py1" = "aead: Invalid options for profile" ] && [ "$_or1" = "Invalid options for profile" ]; then ok "p0-keyempty-p1st"; else bad "p0-keyempty-p1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --key '' --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt -key '' -profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && [ "$_py1" = "aead: Invalid options for profile" ] && [ "$_or1" = "Invalid options for profile" ]; then ok "p0-keyempty-k1st"; else bad "p0-keyempty-k1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 0 "--key=$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt -profile 0 "-key=$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && [ "$_py1" = "aead: Invalid options for profile" ] && printf '%s' "$_or1" | grep -qF -e "Invalid argument: -key="; then ok "p0-keyattached-p1st"; else bad "p0-keyattached-p1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt "--key=$WORK/key32.bin" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt "-key=$WORK/key32.bin" -profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && [ "$_py1" = "aead: Invalid options for profile" ] && printf '%s' "$_or1" | grep -qF -e "Invalid argument: -key="; then ok "p0-keyattached-k1st"; else bad "p0-keyattached-k1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+# fx52 D6 dashk pin: literal "-kVAL" never reaches the p0 gate (py rc2
+# usage, oracle rc1 "Invalid argument: -k"; r35 C6 dashk rows). Pinned to
+# proven rc + absent -o, both orders; attached --key=VAL above carries
+# the Invalid-options pin.
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 0 "-k$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt -profile 0 "-k$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 2 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && printf '%s' "$_py1" | grep -qF -e "usage:" && printf '%s' "$_or1" | grep -qF -e "Invalid argument: -k"; then ok "p0-dashkattached-p1st"; else bad "p0-dashkattached-p1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+rm -f "$WORK/out.bin"; timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt "-k$WORK/key32.bin" --profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _pe=0; [ -e "$WORK/out.bin" ] && _pe=1; _py1=$(head -n 1 "$WORK/p0-py.err")
+rm -f "$WORK/out.bin"; timedrun aea encrypt "-k$WORK/key32.bin" -profile 0 -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _oe=0; [ -e "$WORK/out.bin" ] && _oe=1; _or1=$(head -n 1 "$WORK/p0-ora.err")
+if [ $_prc -eq 2 ] && [ $_orc -eq 1 ] && [ $_pe -eq 0 ] && [ $_oe -eq 0 ] && printf '%s' "$_py1" | grep -qF -e "usage:" && printf '%s' "$_or1" | grep -qF -e "Invalid argument: -k"; then ok "p0-dashkattached-k1st"; else bad "p0-dashkattached-k1st(prc=$_prc orc=$_orc pe=$_pe oe=$_oe py=$_py1 ora=$_or1)"; fi
+# fx52 D6 Essen: one preseeded -o intact cell (gate order: invalid-options
+# before -o creation; r35 C6 preseed-intact rows).
+pre_seed_outbin; _mt0=$(stat -f %m "$WORK/out.bin")
+timedrun "$AEAD_PY" "$REPO/proto/aead.py" encrypt --profile 0 --key "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-py.err"; _prc=$?; _py1=$(head -n 1 "$WORK/p0-py.err"); _pok=0; cmp -s "$WORK/out.bin" "$WORK/out.bin.sent" && [ "$(stat -f %m "$WORK/out.bin")" = "$_mt0" ] && _pok=1
+pre_seed_outbin; _mt0=$(stat -f %m "$WORK/out.bin")
+timedrun aea encrypt -profile 0 -key "$WORK/key32.bin" -a none -i "$WORK/msg.txt" -o "$WORK/out.bin" 2>"$WORK/p0-ora.err"; _orc=$?; _or1=$(head -n 1 "$WORK/p0-ora.err"); _ook=0; cmp -s "$WORK/out.bin" "$WORK/out.bin.sent" && [ "$(stat -f %m "$WORK/out.bin")" = "$_mt0" ] && _ook=1
+rm -f "$WORK/out.bin.sent"
+if [ $_prc -eq 1 ] && [ $_orc -eq 1 ] && [ "$_py1" = "aead: Invalid options for profile" ] && [ "$_or1" = "Invalid options for profile" ] && [ $_pok -eq 1 ] && [ $_ook -eq 1 ]; then ok "p0-pre-key32-intact"; else bad "p0-pre-key32-intact(prc=$_prc orc=$_orc py=$_py1 ora=$_or1 pok=$_pok ook=$_ook)"; fi
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] && [ "$PASS" -gt 0 ] # A24-10 zero-cell green refused
