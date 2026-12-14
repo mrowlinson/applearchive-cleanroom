@@ -1850,7 +1850,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
             if (l <= 11) {
                 const RvLad *ladp = rv_lad_mat(cx, fm, cc, ps, l - 2);
                 for (int ll = 2; ll <= l; ll++) {
-                    double c = c0 + rv_lad_v(ladp, ll - 2);
+                    double c = c0 + ladp->r1[ll - 2];
                     int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, gw, ll, c);
                     if (ll == l && l >= 10) { RvTok ft74; ft74.dist = gw; ft74.len = ll; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                     if (ll == l && l >= 64 && l > cx->commit_len) {
@@ -1906,7 +1906,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                     if (l <= 11) {
                         const RvLad *ladp = rv_lad_mat(cx, fm, cc, ps, l - 2);
                         for (int ll = 2; ll <= l; ll++) {
-                            double c = c0 + rv_lad_v(ladp, ll - 2);
+                            double c = c0 + ladp->r1[ll - 2];
                             int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, dist, ll, c);
                             if (ll == l && l >= 10) { RvTok ft74; ft74.dist = dist; ft74.len = ll; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                             if (ll == l && l >= 64 && l > cx->commit_len) {
@@ -2035,7 +2035,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                 if (l <= 11) {
                     const RvLad *ladp = rv_lad_mat(cx, fm, cc, ps, l - 2);
                     for (int ll = 2; ll <= l; ll++) {
-                        double c = c0 + rv_lad_v(ladp, ll - 2);
+                        double c = c0 + ladp->r1[ll - 2];
                         (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, ll, c);
                         if (ll == l && l >= 10) { RvTok ft74; ft74.dist = edist; ft74.len = ll; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                     }
@@ -2224,7 +2224,6 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
         int32_t chunk_start = startpos;
         RvModel model = *m_in;
         RvModel frozen = model;
-        RvModel snap = *m_in; /* best-path model at chunk_start */
         RvDpCtx cx;
         cx.endpos = endpos; cx.fs = fs; cx.dp = dp; cx.back = back;
         cx.vbits = rv_vbits_tls; cx.vpend_n = 0;
@@ -2282,13 +2281,13 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
                         }
                     }
                     if (tc < 8192) {
-                        RvModel tmp = snap;
+                        /* fx77: snap==frozen invariant (both held the
+                         * chunk_start model) -- apply in place into
+                         * frozen, identical values, no struct copies. */
                         for (int ti = tc - 1; ti >= 0; ti--) {
                             if (ctmp[ti].pos >= chunk_start)
-                                rv_apply(&tmp, NULL, &ctmp[ti].tok, d, ctmp[ti].pos);
+                                rv_apply(&frozen, NULL, &ctmp[ti].tok, d, ctmp[ti].pos);
                         }
-                        snap = tmp;
-                        frozen = tmp;
                         cx.lad_gen = ++cx.ladcache->next_gen; if (!cx.lad_gen) cx.lad_gen = ++cx.ladcache->next_gen;
                     }
                     chunk_start = pos;
