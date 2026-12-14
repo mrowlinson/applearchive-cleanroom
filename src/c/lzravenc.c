@@ -1043,6 +1043,18 @@ static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
  * refilled/cleared by rv_occ_build, so no stale state leaks
  * between slices. */
 static void rv_occ_release(RvOcc *occ) { (void)occ; }
+/* fx74 M2 (from fx73 7c7bec76): sampled exact16 table in kmap[0]
+ * storage (unused in v5: only kmap[5]=k10 inserted): 2-way buckets
+ * x2 entries (epoch<<24)|(pos+1); buckets = min(entries/2, 2^20)
+ * (pow2). Anchor: content-defined (khash16 & RV74_S16_MASK)==0;
+ * bucket from bits 2+ (decorrelated from anchor low bits). */
+#define RV74_S16_MASK 1u
+static inline size_t rv74_s16_buckets(const RvOcc *occ) {
+    size_t b = occ->kmap_entries >> 1;
+    if (b > (1u << 20)) b = 1u << 20;
+    return b;
+}
+static inline int rv74_s16_anchor(uint32_t h) { return (h & RV74_S16_MASK) == 0; }
 /* online finder state: heads hold latest inserted position < sweep.
  * Insert rules mirror the offline index: gram4 positions {0} U [4..],
  * gram2 positions [4..].  Callers query at pos before inserting pos. */
@@ -1091,6 +1103,18 @@ static void rv_find_insert(RvOcc *occ, const uint8_t *d, int32_t pos) {
                 uint64_t pw0 = (k < 8) ? (a & ((1ULL << (8 * k)) - 1)) : a;
                 uint64_t pw1 = (k > 8) ? (b & (k == 9 ? 0xFFULL : 0xFFFFULL)) : 0;
                 rv_kmap_insert(occ, ki, d, n, k, pos, pw0, pw1);
+            }
+            if ((size_t)pos + 16 <= n) {
+                uint64_t a16, b16;
+                memcpy(&a16, d + pos, 8);
+                memcpy(&b16, d + pos + 8, 8);
+                uint32_t h16 = rv_khash(a16, b16);
+                if (rv74_s16_anchor(h16)) {
+                    size_t bk = (size_t)(h16 >> 2) & (rv74_s16_buckets(occ) - 1);
+                    uint32_t *e2 = &occ->kmap[0][bk << 1];
+                    e2[1] = e2[0];
+                    e2[0] = (occ->map_epoch << 24) | ((uint32_t)(pos + 1) & 0xFFFFFFu);
+                }
             }
         }
     }
@@ -1809,6 +1833,72 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
             }
         }
     }
+    /* fx74 M2: sampled exact16 probe (anchors only), 2-way,
+     * back-extend <=15B, inject at p-b. */
+    if (occ->fastk && occ->kmap[0] && glen4 < 16 && (size_t)pos + 16 <= occ->n) {
+        uint64_t a16, b16;
+        memcpy(&a16, d + pos, 8);
+        memcpy(&b16, d + pos + 8, 8);
+        uint32_t h16 = rv_khash(a16, b16);
+        if (rv74_s16_anchor(h16)) {
+            size_t bk = (size_t)(h16 >> 2) & (rv74_s16_buckets(occ) - 1);
+            for (int way = 0; way < 2; way++) {
+                uint32_t e16 = occ->kmap[0][(bk << 1) + (size_t)way];
+                if ((e16 >> 24) != occ->map_epoch) continue;
+                int32_t q16 = (int32_t)(e16 & 0xFFFFFFu) - 1;
+                if (q16 < 0 || q16 >= pos || (q16 == 0 && pos > 65536)) continue;
+                uint64_t qa, qb;
+                memcpy(&qa, d + q16, 8);
+                memcpy(&qb, d + q16 + 8, 8);
+                if (qa != a16 || qb != b16) continue;
+                int32_t dist16 = pos - q16;
+                int flen = rv_mlen_k(d, pos, dist16, 332, cx->endpos, 16);
+                int32_t bb = 0;
+                while (bb < 15 && pos - bb - 1 >= cx->fs && q16 - bb - 1 >= 0 &&
+                       d[pos - bb - 1] == d[q16 - bb - 1]) bb++;
+                int32_t p2 = pos - bb;
+                int total = bb + flen;
+                if (total > 332) total = 332; /* NEW validation cap */
+                if (cx->dp[p2 - cx->fs] == INFINITY) continue;
+                const int32_t *reps2p = cx->back[p2 - cx->fs].reps;
+                if (rv_in_rep_c(reps2p, dist16)) continue;
+                int st2p = cx->back[p2 - cx->fs].state;
+                int ps2 = (int)(p2 & 3);
+                int cc, s1, s2, extra, kk;
+                rv_dist_enc(dist16, &cc, &s1, &s2, &extra, &kk);
+                double bit0p = rv_bitcost(fm->is_match[st2p][ps2], 0);
+                double c0 = bit0p +
+                            rv_symcost(fm->cmd[st2p], cc) +
+                            rv_symcost(fm->dist[cc][0], s1) +
+                            rv_symcost(fm->dist[cc][1], s2) +
+                            (cc >= 1 ? (double)(kk - 2) : 0.0);
+                double base2 = cx->dp[p2 - cx->fs];
+                RvLad lad;
+                rv_lad_pre(fm->mat_r1[cc][ps2], fm->mat_e10,
+                           fm->mat_e14, fm->mat_r2[ps2], &lad);
+                int llmax = total < 64 ? total : 64;
+                for (int ll = bb + 2; ll <= llmax; ll++) {
+                    double c = c0 + rv_lad_v(&lad, ll - 2);
+                    (void)rv_relax_len(cx, p2, base2, reps2p, st2p, RV_NEW, (uint8_t)cc, 0, dist16, ll, c);
+                }
+                if (total > 64) {
+                    double c = c0 + rv_lad_v(&lad, total - 2);
+                    (void)rv_relax_len(cx, p2, base2, reps2p, st2p, RV_NEW, (uint8_t)cc, 0, dist16, total, c);
+                }
+                if (flen >= 10 && flen > bestlen74) {
+                    double c0p = bit0 +
+                                 rv_symcost(fm->cmd[st], cc) +
+                                 rv_symcost(fm->dist[cc][0], s1) +
+                                 rv_symcost(fm->dist[cc][1], s2) +
+                                 (cc >= 1 ? (double)(kk - 2) : 0.0);
+                    double cfl = c0p + rv_ladder_cost(fm->mat_r1[cc][ps], fm->mat_e10,
+                                                      fm->mat_e14, fm->mat_r2[ps], flen - 2);
+                    RvTok ft74; ft74.dist = dist16; ft74.len = flen; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0;
+                    besttok74 = ft74; bestcost74 = cfl; bestlen74 = flen;
+                }
+            }
+        }
+    }
     /* fx71: second-newest exact gram4 occurrence (prev bucket
      * chain below the map4 latest) as an additional NEW
      * candidate -- measured -0.3% size on text4m.  Cap 128
@@ -2142,6 +2232,14 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
                     }
                     size_t kmask = occ->kmap_entries - 1;
                     __builtin_prefetch(&occ->kmap[5][(size_t)rv_khash(a, b) & kmask], 1, 1);
+                }
+                if ((size_t)pos + 64 + 16 <= occ->n) {
+                    uint64_t a64, b64;
+                    memcpy(&a64, d + pos + 64, 8);
+                    memcpy(&b64, d + pos + 72, 8);
+                    uint32_t h64 = rv_khash(a64, b64);
+                    if (rv74_s16_anchor(h64))
+                        __builtin_prefetch(&occ->kmap[0][((size_t)(h64 >> 2) & (rv74_s16_buckets(occ) - 1)) << 1], 1, 1);
                 }
             }
             if (dp[pos - fs] == INFINITY) {
