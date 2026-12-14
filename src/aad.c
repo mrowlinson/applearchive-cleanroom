@@ -1145,6 +1145,16 @@ static int set_time_pair(const char *path, const struct timespec *ts,
                        nofollow ? FSOPT_NOFOLLOW : 0);
 }
 
+/* fx53 (r36fs8 F3'): fd forms (fsetattrlist, unistd.h macOS 10.6+)
+ * so phase-2 times incl. CTM birthtime apply on the pinned inode
+ * with no path re-resolve. */
+static int set_one_time_fd(int fd, uint32_t which,
+                           const struct timespec *ts) {
+    struct attrlist al;
+    fill_attrlist(&al, which);
+    return fsetattrlist(fd, &al, (void *)ts, sizeof *ts, 0);
+}
+
 /* 0 ok / -1 invalid-or-unsettable. SILENT: callers print oracle lines.
  * A1-15: two passes — record framing (sizes/name NULs/trailing
  * bytes) is fully validated before any setxattr, so a later bad
@@ -1278,17 +1288,23 @@ static int apply_xattr_only(const char *target, const Item *it, int islink,
     size_t xl = 0;
     const unsigned char *xb = item_xat(it, &xl);
     if (!xb || !xl) return 0;
-    if (!islink && strlen(target) >= 1024) {
-        /* fx24fs2: path setxattr cannot reach this file; fd retry
-         * (regular files only, else legacy path verdict). */
+    if (!islink) {
+        /* fx53 (r36fs8 F3'): fd-relative fsetxattr for ALL lengths
+         * (was >=1024 only, fx24fs2). Parent-dirfd + basename
+         * O_NOFOLLOW open pins phase-1's inode; a symlink swapped in
+         * after link fails the open (ELOOP) and we refuse (-1)
+         * instead of by-name setxattr following it out of the jail.
+         * Open failure on a missing target is the same -1 the path
+         * call returned. Non-REG/DIR fds keep the legacy verdict. */
         int fd = f_open_base_ro(target, rootlen);
-        if (fd >= 0) {
-            struct stat st;
-            int isreg = !fstat(fd, &st) && S_ISREG(st.st_mode);
-            int r = isreg ? apply_xattr_blob_fd(fd, xb, xl) : 0;
-            close(fd);
-            if (isreg) return r == 0 ? 0 : -1;
-        }
+        struct stat st;
+        int isregdir, r;
+        if (fd < 0) return -1;
+        isregdir = !fstat(fd, &st) &&
+                   (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode));
+        r = isregdir ? apply_xattr_blob_fd(fd, xb, xl) : 0;
+        close(fd);
+        if (isregdir) return r == 0 ? 0 : -1;
     }
     if (apply_xattr_blob(target, xb, xl, islink)) return -1;
     return 0;
@@ -1337,46 +1353,55 @@ static void apply_rest(const char *target, const Item *it, int islink,
         else if (!e_mtm && km == KM('M', 'T', 'M')) e_mtm = e;
         else if (!e_ctm && km == KM('C', 'T', 'M')) e_ctm = e;
     }
-    if (!islink && strlen(target) >= 1024) {
-        /* fx24fs2: fd-relative meta for >=PATH_MAX regular files
-         * (path chmod/chown/utime cannot reach them; oracle applies
-         * MOD/MTM there). CTM birthtime has no fd form: skipped,
-         * as best-effort legacy also ignores its failure. */
-        int fd = f_open_base_ro(target, rootlen);
-        if (fd >= 0) {
-            struct stat st;
-            if (!fstat(fd, &st) && S_ISREG(st.st_mode)) {
-                uid_t uid = e_uid && e_uid->num <= 0xFFFFFFFFull
-                    ? (uid_t)e_uid->num : (uid_t)-1;
-                gid_t gid = e_gid && e_gid->num <= 0xFFFFFFFFull
-                    ? (gid_t)e_gid->num : (gid_t)-1;
-                if (e_uid || e_gid) (void)fchown(fd, uid, gid);
-                if (e_mod && (e_mod->st == '1' || e_mod->st == '2' ||
-                              e_mod->st == '4' || e_mod->st == '8'))
-                    (void)fchmod(fd, (mode_t)(e_mod->num & 07777));
-                if (e_mtm && (e_mtm->rawlen == 8 || e_mtm->rawlen == 12)) {
-                    struct timespec ts;
-                    struct timespec both[2];
-                    ts_from_raw(e_mtm->raw, e_mtm->rawlen, &ts);
-                    both[0] = ts;
-                    both[1] = ts;
-                    (void)futimens(fd, both);
-                }
-                close(fd);
-                return;
-            }
-            close(fd);
-        }
-    }
     if (!islink) {
-        /* chown BEFORE chmod: successful chown strips SUID/SGID (191). */
-        apply_uidgid(target, 0, e_uid, e_gid);
+        /* fx53 (r36fs8 F3'): fd-relative meta for ALL lengths (was
+         * >=1024 only, fx24fs2 fd arm; <1024 applied by name and
+         * FOLLOWED a post-link symlink swap out of the jail —
+         * victim mode/mtime changed, r36fs8 proven both impls).
+         * Parent-dirfd + basename O_NOFOLLOW open pins phase-1's
+         * inode: fchown/fchmod/futimens/fsetattrlist(CRTIME). Open
+         * failure (symlink swap / missing) skips meta silently
+         * (best-effort step) — never falls back to by-name ops.
+         * chown BEFORE chmod: successful chown strips SUID/SGID. */
+        int fd = f_open_base_ro(target, rootlen);
+        struct stat st;
+        uid_t uid, gid;
+        if (fd < 0) return;
+        if (fstat(fd, &st) ||
+            !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) ||
+              S_ISFIFO(st.st_mode))) {
+            /* FIFO included: fd ops apply identically (c-battery
+             * ff-tree pins fifo MOD) — gate was REG/DIR only. */
+            close(fd);
+            return;
+        }
+        uid = e_uid && e_uid->num <= 0xFFFFFFFFull
+            ? (uid_t)e_uid->num : (uid_t)-1;
+        gid = e_gid && e_gid->num <= 0xFFFFFFFFull
+            ? (gid_t)e_gid->num : (gid_t)-1;
+        if (e_uid || e_gid) (void)fchown(fd, uid, gid);
         if (e_mod && (e_mod->st == '1' || e_mod->st == '2' ||
                       e_mod->st == '4' || e_mod->st == '8'))
-            chmod(target, (mode_t)(e_mod->num & 07777));
-    } else {
-        apply_uidgid(target, 1, e_uid, e_gid);
+            (void)fchmod(fd, (mode_t)(e_mod->num & 07777));
+        if (e_mtm && (e_mtm->rawlen == 8 || e_mtm->rawlen == 12)) {
+            struct timespec ts;
+            struct timespec both[2];
+            ts_from_raw(e_mtm->raw, e_mtm->rawlen, &ts);
+            both[0] = ts;
+            both[1] = ts;
+            (void)futimens(fd, both);
+        }
+        if (e_ctm && (e_ctm->rawlen == 8 || e_ctm->rawlen == 12)) {
+            struct timespec ts;
+            ts_from_raw(e_ctm->raw, e_ctm->rawlen, &ts);
+            (void)set_one_time_fd(fd, ATTR_CMN_CRTIME, &ts);
+        }
+        close(fd);
+        return;
     }
+    /* links: every op below is a NOFOLLOW form (lchown,
+     * FSOPT_NOFOLLOW setattrlist) — never follows. */
+    apply_uidgid(target, 1, e_uid, e_gid);
     apply_time_key(target, e_mtm, islink, 1);
     apply_time_key(target, e_ctm, islink, 0);
 }
@@ -2825,6 +2850,10 @@ static int safe_join(const char *root, size_t rootlen,
     rlen = eff;
     if (!rlen || rel[0] == '/') return -1;
     if (rel[rlen - 1] == '/') return -2;
+    /* fx53 (r36fs8 F1'): PAT exactly ".." (sole component) is the
+     * oracle modal-continue class (-3), distinct from other '..'
+     * segments (-1 abort). Caller prints the modal stanza. */
+    if (rlen == 2 && rel[0] == '.' && rel[1] == '.') return -3;
     size_t o = rootlen;
     if (o + 1 + rlen + 1 > outcap) return -1;
     memcpy(out, root, o);
@@ -3496,8 +3525,45 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                                    : -1;
                 int lrc = -1;
                 if (sfd >= 0 && hfd >= 0) {
+                    /* fx53 (r36fs8 F3'): donor REG recheck at link
+                     * time via pinned sfd (mirror fx48 cohort
+                     * fstatat NOFOLLOW). Oracle HLNK donor-swap
+                     * probe (hprobe x3): refusal line 'H' LNK not a
+                     * regular file: <lnk>, 0 plants, victim intact —
+                     * header differs (oracle 0xc8101c00 vs our static
+                     * -donor 0xc8104800, pre-existing family delta;
+                     * line text identical, kept consistent). */
+                    struct stat dsb;
+                    if (fstatat(sfd, sbase, &dsb, AT_SYMLINK_NOFOLLOW) ||
+                        !S_ISREG(dsb.st_mode)) {
+                        close(hfd);
+                        close(sfd);
+                        print_hdr(hdr, 0xc8104800);
+                        fprintf(stderr, "'H' LNK not a regular file: "
+                                "%.*s\n", (int)l->rawlen, l->raw);
+                        (*fails)++; hfailed = 1; continue;
+                    }
                     (void)unlinkat(hfd, hbase, 0);
                     lrc = linkat(sfd, sbase, hfd, hbase, 0);
+                    if (!lrc) {
+                        /* fx53: post-link inode verify closes the
+                         * recheck->linkat window (py probe planted
+                         * 1/600 there): plant must be donor inode. */
+                        struct stat ist;
+                        if (fstatat(hfd, hbase, &ist,
+                                    AT_SYMLINK_NOFOLLOW) ||
+                            ist.st_ino != dsb.st_ino ||
+                            ist.st_dev != dsb.st_dev) {
+                            (void)unlinkat(hfd, hbase, 0);
+                            close(hfd);
+                            close(sfd);
+                            print_hdr(hdr, 0xc8104800);
+                            fprintf(stderr, "'H' LNK not a regular "
+                                    "file: %.*s\n",
+                                    (int)l->rawlen, l->raw);
+                            (*fails)++; hfailed = 1; continue;
+                        }
+                    }
                 }
                 if (hfd >= 0) close(hfd);
                 if (sfd >= 0) close(sfd);
@@ -3715,16 +3781,27 @@ static int extract(const Item *items, size_t nitems, const char *root,
         char target[4096];
         int sj = safe_join(root, rootlen, p->raw, p->rawlen, target,
                            sizeof target);
-        if (sj == -2) { /* fx4 cluster D: invalid entry path abort */
+        if (sj == -3) { /* fx53 (r36fs8 F1'): sole '..' — oracle modal
+                         * 0x83055800 `invalid path: ..` x2 + count 1 +
+                         * CONTINUE (ztail still extracted). */
+            size_t eff = 0;
+            while (eff < p->rawlen && p->raw[eff]) eff++;
+            print_hdr(&hdr, 0x83055800);
+            fprintf(stderr, "invalid path: %.*s\ninvalid path: %.*s\n",
+                    (int)eff, p->raw, (int)eff, p->raw);
+            fails++; sfails++;
+            continue;
+        }
+        if (sj) { /* fx4 cluster D (-2) + fx53: -1 traversal class
+                   * (a/../../x, /x/y, ..) aligned to the py/oracle
+                   * Invalid-entry-path abort stanza (was C-only
+                   * `aad: bad path`; rc/abort/tree already matched). */
             fprintf(stderr, "Extraction failed\n"
                     "extract failedError 0xbd03c400\n"
                     "Invalid entry path\n"
                     "archive stream read error (header)\n"
                     "stream cancelled\n");
             fails++; hdr = 1; aborted = 1; break;
-        }
-        if (sj) {
-            FAIL("bad path\n"); fails++; hdr = 1; aborted = 1; break;
         }
         size_t tlen = strlen(target);
         if (midchain && shortidx == (size_t)-1 && nitems > 0 &&
