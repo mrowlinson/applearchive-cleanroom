@@ -110,6 +110,10 @@ def _cap_decode(alg, data, size, fail_msg):
     # both sides reject unc==0/comp>0.
     if size == 0:
         raise FmtErr(fail_msg)
+    if size > (256 << 20):
+        # fx62 (r45py P20-1): never allocate an attacker-sized buffer;
+        # segment sizes above the 256MiB header cap reject first.
+        raise FmtErr(fail_msg)
     lib = _comp_lib()
     scr = _comp_scr.get(alg)
     if scr is None:
@@ -273,7 +277,26 @@ def _prologue_len(prof, auth_sz):
     return 12 + auth_sz + SIG_SIZE[prof] + PUB_SIZE[prof] + 32 + 32 + 48 + 32
 
 
+def _pem_first_block(pem):
+    # fx62 (r43crypto P05 PEM): mirror C pem_dearmor first-END-from-0
+    # scan -- only the first BEGIN..END block reaches the loader, so
+    # a genuine EC PARAMETERS + EC PRIVATE KEY file and stray-END
+    # prefixes reject exactly like C/oracle (cryptography alone
+    # skips non-key blocks and would accept).
+    if isinstance(pem, str):
+        pem = pem.encode("utf-8", "surrogateescape")
+    b = pem.find(b"-----BEGIN")
+    e = pem.find(b"-----END")
+    if b < 0 or e < 0 or e <= b:
+        return None
+    le = pem.find(b"\n", e)
+    return pem[b:le + 1] if le >= 0 else pem[b:]
+
+
 def _load_key(pem, name, loader, typ):
+    pem = _pem_first_block(pem)
+    if pem is None:
+        raise FmtErr("%s invalid" % name)
     try:
         k = loader(pem)
     except Exception:
@@ -317,7 +340,10 @@ def decomp(alg, data, size):
             out = d.decompress(bytes(data), size + 1)
         except lzma.LZMAError:
             raise FmtErr("lzma failed") from None
-        if len(out) > size or not d.eof or d.unused_data:
+        # fx62 (r43crypto P06): trailing bytes after STREAM_END are
+        # ignored (oracle accepts junk and concat trailing alike;
+        # the caller's len==osz check rejects A+B concat shapes).
+        if len(out) > size or not d.eof:
             raise FmtErr("lzma failed")
         return out
     if alg == "4":
@@ -447,8 +473,12 @@ def _resolve_symkey(prof, sstr, pub, salt, symkey, recip_priv,
         # Unsigned profiles never reach this branch, so a missing/
         # garbage/empty -sign-pub path decrypts rc0 (oracle parity).
         if isinstance(sign_pub, str):
-            with open(sign_pub, "rb") as fh:
-                sign_pub = fh.read()
+            try:
+                with open(sign_pub, "rb") as fh:
+                    sign_pub = fh.read()
+            except OSError:
+                # fx62 (r45py P20-5): C-shape cannot-open text.
+                raise FmtErr("cannot open %s" % sign_pub) from None
         spub = load_pub(sign_pub, "sign_pub")
     return sender, recip, spub, symkey, salt
 
@@ -539,6 +569,11 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
                 if written_origin is None:
                     written_origin = seg_start
                 if osz > csz:
+                    # fx62 (r45py P20-1): reject oversized segment
+                    # output BEFORE any decomp allocation (C/oracle
+                    # RSS parity); legit osz never exceeds segsz.
+                    if osz > segsz:
+                        raise FmtErr("segment size wrong")
                     data = decomp(comp, data, osz)
                 if len(data) != osz:
                     raise FmtErr("segment size wrong")
@@ -559,12 +594,28 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
                 if written_origin is None:
                     return b""
                 written = bytes(out.getbuffer())
-                if range_off is None:
-                    return written[:orig - written_origin]
-                lo = range_off - written_origin
+                # fx62 (r45py P20-3/P20-4, oracle-probed): plain and
+                # offset-0/no-size paths emit the full overshoot
+                # (len(written) may exceed orig); an explicit size
+                # (alone activates at off 0) or a nonzero offset
+                # without size clips the end at orig.
+                if range_size is None and (range_off is None
+                                           or range_off == 0):
+                    return written
+                lo = (range_off or 0) - written_origin
+                if lo < 0:
+                    lo = 0
                 if range_size is None:
-                    return written[lo:]
-                return written[lo:lo + range_size]
+                    end = orig - written_origin
+                else:
+                    end = lo + range_size
+                    if end > orig - written_origin:
+                        end = orig - written_origin
+                if end > len(written):
+                    end = len(written)
+                if end < lo:
+                    end = lo
+                return written[lo:end]
         cmac = nmac
         ci += 1
 
@@ -618,6 +669,17 @@ def enc_ver(key, data, salt):
     return stored, mac(key[:32], stored, salt)
 
 
+def _padme_padlen(x):
+    # fx62 (r43crypto P07): Padme (oracle default/negative padding,
+    # probed): g = largest power of two <= x/16; padlen = g - x%g
+    # (a full granule at exact multiples).
+    g = 1
+    while g <= x // 32:
+        g *= 2
+    rem = x % g
+    return g - rem if rem else 0
+
+
 def _encrypt_validate(profile, alg, checksum, block_size, padding):
     if profile not in KEY_SIZE:
         raise FmtErr("bad profile")
@@ -633,16 +695,26 @@ def _encrypt_validate(profile, alg, checksum, block_size, padding):
         raise FmtErr("codec %r has no encoder in v1" % alg)
     if block_size <= 0 or block_size > 0xFFFFFFFF:
         raise FmtErr("bad block size")
-    # oracle/C clamp segment size up to AEAD_MIN_SEG_SIZE (16384)
-    block_size = max(block_size, 16384)
+    # fx62 (r45py P20-2): oracle/C clamp segment size to
+    # [AEAD_MIN_SEG_SIZE, 256MiB] for BOTH segmentation and the
+    # header segsz field (512m enc writes 256MiB, decodable).
+    block_size = min(max(block_size, 16384), 256 << 20)
     if isinstance(padding, str):
-        if padding not in ("none", "0"):
+        # fx62 (P07): any leading-dash string is the oracle -1
+        # sentinel = default Padme padding (CLI passes it through).
+        if padding.lstrip(" \t\n\r").startswith("-"):
+            padq = "padme"
+        elif padding not in ("none", "0"):
             raise FmtErr("bad padding (adaptive unsupported in v1)")
-        padq = 0
+        else:
+            padq = 0
     elif isinstance(padding, int):
-        if padding != 0 and padding < 16:
+        if padding < 0:
+            padq = "padme"  # fx62 (P07): negative = oracle default
+        elif padding != 0 and padding < 16:
             raise FmtErr("bad padding (must be 0/none or >= 16)")
-        padq = padding
+        else:
+            padq = padding
     else:
         raise FmtErr("bad padding")
     sstr = 0
@@ -753,7 +825,9 @@ def _encrypt_pad(auth, profile, pub, shsz, segper, ncl, stored_segs,
     prologue_end = _prologue_len(profile, auth_sz)
     hdrlen = shsz * segper + 32 + 32 * segper
     padstart = prologue_end + ncl * hdrlen + sum(len(s) for s in stored_segs)
-    if padq:
+    if padq == "padme":
+        padlen = _padme_padlen(padstart)
+    elif padq:
         padlen = (-(padstart % padq)) % padq
     else:
         padlen = 0
@@ -956,17 +1030,78 @@ def archive_id(blob):
     return hashlib.sha256(blob[:n]).digest()
 
 
+_HEXVAL = {c: i for i, c in enumerate("0123456789abcdef")}
+_HEXVAL.update({c.upper(): i for c, i in list(_HEXVAL.items())})
+_B64VAL = {c: i for i, c in enumerate(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")}
+
+
+def _unhex_oracle(payload):
+    # fx62 (r43crypto P05): stop at the first non-hex char accepting
+    # a whole-byte prefix (rest ignored); reject on a dangling
+    # nibble or zero bytes at the stop; end-of-input accepts
+    # (dropping a dangling nibble). Mirrors aeadc.c unhex.
+    out = bytearray()
+    hi = -1
+    for ch in payload:
+        v = _HEXVAL.get(ch)
+        if v is None:
+            if hi >= 0 or not out:
+                raise FmtErr("key invalid")
+            break
+        if hi < 0:
+            hi = v
+        else:
+            out.append((hi << 4) | v)
+            hi = -1
+    return bytes(out)
+
+
+def _unb64_oracle(payload):
+    # fx62 (r43crypto P05): quad parser mirror aeadc.c unb64 --
+    # padded quad stops (rest ignored), boundary-invalid stops
+    # (reject at offset 0), incomplete tail/malformed pad rejects.
+    out = bytearray()
+    n = len(payload)
+    i = 0
+    while i < n:
+        if payload[i] not in _B64VAL and payload[i] != "=":
+            if i == 0:
+                raise FmtErr("key invalid")
+            break
+        if n - i < 4:
+            raise FmtErr("key invalid")
+        q = payload[i:i + 4]
+        vs = [_B64VAL.get(c) for c in q]
+        if all(v is not None for v in vs):
+            out += bytes(((vs[0] << 2) | (vs[1] >> 4),
+                          ((vs[1] & 15) << 4) | (vs[2] >> 2),
+                          ((vs[2] & 3) << 6) | vs[3]))
+            i += 4
+            continue
+        if vs[0] is not None and vs[1] is not None and vs[2] is not None \
+                and q[3] == "=":
+            out += bytes(((vs[0] << 2) | (vs[1] >> 4),
+                          ((vs[1] & 15) << 4) | (vs[2] >> 2)))
+            break
+        if vs[0] is not None and vs[1] is not None and q[2] == "=" \
+                and q[3] == "=":
+            out.append((vs[0] << 2) | (vs[1] >> 4))
+            break
+        if q == "====" or (vs[0] is not None and q[1:] == "==="):
+            break
+        raise FmtErr("key invalid")
+    return bytes(out)
+
+
 def _decode_prefixed(payload, kind):
     # empty payloads and malformed hex/base64 are FmtErr ("key invalid",
     # C mirror), never raw ValueError/binascii escapes (bed6b Jaead Q1).
     if not payload:
         raise FmtErr("key invalid")
-    try:
-        if kind == "hex":
-            return bytes.fromhex(payload)
-        return base64.b64decode(payload, validate=True)
-    except (ValueError, base64.binascii.Error):
-        raise FmtErr("key invalid") from None
+    if kind == "hex":
+        return _unhex_oracle(payload)
+    return _unb64_oracle(payload)
 
 
 def read_key_file(path):
@@ -993,14 +1128,34 @@ def parse_key_value(val):
 
 
 def parse_size(s):
+    # fx62 (r43crypto P07 + r45py P24-2-class): strict ASCII size --
+    # SP/TAB/NL/CR strip, optional b/k/m/g suffix (folded), optional
+    # sign, ASCII digits only (no underscores / unicode digits /
+    # unicode spaces, mirroring C parse_size). Returns a signed int;
+    # magnitude bound u64 like C (overflow -> bad size).
     if s is None:
         raise FmtErr("bad size")
-    if not s.strip():
+    t = s.strip(" \t\n\r")
+    if not t:
         raise FmtErr("bad size")
-    n, body = suffix_value(s, strip=True, fold=True)
-    if n is None:
+    body = t
+    mult = 1
+    if t[-1] in "bBkKmMgG":
+        mult = {"b": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}[t[-1].lower()]
+        body = t[:-1]
+        if not body:
+            raise FmtErr("bad size %r" % t)
+    neg = False
+    digs = body
+    if digs[:1] in ("+", "-"):
+        neg = digs[0] == "-"
+        digs = digs[1:]
+    if not digs or not all("0" <= ch <= "9" for ch in digs):
         raise FmtErr("bad size %r" % body)
-    return n
+    v = int(digs)
+    if v > (1 << 64) - 1 or v * mult > (1 << 64) - 1:
+        raise FmtErr("bad size %r" % body)
+    return -(v * mult) if neg else v * mult
 
 
 def _strip_trailing_eol(raw):
@@ -1100,7 +1255,9 @@ def _auth_from_tokens(tokens):
     held_value = None
 
     def kv(k, v):
-        kb = k.encode() + b"\x00"
+        # fx62 (r45py P21-5): argv key bytes arrive surrogateescaped;
+        # encode them back byte-exact (oracle accepts 0xff keys).
+        kb = k.encode("utf-8", "surrogateescape") + b"\x00"
         return struct.pack("<I", 4 + len(kb) + len(v)) + kb + v
 
     for kind, payload in tokens:
@@ -1155,6 +1312,7 @@ def _write_output(path, out, _direct=False):
         # stanza (C twin); encrypt prints it verbatim via main.
         try:
             sys.stdout.buffer.write(out)
+            sys.stdout.buffer.flush()
         except (AttributeError, OSError, ValueError):
             raise OSError("cannot write stdout") from None
         return
@@ -1332,9 +1490,11 @@ def _encrypt_cmd(a, data):
     # then the profile-0 option-validity gate (presence-based, before
     # cred loads: missing key file still Invalid), then loads.
     # _encrypt_validate is pure; encrypt_aea re-runs it below.
-    _encrypt_validate(a.profile, a.a, a.checksum, parse_size(a.b),
-                      parse_size(a.padding)
-                      if a.padding not in ("none", "adaptive") else a.padding)
+    _padarg = a.padding
+    if a.padding not in ("none", "adaptive") and \
+            not a.padding.lstrip(" \t\n\r").startswith("-"):
+        _padarg = parse_size(a.padding)
+    _encrypt_validate(a.profile, a.a, a.checksum, parse_size(a.b), _padarg)
     if a.profile == 0 and (a.key is not None or a.key_value is not None
                            or a.recipient_pub is not None
                            or a.password is not None
@@ -1359,8 +1519,7 @@ def _encrypt_cmd(a, data):
             "production use\n")
     out = encrypt_aea(
         data, a.profile, symkey, pw, recip_pub, sign_priv, a.a,
-        parse_size(a.b), a.checksum, parse_size(a.padding)
-        if a.padding not in ("none", "adaptive") else a.padding,
+        parse_size(a.b), a.checksum, _padarg,
         auth,
         parse_key_value(fixed_salt) if fixed_salt else None,
         parse_key_value(fixed_nmac) if fixed_nmac else None,
@@ -1588,6 +1747,11 @@ def _decrypt_cmd(a, blob):
                 os.close(_fd)
             raise
         _sink.success()
+        if a.o is None:
+            # fx62 (r45py P21-2): flush errors surface as the C
+            # write-fail stanza rc1 (the sink _done swallow must
+            # not turn a closed-stdout success into rc120/rc0).
+            _stdout_sink_flush()
         if _fd is not None:
             os.close(_fd)
         return 0
@@ -1605,10 +1769,22 @@ def _decrypt_cmd(a, blob):
     return 0
 
 
-def main(argv):
-    ap = argparse.ArgumentParser(prog="aead.py")
+def _strict_int(s):
+    # fx62 (r45py P21-6): ASCII strtol-shape integer for argparse
+    # type= slots (rejects underscores and unicode digits that
+    # int() alone would accept, e.g. --profile 0_1).
+    t = s.strip(" \t\n\r\v\f")
+    body = t[1:] if t[:1] in ("+", "-") else t
+    if not body or not all("0" <= c <= "9" for c in body):
+        raise argparse.ArgumentTypeError(
+            "invalid integer value: %r" % s)
+    return int(t)
+
+
+def _main_inner(argv):
+    ap = argparse.ArgumentParser(prog="aead.py", allow_abbrev=False)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    d = sub.add_parser("decrypt")
+    d = sub.add_parser("decrypt", allow_abbrev=False)
     d.add_argument("-i", default=None)  # absent = stdin (oracle); "-" = literal file
     d.add_argument("-o", default=None)  # absent = stdout (oracle); "-" = literal file
     d.add_argument("--key", default=None)
@@ -1617,16 +1793,16 @@ def main(argv):
     d.add_argument("--password-file", default=None)
     d.add_argument("--recipient-priv", default=None)
     d.add_argument("--sign-pub", default=None)
-    d.add_argument("--range-offset", type=int, default=None)
-    d.add_argument("--range-size", type=int, default=None)
+    d.add_argument("--range-offset", type=_strict_int, default=None)
+    d.add_argument("--range-size", type=_strict_int, default=None)
     d.add_argument("--profile", default=None)  # D3: validate+ignore
     d.add_argument("--checksum", default=None)  # D3: validate+ignore
-    g = sub.add_parser("id")
+    g = sub.add_parser("id", allow_abbrev=False)
     g.add_argument("-i", required=True)
-    e = sub.add_parser("encrypt")
+    e = sub.add_parser("encrypt", allow_abbrev=False)
     e.add_argument("-i", default=None)  # absent = stdin (oracle); "-" = literal file
     e.add_argument("-o", default=None)  # absent = stdout (oracle); "-" = literal file
-    e.add_argument("--profile", type=int, required=True)
+    e.add_argument("--profile", type=_strict_int, required=True)
     e.add_argument("--key", default=None)
     e.add_argument("--key-value", default=None)
     e.add_argument("--password", default=None)
@@ -1698,6 +1874,25 @@ def main(argv):
             AssertionError) as e:
         sys.stderr.write("aead: %s\n" % e)
         return 1
+
+
+def main(argv):
+    # fx62 (r45py P21-2): a failed stdio flush at interpreter
+    # shutdown (closed fd 1) would override rc with 120 and print
+    # "Exception ignored...". Flush here; on failure point fd 1
+    # at /dev/null so the shutdown flush succeeds silently and
+    # the real rc (0 for id, 1 stanza for dec/enc) is preserved.
+    rc = _main_inner(argv)
+    try:
+        sys.stdout.flush()
+    except Exception:
+        try:
+            _fd = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(_fd, 1)
+            os.close(_fd)
+        except Exception:
+            pass
+    return rc
 
 
 if __name__ == "__main__":

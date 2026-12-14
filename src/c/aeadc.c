@@ -36,6 +36,18 @@
  * emits the FULL original when orig is below this bound (oracle probe:
  * 65535 full, 65536 -> quantum floor); at/above it the floor applies. */
 #define AEAD_PAD_SMALL_EMIT (64u * 1024u)
+/* fx62 (r43crypto P07): oracle negative --padding parses via its
+ * digit-first parser to the -1 sentinel = profile-default Padme
+ * padding. Internal padq sentinel for that shape (library users
+ * passing UINT64_MAX previously failed OOM; now Padme). */
+#define AEAD_PADQ_PADME UINT64_MAX
+/* fx62 (r43crypto P07 wipes): non-elidable secret wipe. This SDK
+ * exports no explicit_bzero (nm libsystem_c: no symbol), so use a
+ * volatile store loop the optimizer must retain. */
+static void secret_wipe(void *p, size_t n) {
+    volatile unsigned char *v = p;
+    while (n--) *v++ = 0;
+}
 #define AEAD_KEY_MAX 80
 #define AEAD_SIG_MAX 160
 #define AEAD_SLOT_BUDGET (8u << 20)
@@ -278,20 +290,46 @@ static int b64val(char c) {
     if (c >= '0' && c <= '9') return c - '0' + 52;
     if (c == '+') return 62; if (c == '/') return 63; return -1;
 }
-/* lenient like Python b64decode(validate=False): skip non-alphabet. */
+/* fx62 (r43crypto P05): oracle-shaped quad parser (probed): full
+ * quads decode; a padded quad (xxx=/xx==) stops the parse and the
+ * rest is ignored; an invalid char at a quad boundary stops the
+ * parse (accepting the prefix; reject when nothing consumed yet);
+ * an incomplete final quad or a malformed pad pattern rejects. */
 static int unb64(const char *s, size_t n, uint8_t **out, size_t *olen) {
     buf b = {0};
-    uint32_t acc = 0; int bits = 0, pad = 0;
-    for (size_t i = 0; i < n; i++) {
-        char c = s[i];
-        if (c == '=') { pad++; continue; }
-        int v = b64val(c);
-        if (v < 0) continue;
-        if (pad) { bfree(&b); return fail("key invalid"); }
-        acc = (acc << 6) | v; bits += 6;
-        if (bits >= 8) { bits -= 8; uint8_t o = (acc >> bits) & 0xFF;
-            if (bputc(&b, o)) { bfree(&b); return -1; }
-            acc &= bits ? ((1u << bits) - 1) : 0; }
+    size_t i = 0;
+    while (i < n) {
+        if (b64val(s[i]) < 0 && s[i] != '=') {
+            if (i == 0) { bfree(&b); return fail("key invalid"); }
+            break; /* boundary stop: ignore the rest */
+        }
+        if (n - i < 4) { bfree(&b); return fail("key invalid"); }
+        int v0 = b64val(s[i]), v1 = b64val(s[i + 1]);
+        int v2 = b64val(s[i + 2]), v3 = b64val(s[i + 3]);
+        int p2 = s[i + 2] == '=', p3 = s[i + 3] == '=';
+        if (v0 >= 0 && v1 >= 0 && v2 >= 0 && v3 >= 0) {
+            uint8_t o3[3] = {(uint8_t)((v0 << 2) | (v1 >> 4)),
+                             (uint8_t)(((v1 & 15) << 4) | (v2 >> 2)),
+                             (uint8_t)(((v2 & 3) << 6) | v3)};
+            if (bput(&b, o3, 3)) { bfree(&b); return -1; }
+            i += 4; continue;
+        }
+        if (v0 >= 0 && v1 >= 0 && v2 >= 0 && p3) {
+            uint8_t o2[2] = {(uint8_t)((v0 << 2) | (v1 >> 4)),
+                             (uint8_t)(((v1 & 15) << 4) | (v2 >> 2))};
+            if (bput(&b, o2, 2)) { bfree(&b); return -1; }
+            break; /* padded quad: ignore the rest */
+        }
+        if (v0 >= 0 && v1 >= 0 && p2 && p3) {
+            if (bputc(&b, (uint8_t)((v0 << 2) | (v1 >> 4)))) {
+                bfree(&b); return -1;
+            }
+            break;
+        }
+        if ((s[i] == '=' && s[i+1] == '=' && p2 && p3) ||
+            (v0 >= 0 && s[i+1] == '=' && p2 && p3))
+            break; /* all-pad quads: stop, no bytes (oracle accept) */
+        bfree(&b); return fail("key invalid");
     }
     *out = b.p; *olen = b.n; return 0;
 }
@@ -299,19 +337,25 @@ static int isws(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
 static int hexdig(char c); /* defined with P-256 section below */
+/* fx62 (r43crypto P05): oracle probed stop-rule: scan hex nibbles
+ * until the first non-hex char or end of input. Stop at a non-hex
+ * char ACCEPTS the prefix when a whole byte count was collected
+ * (rest ignored: pair-ws/trailing-ws/truncation downstream len
+ * gates decide); it REJECTS on a dangling nibble or zero bytes.
+ * End of input accepts, dropping a dangling nibble. */
 static int unhex(const char *s, size_t n, uint8_t **out, size_t *olen) {
     buf b = {0};
     int hi = -1;
     for (size_t i = 0; i < n; i++) {
-        char c = s[i];
-        if (isws(c)) continue; /* bytes.fromhex skips ASCII whitespace */
-        int v = hexdig(c);
-        if (v < 0) { bfree(&b); return fail("key invalid"); }
+        int v = hexdig(s[i]);
+        if (v < 0) {
+            if (hi >= 0 || b.n == 0) { bfree(&b); return fail("key invalid"); }
+            break;
+        }
         if (hi < 0) hi = v;
         else { uint8_t o = (hi << 4) | v; hi = -1;
             if (bputc(&b, o)) { bfree(&b); return -1; } }
     }
-    if (hi >= 0) { bfree(&b); return fail("key invalid"); }
     *out = b.p; *olen = b.n; return 0;
 }
 
@@ -1817,10 +1861,9 @@ static int x_decomp(const uint8_t *in, size_t il, size_t osz,
         /* A5-03: cap output at expected osz (memlimit stays
          * UINT64_MAX; the size check bounds growth like z_decomp). */
         if (b.n > osz) { lzma_end(&s); bfree(&b); return fail("lzma failed"); }
-        if (r == LZMA_STREAM_END && s.avail_in != 0) {
-            /* Python lzma.decompress rejects trailing data. */
-            lzma_end(&s); bfree(&b); return fail("lzma failed");
-        }
+        /* fx62 (r43crypto P06): trailing bytes after STREAM_END are
+         * ignored (oracle accepts junk and concat trailing alike;
+         * completeness is the caller's plainl==osz check). */
     } while (r != LZMA_STREAM_END);
     lzma_end(&s);
     if (!b.p && !(b.p = malloc(1))) return fail("out of memory");
@@ -2655,15 +2698,20 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
                 size_t fulll = obuf->n;
                 free(offs); free(trunc); free(plains); free(plainls);
                 free(fcodes); free(errs);
+                /* fx62 (r45py P20-3): oracle emits the overshoot
+                 * (fulll > orig) on the plain and no-size-range
+                 * paths; an explicit range-size (or nonzero offset
+                 * without size) clips at orig. */
                 if (!o->has_range_off && !o->has_range_size) {
-                    size_t want = orig < fulll ? (size_t)orig : fulll;
-                    *out = full; *out_len = want; free(sh); return 0;
+                    *out = full; *out_len = fulll; free(sh); return 0;
                 }
                 uint8_t *sl = NULL;
                 size_t sll = 0;
-                /* truncate to orig first (Python: getvalue()[:orig]) */
-                int rc2 = slice_range(full,
-                                      orig < fulll ? (size_t)orig : fulll,
+                size_t sfl = fulll;
+                if (o->has_range_size ||
+                    (o->has_range_off && o->range_off != 0))
+                    sfl = orig < fulll ? (size_t)orig : fulll;
+                int rc2 = slice_range(full, sfl,
                                       o->has_range_off, o->range_off,
                                       o->has_range_size, o->range_size,
                                       &sl, &sll);
@@ -2787,6 +2835,15 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                         segper, segbs, cmac, comp, ckalg);
 }
 
+/* fx62 (r43crypto P07): Padme padlen (oracle default/negative
+ * padding, probed): granularity g = largest power of two <= x/16
+ * (x = padstart); padlen rounds x up to a multiple of g. */
+static size_t padme_padlen(size_t x) {
+    size_t g = 1;
+    while (g <= x / 32) g *= 2;
+    size_t rem = x % g;
+    return rem ? g - rem : 0;
+}
 static size_t seg_plain_len(size_t data_len, size_t bs, size_t gi) {
     /* A5-20: gi past end -> 0 (was size_t underflow fabricating a
      * full segment); gi*bs overflow checked. Contract: gi < nseg
@@ -3094,18 +3151,19 @@ static int enc_profile_setup(const aead_enc_opt *o, int profile, int sstr,
             uint8_t kb[32];
             do { randbytes(kb, 32); u256_frombytes_be(&epriv, kb); }
             while (u256_iszero(&epriv) || u256_cmp(&epriv, &P256_N) >= 0);
+            secret_wipe(kb, sizeof kb);
             jpt G; pt_set_aff(&G, &P256_GX, &P256_GY);
             pt_mul(&G, &epriv, &sender);
         }
         has_sender = 1;
         /* A5-23: wipe ephemeral private on ec_x962 failure too
          * (ecdh paths below already wipe). */
-        if (ec_x962(&sender, sender65)) { memset(&epriv, 0, sizeof epriv); return -1; } /* cached for AMK */
+        if (ec_x962(&sender, sender65)) { secret_wipe(&epriv, sizeof epriv); return -1; } /* cached for AMK */
         memcpy(pub, sender65, 65); publen = 65;
         if (ecdh(&epriv, &recip, symkey)) {
-            memset(&epriv, 0, sizeof epriv); return -1;
+            secret_wipe(&epriv, sizeof epriv); return -1;
         }
-        memset(&epriv, 0, sizeof epriv);
+        secret_wipe(&epriv, sizeof epriv);
         symlen = 32;
     } else if (profile == 5) {
         if (check_password(o->password, 0)) return -1;
@@ -3113,28 +3171,40 @@ static int enc_profile_setup(const aead_enc_opt *o, int profile, int sstr,
     }
     uint8_t salt[32];
     if (o->salt) {
-        if (o->salt_len != 32) return fail("salt must be 32B");
+        if (o->salt_len != 32) {
+            secret_wipe(&signd, sizeof signd);
+            secret_wipe(symkey, sizeof symkey);
+            return fail("salt must be 32B");
+        }
         memcpy(salt, o->salt, 32);
     } else randbytes(salt, 32);
     uint8_t kdsalt[32]; memcpy(kdsalt, salt, 32);
     if (profile == 5) {
-        if (scrypt_derive(o->password, salt, sstr, symkey, kdsalt)) return -1;
+        if (scrypt_derive(o->password, salt, sstr, symkey, kdsalt)) {
+            secret_wipe(&signd, sizeof signd);
+            secret_wipe(symkey, sizeof symkey);
+            return -1;
+        }
     }
     uint8_t info[7 + 4 + 65 * 3]; size_t il = 0;
     if (build_amk_info(profile, sstr, NULL, sender65, has_sender,
-                       &recip, has_recip, &spub, has_spub, info, sizeof info, &il))
+                       &recip, has_recip, &spub, has_spub, info, sizeof info, &il)) {
+        secret_wipe(&signd, sizeof signd);
+        secret_wipe(symkey, sizeof symkey);
         return -1;
+    }
     KD kd; kd.ks = ks; kd.prk0_ok = 0;
     hkdf(symkey, symlen, info, il, kdsalt, 32, kd.main, 32);
     hkdf_prk(kd.main, 32, NULL, 0, kd.prk0); kd.prk0_ok = 1;
-    memset(symkey, 0, sizeof symkey); memset(kd.main, 0, sizeof kd.main); /* A5-13 twin */
+    secret_wipe(symkey, sizeof symkey); secret_wipe(kd.main, sizeof kd.main); /* A5-13 twin, fx62 non-elidable */
     *signd_out = signd; *has_signd_out = has_signd;
+    secret_wipe(&signd, sizeof signd); /* fx62: setup-local copy dies here */
     memcpy(pub_out, pub, 65); *publen_out = publen;
     memcpy(salt_out, salt, 32); *kd_out = kd;
     return 0;
 }
 
-static int enc_precompress(const uint8_t *data, size_t data_len,
+static int enc_precompress_inner(const uint8_t *data, size_t data_len,
                            const aead_enc_opt *o, char comp, int ckalg,
                            int profile, size_t publen, uint64_t padq, KD kd,
                            size_t *segper_out, size_t *bs_out, size_t *nseg_out,
@@ -3209,8 +3279,10 @@ static int enc_precompress(const uint8_t *data, size_t data_len,
     for (size_t gi = 0; gi < nseg; gi++)
         segsum += stored[gi] ? storedl[gi] : seg_plain_len(data_len, bs, gi);
     size_t padstart = prologue_end + ncl * hdrlen + segsum;
-    /* padlen = (-(padstart % padq)) % padq (oracle-observed rule) */
-    size_t padlen = padq ? (padq - (padstart % padq)) % padq : 0;
+    /* padlen = (-(padstart % padq)) % padq (oracle-observed rule);
+     * AEAD_PADQ_PADME sentinel selects the Padme rule (fx62). */
+    size_t padlen = padq == AEAD_PADQ_PADME ? padme_padlen(padstart)
+                  : padq ? (padq - (padstart % padq)) % padq : 0;
     size_t arc = padstart + padlen;
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
@@ -3233,6 +3305,23 @@ static int enc_precompress(const uint8_t *data, size_t data_len,
     return 0;
 }
 
+static int enc_precompress(const uint8_t *data, size_t data_len,
+                           const aead_enc_opt *o, char comp, int ckalg,
+                           int profile, size_t publen, uint64_t padq, KD kd,
+                           size_t *segper_out, size_t *bs_out, size_t *nseg_out,
+                           uint8_t ***stored_out, size_t **storedl_out,
+                           size_t *ncl_out, size_t *shsz_out, uint32_t *asz_out,
+                           size_t *siglen_out, size_t *publlen_out,
+                           size_t *padlen_out, size_t *arc_out,
+                           uint8_t *padkey_out, uint8_t **pad_out) {
+    int rc = enc_precompress_inner(data, data_len, o, comp, ckalg, profile,
+                                   publen, padq, kd, segper_out, bs_out,
+                                   nseg_out, stored_out, storedl_out, ncl_out,
+                                   shsz_out, asz_out, siglen_out, publlen_out,
+                                   padlen_out, arc_out, padkey_out, pad_out);
+    secret_wipe(&kd, sizeof kd); /* fx62: by-value KD copy dies here */
+    return rc;
+}
 static int enc_forward(const uint8_t *data, size_t data_len,
                        const aead_enc_opt *o, char comp, int ckalg, size_t bs,
                        size_t nseg, uint8_t **stored, size_t *storedl,
@@ -3334,10 +3423,11 @@ static int enc_forward(const uint8_t *data, size_t data_len,
         cls[cix].nsegc = nblobs; cls[cix].tab = tab;
     }
     *stage_out = stage; *cix_out = cix;
+    secret_wipe(&kd, sizeof kd); /* fx62: by-value KD copy dies here */
     return 0;
 }
 
-static int enc_clusters(const uint8_t *data, size_t data_len,
+static int enc_clusters_inner(const uint8_t *data, size_t data_len,
                         const aead_enc_opt *o, char comp, int ckalg, size_t bs,
                         size_t nseg, uint8_t **stored, size_t *storedl,
                         size_t ncl, size_t shsz, const size_t segper,
@@ -3391,7 +3481,13 @@ static int enc_clusters(const uint8_t *data, size_t data_len,
             else memcpy(next, want, 32);
         }
     }
-    if (stage == 0 && ncl == 0) randbytes(cmacA, 32);
+    /* fx62 BONUS (r43crypto #9): empty input cmac must be the
+     * pad-auth value decrypt recomputes (py/oracle shape), not
+     * random, or empty+pad64k archives fail pad-auth everywhere. */
+    if (stage == 0 && ncl == 0) {
+        if (padlen) hmac_sha256(padkey, 32, padB, padlen, cmacA);
+        else randbytes(cmacA, 32);
+    }
     if (stage) {
         free_encrypted_state(cls, cix, stored, storedl, nseg, padB);
         if (stage == 3) return fail("smacs too short");
@@ -3403,7 +3499,20 @@ static int enc_clusters(const uint8_t *data, size_t data_len,
     return 0;
 }
 
-static int enc_trailer(size_t data_len, size_t arc, size_t bs,
+static int enc_clusters(const uint8_t *data, size_t data_len,
+                        const aead_enc_opt *o, char comp, int ckalg, size_t bs,
+                        size_t nseg, uint8_t **stored, size_t *storedl,
+                        size_t ncl, size_t shsz, const size_t segper,
+                        size_t padlen, uint8_t *padkey, uint8_t *pad, KD kd,
+                        cluster **cls_out, uint8_t *cmacA_out,
+                        uint8_t **padB_out) {
+    int rc = enc_clusters_inner(data, data_len, o, comp, ckalg, bs, nseg,
+                                stored, storedl, ncl, shsz, segper, padlen,
+                                padkey, pad, kd, cls_out, cmacA_out, padB_out);
+    secret_wipe(&kd, sizeof kd); /* fx62: by-value KD copy dies here */
+    return rc;
+}
+static int enc_trailer_inner(size_t data_len, size_t arc, size_t bs,
                        const size_t segper, size_t shsz, uint32_t asz,
                        size_t siglen, size_t publlen, uint8_t *pub,
                        uint8_t *salt, int profile, int sstr, char comp,
@@ -3459,7 +3568,7 @@ static int enc_trailer(size_t data_len, size_t arc, size_t bs,
             uint8_t h[32]; prologue_hash(&pf, 1, h);
             if (ecdsa_sign(&signd, h, der, sizeof der, &derlen)) prologue_rc = 1;
         }
-        memset(&signd, 0, sizeof signd); has_signd = 0;
+        secret_wipe(&signd, sizeof signd); has_signd = 0;
         if (prologue_rc) {
             free(rdata_stored);
             free_encrypted_state(cls, ncl, stored, storedl, nseg, padB);
@@ -3520,6 +3629,23 @@ static int enc_trailer(size_t data_len, size_t arc, size_t bs,
     *out = ob.p; *out_len = ob.n; return 0;
 }
 
+static int enc_trailer(size_t data_len, size_t arc, size_t bs,
+                       const size_t segper, size_t shsz, uint32_t asz,
+                       size_t siglen, size_t publlen, uint8_t *pub,
+                       uint8_t *salt, int profile, int sstr, char comp,
+                       int ckalg, const aead_enc_opt *o, KD kd, u256 signd,
+                       int has_signd, cluster *cls, uint8_t *cmacA,
+                       uint8_t **stored, size_t *storedl, size_t nseg,
+                       size_t ncl, uint8_t *padB, size_t padlen,
+                       uint8_t **out, size_t *out_len) {
+    int rc = enc_trailer_inner(data_len, arc, bs, segper, shsz, asz, siglen,
+                               publlen, pub, salt, profile, sstr, comp, ckalg,
+                               o, kd, signd, has_signd, cls, cmacA, stored,
+                               storedl, nseg, ncl, padB, padlen, out, out_len);
+    secret_wipe(&kd, sizeof kd); /* fx62: by-value copies die here */
+    secret_wipe(&signd, sizeof signd);
+    return rc;
+}
 int aead_encrypt(const uint8_t *data, size_t data_len,
                  const aead_enc_opt *o, uint8_t **out, size_t *out_len) {
     int profile, ckalg, sstr, has_signd = 0;
@@ -3537,8 +3663,14 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
                            salt, &kd);
     if (rc) return rc;
     /* B5-17: post-KD position (matches proto + senc_setup). */
-    if (o->nmacs && (o->nmacs_len % 32)) return fail("nmacs must be 32B multiples");
-    if (o->smacs && (o->smacs_len % 32)) return fail("smacs must be 32B multiples");
+    if (o->nmacs && (o->nmacs_len % 32)) {
+        secret_wipe(&signd, sizeof signd); secret_wipe(&kd, sizeof kd);
+        return fail("nmacs must be 32B multiples");
+    }
+    if (o->smacs && (o->smacs_len % 32)) {
+        secret_wipe(&signd, sizeof signd); secret_wipe(&kd, sizeof kd);
+        return fail("smacs must be 32B multiples");
+    }
     size_t bs, nseg, ncl, shsz, segper, siglen, publlen, padlen, arc;
     uint32_t asz;
     uint8_t **stored, *pad = NULL;
@@ -3548,18 +3680,27 @@ int aead_encrypt(const uint8_t *data, size_t data_len,
                          kd, &segper, &bs, &nseg, &stored, &storedl, &ncl,
                          &shsz,
                          &asz, &siglen, &publlen, &padlen, &arc, padkey, &pad);
-    if (rc) return rc;
+    if (rc) {
+        secret_wipe(&signd, sizeof signd); secret_wipe(&kd, sizeof kd);
+        return rc;
+    }
     cluster *cls;
     uint8_t cmacA[32];
     uint8_t *padB;
     rc = enc_clusters(data, data_len, o, comp, ckalg, bs, nseg, stored,
                       storedl, ncl, shsz, segper, padlen, padkey, pad, kd,
                       &cls, cmacA, &padB);
-    if (rc) return rc;
-    return enc_trailer(data_len, arc, bs, segper, shsz, asz, siglen, publlen,
-                       pub, salt, profile, sstr, comp, ckalg, o, kd, signd,
-                       has_signd, cls, cmacA, stored, storedl, nseg, ncl,
-                       padB, padlen, out, out_len);
+    secret_wipe(padkey, sizeof padkey); /* fx62: padkey dead after clusters */
+    if (rc) {
+        secret_wipe(&signd, sizeof signd); secret_wipe(&kd, sizeof kd);
+        return rc;
+    }
+    rc = enc_trailer(data_len, arc, bs, segper, shsz, asz, siglen, publlen,
+                     pub, salt, profile, sstr, comp, ckalg, o, kd, signd,
+                     has_signd, cls, cmacA, stored, storedl, nseg, ncl,
+                     padB, padlen, out, out_len);
+    secret_wipe(&signd, sizeof signd); secret_wipe(&kd, sizeof kd);
+    return rc;
 }
 
 /* ================= CLI helpers (mirror proto/aead.py main) ============ */
@@ -3889,8 +4030,9 @@ int aead_selftest(void) {
         ST(!parse_key_value(hx, &kv, &kvl) && kvl == 32 &&
            !memcmp(kv, raw32, 32), "kv-hex");
         free(kv);
-        /* base64 of bytes(range(32)) */
-        ST(!parse_key_value("base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", &kv, &kvl) &&
+        /* base64 of bytes(range(32)); fx62: canonical '=' form --
+         * the minus-pad shape is oracle-rejected (r43crypto P05). */
+        ST(!parse_key_value("base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", &kv, &kvl) &&
            kvl == 32 && !memcmp(kv, raw32, 32), "kv-b64");
         free(kv);
         uint8_t *bad = NULL; size_t bl = 0;
@@ -5306,16 +5448,17 @@ static int senc_setup(FILE *inf, const aead_enc_opt *o, int *profile_out,
             uint8_t kb[32];
             do { randbytes(kb, 32); u256_frombytes_be(&epriv, kb); }
             while (u256_iszero(&epriv) || u256_cmp(&epriv, &P256_N) >= 0);
+            secret_wipe(kb, sizeof kb);
             jpt G; pt_set_aff(&G, &P256_GX, &P256_GY);
             pt_mul(&G, &epriv, &sender);
         }
         has_sender = 1;
-        if (ec_x962(&sender, sender65)) { memset(&epriv, 0, sizeof epriv); return -1; } /* A5-23 twin */
+        if (ec_x962(&sender, sender65)) { secret_wipe(&epriv, sizeof epriv); return -1; } /* A5-23 twin */
         memcpy(pub, sender65, 65); publen = 65;
         if (ecdh(&epriv, &recip, symkey)) {
-            memset(&epriv, 0, sizeof epriv); return -1;
+            secret_wipe(&epriv, sizeof epriv); return -1;
         }
-        memset(&epriv, 0, sizeof epriv);
+        secret_wipe(&epriv, sizeof epriv);
         symlen = 32;
     } else if (profile == 5) {
         if (check_password(o->password, 0)) return -1;
@@ -5323,26 +5466,44 @@ static int senc_setup(FILE *inf, const aead_enc_opt *o, int *profile_out,
     }
     uint8_t salt[32];
     if (o->salt) {
-        if (o->salt_len != 32) return fail("salt must be 32B");
+        if (o->salt_len != 32) {
+            secret_wipe(&signd, sizeof signd);
+            secret_wipe(symkey, sizeof symkey);
+            return fail("salt must be 32B");
+        }
         memcpy(salt, o->salt, 32);
     } else randbytes(salt, 32);
     uint8_t kdsalt[32]; memcpy(kdsalt, salt, 32);
     if (profile == 5) {
-        if (scrypt_derive(o->password, salt, scrypt_strength, symkey, kdsalt)) return -1;
+        if (scrypt_derive(o->password, salt, scrypt_strength, symkey, kdsalt)) {
+            secret_wipe(&signd, sizeof signd);
+            secret_wipe(symkey, sizeof symkey);
+            return -1;
+        }
     }
     uint8_t info[7 + 4 + 65 * 3]; size_t il = 0;
     if (build_amk_info(profile, scrypt_strength, NULL, sender65, has_sender,
-                       &recip, has_recip, &spub, has_spub, info, sizeof info, &il))
+                       &recip, has_recip, &spub, has_spub, info, sizeof info, &il)) {
+        secret_wipe(&signd, sizeof signd);
+        secret_wipe(symkey, sizeof symkey);
         return -1;
+    }
     KD kd; kd.ks = ks; kd.prk0_ok = 0;
     hkdf(symkey, symlen, info, il, kdsalt, 32, kd.main, 32);
     hkdf_prk(kd.main, 32, NULL, 0, kd.prk0); kd.prk0_ok = 1;
-    memset(symkey, 0, sizeof symkey); memset(kd.main, 0, sizeof kd.main); /* A5-13 twin */
-    if (o->nmacs && (o->nmacs_len % 32)) return fail("nmacs must be 32B multiples");
-    if (o->smacs && (o->smacs_len % 32)) return fail("smacs must be 32B multiples");
+    secret_wipe(symkey, sizeof symkey); secret_wipe(kd.main, sizeof kd.main); /* A5-13 twin, fx62 non-elidable */
+    if (o->nmacs && (o->nmacs_len % 32)) {
+        secret_wipe(&signd, sizeof signd); secret_wipe(&kd, sizeof kd);
+        return fail("nmacs must be 32B multiples");
+    }
+    if (o->smacs && (o->smacs_len % 32)) {
+        secret_wipe(&signd, sizeof signd); secret_wipe(&kd, sizeof kd);
+        return fail("smacs must be 32B multiples");
+    }
     *profile_out = profile; *comp_out = comp; *ckalg_out = ckalg;
     *padq_out = padq; *scrypt_strength_out = scrypt_strength; *ks_out = ks;
     *signd_out = signd; *has_signd_out = has_signd;
+    secret_wipe(&signd, sizeof signd); /* fx62: setup-local copy dies here */
     memcpy(pub_out, pub, 65); *publen_out = publen;
     memcpy(salt_out, salt, 32); *kd_out = kd;
     return 0;
@@ -5607,7 +5768,8 @@ static int senc_first(const aead_enc_opt *o, FILE *inf, const char *inname,
     size_t hdrlen = hdrlen0;
     uint64_t padstart = (uint64_t)prologue_end +
                         (uint64_t)ncl * hdrlen + segsum;
-    size_t padlen = padq ? (size_t)(padq - (padstart % padq)) % padq : 0;
+    size_t padlen = padq == AEAD_PADQ_PADME ? padme_padlen((size_t)padstart)
+                  : padq ? (size_t)(padq - (padstart % padq)) % padq : 0;
     uint64_t arc = padstart + padlen;
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
@@ -5667,7 +5829,10 @@ static int senc_first(const aead_enc_opt *o, FILE *inf, const char *inname,
             else memcpy(next, want, 32);
         }
     }
-    if (!have_cmac) randbytes(cmacA, 32);
+    if (!have_cmac) { /* fx62 BONUS twin (see enc_clusters) */
+        if (padlen) hmac_sha256(padkey, 32, pad, padlen, cmacA);
+        else randbytes(cmacA, 32);
+    }
     memcpy(cmacA_out, cmacA, 32); *arc_out = arc; *padlen_out = padlen;
     *padstart_out = padstart;
     return 0;
@@ -5720,7 +5885,7 @@ static int senc_second(uint64_t data_len, uint64_t arc, size_t bs,
             uint8_t h[32]; prologue_hash(&pf, 1, h);
             if (ecdsa_sign(&signd, h, der, sizeof der, &derlen)) prologue_rc = 1;
         }
-        memset(&signd, 0, sizeof signd); has_signd = 0;
+        secret_wipe(&signd, sizeof signd); has_signd = 0;
         if (prologue_rc) goto senc_out;
         if (derlen > siglen - (profile != 0 ? 32 : 0)) {
             fail("signature too long"); goto senc_out;
@@ -5886,18 +6051,23 @@ static int s_encrypt(FILE *inf, const char *inname, const char *outp,
                        &metapath, &outpath_t, &metasp, &outf, &cl_bytes,
                        &cl_off, &plainbuf, &outseg_off, &win, &wjob,
                        &nw_slots, &metarec, &segsum, &failed, &tab_c, &sms_c);
-    if (rc) return rc;
+    if (rc) {
+        secret_wipe(&signd, sizeof signd); secret_wipe(&kd, sizeof kd);
+        return rc;
+    }
     senc_forward(inf, inname, outp, o, comp, ckalg, ks, bs, data_len, shsz,
                  segper, nseg, ncl, hdrlen0, plainbuf, tab_c, sms_c, outf,
                  metasp, cl_bytes, win, wjob, nw_slots, kd, segsum,
                  outseg_off, failed, &segsum, &failed);
-    return senc_trailer(inf, inname, outp, o, ist, data_len, bs, segper, shsz,
-                        ncl, asz, siglen, profile, comp, ckalg, ks, padq,
-                        scrypt_strength, pub, publen, salt, kd, signd,
-                        has_signd, metasp, outf, metapath, outpath_t, odir,
-                        cl_bytes, cl_off, plainbuf, segsum, failed,
-                        prologue_end0, hdrlen0, metarec, tab_c, sms_c, win,
-                        wjob, nw_slots);
+    rc = senc_trailer(inf, inname, outp, o, ist, data_len, bs, segper, shsz,
+                      ncl, asz, siglen, profile, comp, ckalg, ks, padq,
+                      scrypt_strength, pub, publen, salt, kd, signd,
+                      has_signd, metasp, outf, metapath, outpath_t, odir,
+                      cl_bytes, cl_off, plainbuf, segsum, failed,
+                      prologue_end0, hdrlen0, metarec, tab_c, sms_c, win,
+                      wjob, nw_slots);
+    secret_wipe(&signd, sizeof signd); secret_wipe(&kd, sizeof kd);
+    return rc;
 }
 
 /* Streaming-decrypt window job cluster header tag verifies
@@ -5973,6 +6143,14 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
         fail("cannot read %s", inname); return -1;
     }
     uint64_t blen = (uint64_t)bst.st_size;
+    /* fx62 (r43crypto P09): the input FILE may start past offset 0
+     * (dual-stdin password line consumed first). All positions
+     * leaving this function (prologue_end, arc) are made ABSOLUTE
+     * (base + archive-relative) to match segpos (ftello-based) and
+     * blen (st_size) downstream; mixing bases skipped or
+     * mis-measured the pad-auth check. */
+    off_t base_off = ftello(blobf);
+    uint64_t base = base_off > 0 ? (uint64_t)base_off : 0;
     uint8_t hdr[12];
     /* fx41 twins of dec_hdr_parse: finite-file prologue rejects all
      * carry the oracle context headline; auth_sz cap (mirrors sniff
@@ -5992,7 +6170,7 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
     /* A7-05: bound claimed prologue size by known file length before
      * allocating auth_sz bytes (a 12-byte file must not force a
      * multi-GiB malloc attempt). */
-    if ((uint64_t)12 + auth_sz + PROF_INFO[prof].ssz + PROF_INFO[prof].psz +
+    if (base + (uint64_t)12 + auth_sz + PROF_INFO[prof].ssz + PROF_INFO[prof].psz +
             32 + 32 + 48 + 32 > blen) {
         fail("Context creation failed"); return -1;
     }
@@ -6054,7 +6232,7 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
     KD kd; kd.ks = PROF_INFO[prof].ksz; kd.prk0_ok = 0;
     hkdf(symkey, symlen, info, il, kdsalt, 32, kd.main, 32);
     hkdf_prk(kd.main, 32, NULL, 0, kd.prk0); kd.prk0_ok = 1;
-    memset(symkey, 0, sizeof symkey); memset(kd.main, 0, sizeof kd.main); /* A5-13 twin */
+    secret_wipe(symkey, sizeof symkey); secret_wipe(kd.main, sizeof kd.main); /* A5-13 twin, fx62 non-elidable */
     if (prof == 0 || prof == 2 || prof == 4) {
         uint8_t s[128];
         if (prof != 0) {
@@ -6102,8 +6280,8 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
     if (arc < prologue_end) { fail("Decryption failed"); return -1; }
     uint8_t padkey[32];
     hkdf_expand(kd_prk0(&kd), (uint8_t *)"AEA_PAK", 7, padkey, 32);
-    *prologue_end_out = prologue_end; memcpy(cmac_cur_out, cmac_cur, 32);
-    *kd_out = kd; *orig_out = orig; *arc_out = arc; *segper_out = segper;
+    *prologue_end_out = base + prologue_end; memcpy(cmac_cur_out, cmac_cur, 32);
+    *kd_out = kd; *orig_out = orig; *arc_out = base + arc; *segper_out = segper;
     *bs_dec_out = bs_dec; *comp_out = comp; *ckalg_out = ckalg;
     memcpy(padkey_out, padkey, 32); *blen_out = blen;
     return 0;
@@ -6120,6 +6298,10 @@ static int sdec_window(const aead_dec_opt *o, char comp, uint32_t bs_dec,
     uint64_t rstart, rend;
     range_bounds(orig, o->has_range_off, o->range_off,
                  o->has_range_size, o->range_size, &rstart, &rend);
+    /* fx62 (P20-3 twin): no-size plain/offset-0 paths stream the
+     * overshoot to the dest; explicit size keeps the orig clip. */
+    if (!o->has_range_size && (!o->has_range_off || o->range_off == 0))
+        rend = UINT64_MAX;
     /* fx49: direct dest fd (pre-opened at the fx41 point when the
      * caller holds one; else opened here -- stdout-spool path). */
     outf = pre_outf ? pre_outf : open_out_direct(outp);
@@ -7116,7 +7298,14 @@ static int do_encrypt(int argc, char **argv) {
       else o.block_size = bv < (int64_t)AEAD_MIN_SEG_SIZE
                               ? AEAD_MIN_SEG_SIZE : (uint64_t)bv; }
     if (thr) o.threads = thr_sanitize(thr);
-    if (!strcmp(pad, "none") || !strcmp(pad, "0")) o.padq = 0;
+    /* fx62 (r43crypto P07): oracle digit-first padding parser maps
+     * any leading-dash token (-16/-1/-0/-x/...) to its -1 sentinel
+     * = profile-default Padme padding. */
+    { const char *pp = pad;
+      while (*pp == ' ' || *pp == '\t' || *pp == '\n' || *pp == '\r') pp++;
+      if (*pp == '-') o.padq = AEAD_PADQ_PADME; }
+    if (o.padq == AEAD_PADQ_PADME) { /* dash form handled above */ }
+    else if (!strcmp(pad, "none") || !strcmp(pad, "0")) o.padq = 0;
     else if (!strcmp(pad, "adaptive")) {
         fail("bad padding (adaptive unsupported in v1)");
         goto efin;
