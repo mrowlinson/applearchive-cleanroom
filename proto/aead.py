@@ -1135,10 +1135,18 @@ def _read_input(a):
             # fx23pw2 Fix1 (r20pw defect1): bounded 12B prologue sniff
             # before read-all -- oracle decides the header class at
             # 12B without EOF (held-open drip probes; auth cap exact
-            # 67108864). Invalid magic/profile/auth reject fast with
-            # the finite-path texts; valid magic (incl. sstr, oracle
-            # decides at full prologue) keeps prefix + existing
-            # read-all path. <12B at EOF keeps finite semantics.
+            # 67108864). Valid magic (incl. sstr, oracle decides at
+            # full prologue) keeps prefix + existing read-all path.
+            # fx34 (r25sniff B5): every sniff reject emits the oracle
+            # headline only (single-line convention, fx23 Fix2 sstr
+            # precedent): <12B at EOF (tail 0xb9041c00 reading
+            # magic); bad magic at 12B (0xcf00d800 Invalid magic
+            # bytes / Invalid magic); prof>5 (0xcf00e400 Invalid
+            # profile:N / Invalid magic); auth_sz>67108864
+            # (0xcf00dc00 Invalid AEA container (auth_data_size) /
+            # Invalid magic); EOF total below the full prologue
+            # (0xb9045000 reading prologue). Finite-file dec
+            # downstream texts are unchanged.
             prefix = b""
             read1 = getattr(stream, "read1", stream.read)
             while len(prefix) < 12:
@@ -1146,16 +1154,19 @@ def _read_input(a):
                 if not chunk:
                     break
                 prefix += chunk
-            if len(prefix) == 12:
-                prof12 = prefix[4] | (prefix[5] << 8) | (prefix[6] << 16)
-                (auth_sz,) = struct.unpack("<I", prefix[8:12])
-                if prefix[:4] != b"AEA1":
-                    raise FmtErr("bad magic")
-                if prof12 > 5:
-                    raise FmtErr("bad profile")
-                if auth_sz > 67108864:
-                    raise FmtErr("truncated prologue")
+            if len(prefix) < 12:
+                raise FmtErr("Context creation failed")
+            prof12 = prefix[4] | (prefix[5] << 8) | (prefix[6] << 16)
+            (auth_sz,) = struct.unpack("<I", prefix[8:12])
+            if prefix[:4] != b"AEA1":
+                raise FmtErr("Context creation failed")
+            if prof12 > 5:
+                raise FmtErr("Context creation failed")
+            if auth_sz > 67108864:
+                raise FmtErr("Context creation failed")
             content = prefix + stream.read()
+            if len(content) < _prologue_len(prof12, auth_sz):
+                raise FmtErr("Context creation failed")
             return content, content
         content = stream.read()
         return content, content
