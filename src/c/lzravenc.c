@@ -708,6 +708,7 @@ typedef struct {
     int d3overflow;
     int fastk;
     int32_t online_upto; /* next position not yet online-inserted */
+    int32_t k10memo_pos; int32_t k10memo_q; /* fx74: per-pos k10 lookup memo (pos>0) */
     size_t n;
     size_t cap_n; /* n-sized buffers (prev/prev2/seq4/seq2
                    * are sized for cap_n; recycled per thread */
@@ -873,6 +874,13 @@ static void rv_kmap_insert(RvOcc *occ, int ki, const uint8_t *d, size_t n,
         if (qw0 == pw0 && qw1 == pw1) { tab[i] = ep | ((uint32_t)(pos + 1) & 0xFFFFFFu); return; }
         i = (i + 1) & mask;
     }
+}
+static int32_t rv_k10_memo(const RvOcc *occ, const uint8_t *d, size_t n, int32_t pos, uint64_t pw0, uint64_t pw1) {
+    RvOcc *m = (RvOcc *)occ;
+    if (pos > 0 && m->k10memo_pos == pos) return m->k10memo_q;
+    int32_t q = rv_kmap_lookup(occ, 5, d, n, 10, pw0, pw1);
+    m->k10memo_pos = pos; m->k10memo_q = q;
+    return q;
 }
 static int32_t rv_map4_lookup(const RvOcc *occ, const uint8_t *d,
                               uint32_t key) {
@@ -1048,7 +1056,7 @@ static void rv_occ_release(RvOcc *occ) { (void)occ; }
  * x2 entries (epoch<<24)|(pos+1); buckets = min(entries/2, 2^20)
  * (pow2). Anchor: content-defined (khash16 & RV74_S16_MASK)==0;
  * bucket from bits 2+ (decorrelated from anchor low bits). */
-#define RV74_S16_MASK 1u
+#define RV74_S16_MASK 0u
 static inline size_t rv74_s16_buckets(const RvOcc *occ) {
     size_t b = occ->kmap_entries >> 1;
     if (b > (1u << 20)) b = 1u << 20;
@@ -1112,7 +1120,6 @@ static void rv_find_insert(RvOcc *occ, const uint8_t *d, int32_t pos) {
                 if (rv74_s16_anchor(h16)) {
                     size_t bk = (size_t)(h16 >> 2) & (rv74_s16_buckets(occ) - 1);
                     uint32_t *e2 = &occ->kmap[0][bk << 1];
-                    e2[1] = e2[0];
                     e2[0] = (occ->map_epoch << 24) | ((uint32_t)(pos + 1) & 0xFFFFFFu);
                 }
             }
@@ -1288,7 +1295,7 @@ static int32_t rv_gram4_fast(const RvOcc *occ, const uint8_t *d,
         size_t n = occ->n;
         uint64_t pw0, pw1;
         rv_prefix_words(d, pos, 10, n, &pw0, &pw1);
-        int32_t q = rv_kmap_lookup(occ, 5, d, n, 10, pw0, pw1);
+        int32_t q = rv_k10_memo(occ, d, n, pos, pw0, pw1);
         if (q >= 0 && !(q == 0 && pos > 65536)) {
             int lq = rv_mlen_k(d, pos, pos - q, 332, endpos, 10);
             *len_out = lq; return pos - q;
@@ -1326,7 +1333,7 @@ static int32_t rv_gram2_fast(const RvOcc *occ, const uint8_t *d,
         size_t n = occ->n;
         uint64_t pw0, pw1;
         rv_prefix_words(d, pos, 10, n, &pw0, &pw1);
-        int32_t q = rv_kmap_lookup(occ, 5, d, n, 10, pw0, pw1);
+        int32_t q = rv_k10_memo(occ, d, n, pos, pw0, pw1);
         if (q >= 4) {
             int lq = rv_mlen_k(d, pos, pos - q, 332, endpos, 10);
             *len_out = lq; return pos - q;
@@ -1344,7 +1351,7 @@ static int32_t rv_gram2_fast(const RvOcc *occ, const uint8_t *d,
  * to that point (DP continues unreset, fx71 no-commit form:
  * measured text4m -1352B / canonical-struct4m -3860B vs the
  * committing form at equal speed). */
-#define RV_DP_CHUNK 4096
+#define RV_DP_CHUNK 2048
 typedef struct {
     int32_t prev;
     RvTok tok;
@@ -1549,10 +1556,10 @@ static void rv_composite74(RvDpCtx *cx, const uint8_t *d, int32_t pos,
             memcpy(&wa, d + q, 8); memcpy(&wb, d + q - distd, 8);
             uint64_t x = wa ^ wb;
             if (x) { c = (int)(__builtin_ctzll(x) >> 3); if (c < 2) continue; }
-            else c = rv_mlen_k(d, q, distd, 64, cx->endpos, 8);
+            else c = rv_mlen_k(d, q, distd, 256, cx->endpos, 8);
         } else {
             if (d[q] != d[q - distd]) continue;
-            c = rv_mlen(d, q, distd, 64, cx->endpos);
+            c = rv_mlen(d, q, distd, 256, cx->endpos);
             if (c < 2) continue;
         }
         if (!have2) { rv_child_node(preps, pst, ft, reps2, &st2); have2 = 1; }
@@ -1757,6 +1764,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                 for (int ll = 2; ll <= llmax; ll++) {
                     double c = c0 + rv_lad_v(&lad, ll - 2);
                     int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, gw, ll, c);
+                    if (ll == l && l >= 10) { RvTok ft74; ft74.dist = gw; ft74.len = ll; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                     if (ll == l && l >= 64 && l > cx->commit_len) {
                         cx->commit_len = l; cx->commit_imp = imp;
                     }
@@ -1774,7 +1782,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
     }
     /* fx70 (L3): gram2 search skipped when the gram4 candidate
      * already has len>=10. */
-    if (glen4 < 10) {
+    if (glen4 < 0) {
         /* gram2-walk candidate (src>=4; short matches) */
         int glen2 = 0;
         int32_t dist;
@@ -1835,14 +1843,14 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
     }
     /* fx74 M2: sampled exact16 probe (anchors only), 2-way,
      * back-extend <=15B, inject at p-b. */
-    if (occ->fastk && occ->kmap[0] && glen4 < 16 && (size_t)pos + 16 <= occ->n) {
+    if (occ->fastk && occ->kmap[0] && glen4 < 18 && (size_t)pos + 16 <= occ->n) {
         uint64_t a16, b16;
         memcpy(&a16, d + pos, 8);
         memcpy(&b16, d + pos + 8, 8);
         uint32_t h16 = rv_khash(a16, b16);
         if (rv74_s16_anchor(h16)) {
             size_t bk = (size_t)(h16 >> 2) & (rv74_s16_buckets(occ) - 1);
-            for (int way = 0; way < 2; way++) {
+            for (int way = 0; way < 1; way++) {
                 uint32_t e16 = occ->kmap[0][(bk << 1) + (size_t)way];
                 if ((e16 >> 24) != occ->map_epoch) continue;
                 int32_t q16 = (int32_t)(e16 & 0xFFFFFFu) - 1;
@@ -1854,7 +1862,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                 int32_t dist16 = pos - q16;
                 int flen = rv_mlen_k(d, pos, dist16, 332, cx->endpos, 16);
                 int32_t bb = 0;
-                while (bb < 15 && pos - bb - 1 >= cx->fs && q16 - bb - 1 >= 0 &&
+                while (bb < 127 && pos - bb - 1 >= cx->fs && q16 - bb - 1 >= 0 &&
                        d[pos - bb - 1] == d[q16 - bb - 1]) bb++;
                 int32_t p2 = pos - bb;
                 int total = bb + flen;
@@ -1909,7 +1917,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
             uint32_t keyx = rv_rd32(d + pos);
             int32_t qx = occ->prev[g4hint];
             int stx = 0;
-            while (qx >= 0 && stx < 128) {
+            while (qx >= 0 && stx < 0) {
                 stx++;
                 if (rv_rd32(d + qx) == keyx && !(qx == 0 && pos > 65536)) { edist = pos - qx; break; }
                 qx = occ->prev[qx];
