@@ -7216,7 +7216,7 @@ static int do_encrypt(int argc, char **argv) {
     const char *key = NULL, *keyval = NULL, *pw = NULL, *pwfile = NULL;
     const char *recpub = NULL, *signpriv = NULL;
     const char *prof = NULL, *alg = "none", *bs = "1m", *ck = "sha256",
-               *pad = "none";
+               *pad = NULL; /* fx66: NULL = absent (profile-default pad) */
     const char *fsalt = NULL, *fnmac = NULL, *fsmacs = NULL;
     const char *thr = NULL;
     /* --auth-data/--auth-data-value/--auth-data-key (repeatable) */
@@ -7299,6 +7299,16 @@ static int do_encrypt(int argc, char **argv) {
       else o.block_size = bv < (int64_t)AEAD_MIN_SEG_SIZE
                               ? AEAD_MIN_SEG_SIZE : (uint64_t)bv; }
     if (thr) o.threads = thr_sanitize(thr);
+    /* fx66 (fx65 item3 probe; oracle matrix): absent --padding =
+     * profile-default sentinel (P0: none, 18880 @100B alg-none;
+     * P1-P5: Padme, 19456 @100B alg-none). Explicit `adaptive` =
+     * Padme on every profile (19456 @100B alg-none, all profiles).
+     * Dash forms keep fx62 semantics (PADME sentinel) below. The
+     * sentinel flows to both whole-buffer (enc_precompress) and
+     * streaming (senc_first) padlen via padq. */
+    if (!pad) {
+        o.padq = profl == 0 ? 0 : AEAD_PADQ_PADME;
+    } else {
     /* fx62 (r43crypto P07): oracle digit-first padding parser maps
      * any leading-dash token (-16/-1/-0/-x/...) to its -1 sentinel
      * = profile-default Padme padding. */
@@ -7307,13 +7317,12 @@ static int do_encrypt(int argc, char **argv) {
       if (*pp == '-') o.padq = AEAD_PADQ_PADME; }
     if (o.padq == AEAD_PADQ_PADME) { /* dash form handled above */ }
     else if (!strcmp(pad, "none") || !strcmp(pad, "0")) o.padq = 0;
-    else if (!strcmp(pad, "adaptive")) {
-        fail("bad padding (adaptive unsupported in v1)");
-        goto efin;
-    } else {
+    else if (!strcmp(pad, "adaptive")) o.padq = AEAD_PADQ_PADME;
+    else {
         uint64_t pq = 0;
         if (parse_size(pad, &pq)) goto efin;
         o.padq = pq;
+    }
     }
     /* fx46 (r31enc6 B6'): oracle option-validity gate precedes cred
      * loads (missing key file still Invalid) but follows alg/pad
