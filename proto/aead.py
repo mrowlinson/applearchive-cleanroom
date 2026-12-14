@@ -1404,14 +1404,23 @@ def _decrypt_cmd(a, blob):
     # documented divergence vs oracle (oracle truncates input rc1,
     # ours rc1 intact). Fires before any dest truncation below;
     # the input was only READ into RAM by _read_input.
-    if a.i is not None and a.o is not None:
+    if a.o is not None:
         try:
-            _si = os.stat(a.i)
             _so = os.stat(a.o)
+            if a.i is not None:
+                _si = os.stat(a.i)
+                _stdin_alias = False
+            else:
+                # fx56 (r39io9 #1): stdin alias -- fstat(0) regular
+                # file with the dest's inode (stat follows links).
+                _si = os.fstat(0)
+                _stdin_alias = True
         except OSError:
             pass
         else:
-            if _si.st_dev == _so.st_dev and _si.st_ino == _so.st_ino:
+            if (_si.st_dev == _so.st_dev and _si.st_ino == _so.st_ino
+                    and (not _stdin_alias
+                         or stat.S_ISREG(_si.st_mode))):
                 raise FmtErr("Decryption failed")
     # fx41 (r28 B3): oracle stream creation precedes cred loads --
     # every post-open dec failure (bad keyfile, pw gates, missing
