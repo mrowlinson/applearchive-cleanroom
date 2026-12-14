@@ -1659,7 +1659,7 @@ static int rv_rev_bypass(uint64_t st[8], RvU32Vec *em, int lane,
  * Returns malloc'd payload (plen bytes) or NULL on failure. */
 static uint8_t *rv_reverse_encode(const RvOps *ops,
                                   const uint8_t *tail32, int k,
-                                  uint32_t vb, size_t *plen) {
+                                  uint32_t vb, size_t *plen, int *oom) {
     uint64_t st[8];
     uint64_t seeded[8];
     /* fx18 (A13): emit vector + payload buffer recycled per
@@ -1671,6 +1671,7 @@ static uint8_t *rv_reverse_encode(const RvOps *ops,
     static _Thread_local size_t rv_em_cap_tls;
     static _Thread_local uint8_t *rv_out_tls;
     static _Thread_local size_t rv_out_cap_tls;
+    *oom = 0;
     RvU32Vec em = {0};
     em.p = rv_em_tls;
     em.cap = rv_em_cap_tls;
@@ -1729,6 +1730,7 @@ static uint8_t *rv_reverse_encode(const RvOps *ops,
         return out;
     }
 oom:
+    *oom = 1;
     rv_em_tls = em.p;
     rv_em_cap_tls = em.cap;
     return NULL;
@@ -1747,7 +1749,7 @@ typedef struct {
  * (forward order).  Returns 0/-1. */
 static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
                        int32_t chunk, const RvModel *m_in, int at_start,
-                       RvTokNode **out, size_t *cnt_out) {
+                       RvTokNode **out, size_t *cnt_out, int *oom_out) {
     int32_t endpos = fs + chunk - 32;
     /* at_start (absolute slice first frame, fx40): byte 0 rides
      * the bypass in rv_sim_encode and the DP starts at 1.  A
@@ -1788,7 +1790,8 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
     arena.base = rv_arena_tls;
     RvTokNode *nodes = NULL;
     int rc = -1;
-    if (!dp || !back || !ring || !arena.base) goto done;
+    *oom_out = 0;
+    if (!dp || !back || !ring || !arena.base) { *oom_out = 1; goto done; }
     memset(back, 0, span * sizeof(RvBack));
     for (size_t i = 0; i < span; i++) dp[i] = INFINITY;
     {
@@ -1851,13 +1854,13 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
             rv_nodes_tls = malloc(524288 * sizeof(RvTokNode));
         size_t cap = 524288, cnt = 0;
         nodes = rv_nodes_tls;
-        if (!nodes) goto done;
+        if (!nodes) { *oom_out = 1; goto done; }
         int32_t p = endpos;
         while (p > startpos) {
             if (cnt == cap) {
                 cap *= 2;
                 RvTokNode *nn = realloc(nodes, cap * sizeof *nn);
-                if (!nn) goto done;
+                if (!nn) { *oom_out = 1; goto done; }
                 nodes = nn;
                 rv_nodes_tls = nn;
             }
@@ -1890,7 +1893,8 @@ done:
 static uint8_t *rv_sim_encode(const RvTokNode *nodes, size_t cnt,
                               const uint8_t *d, int32_t fs, int32_t chunk,
                               const RvModel *m_in, int32_t prev_size,
-                              int at_start, RvModel *m_out, size_t *plen) {
+                              int at_start, RvModel *m_out, size_t *plen,
+                              int *oom) {
     int32_t endpos = fs + chunk - 32;
     /* fx18 (A13): ops vector recycled per thread (realloc
      * growth churn stranded ~100MiB/slice of fresh pages in
@@ -1930,8 +1934,11 @@ static uint8_t *rv_sim_encode(const RvTokNode *nodes, size_t cnt,
         }
         rv_apply(m_out, &ops, t, d, pos);
     }
-    if (!ops.oom)
-        payload = rv_reverse_encode(&ops, d + fs + chunk - 32, k, vb, plen);
+    if (ops.oom)
+        *oom = 1;
+    else
+        payload = rv_reverse_encode(&ops, d + fs + chunk - 32, k, vb, plen,
+                                    oom);
 done:
     rv_ops_tls = ops.p;
     rv_ops_cap_tls = ops.cap;
@@ -1944,19 +1951,22 @@ done:
  * the sweep advances).  On success
  * returns the TLS-owned payload buffer (*plen bytes; fx18: valid
  * until the next frame encode on this thread, caller copies it
- * out first) and sets *m_out; NULL on failure (caller stores the
- * chunk raw; model unchanged). */
+ * out first) and sets *m_out; NULL on failure sets *oom only for
+ * allocation failures (fx63cli P15-3: caller errors) while
+ * capacity/verify NULLs keep the legacy stored-frame path. */
 static uint8_t *rv_encode_frame(const uint8_t *d, RvOcc *occ,
                                 int32_t fs, int32_t chunk,
                                 const RvModel *m_in, int32_t prev_size,
-                                int at_start, RvModel *m_out, size_t *plen) {
+                                int at_start, RvModel *m_out, size_t *plen,
+                                int *oom) {
     uint8_t *payload = NULL;
     RvTokNode *nodes = NULL;
     size_t cnt = 0;
-    if (rv_dp_parse(d, occ, fs, chunk, m_in, at_start, &nodes, &cnt) != 0)
+    *oom = 0;
+    if (rv_dp_parse(d, occ, fs, chunk, m_in, at_start, &nodes, &cnt, oom) != 0)
         return NULL;
     payload = rv_sim_encode(nodes, cnt, d, fs, chunk, m_in, prev_size,
-                            at_start, m_out, plen);
+                            at_start, m_out, plen, oom);
     /* nodes is TLS-owned (fx18): retained, not freed. */
     return payload;
 }
@@ -2051,10 +2061,19 @@ static uint8_t *rv_encode_general(const uint8_t *d, size_t n, size_t *on,
                 if (chunk >= 64) {
                     RvModel m_out;
                     size_t plen = 0;
+                    int frame_oom = 0;
                     uint8_t *pay = rv_encode_frame(
                         d + sub, occ, (int32_t)fs, (int32_t)chunk,
                         &model, prev_size, sub == 0 && fs == 0, &m_out,
-                        &plen);
+                        &plen, &frame_oom);
+                    if (!pay && frame_oom) {
+                        /* fx63cli P15-3: alloc failure = hard
+                         * error (err -> rc1), never silent stored;
+                         * capacity (arena.oom/INF) and verify NULLs
+                         * keep the legacy stored path below. */
+                        snprintf(err, errcap, "lzraven: out of memory");
+                        goto done;
+                    }
                     if (pay) {
                         if (plen < chunk) {
                             if (rv_buf_u32le(&buf,

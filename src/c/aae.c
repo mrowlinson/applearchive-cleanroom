@@ -811,9 +811,15 @@ static nameent *read_dir_names(const char *dir, size_t *nn_out) {
     struct dirent *de;
     int rderr = 0;
     if (!dp) die(dir);
-    errno = 0;
-    while ((de = readdir(dp)) != NULL) {
+    /* fx63cli P12#3: reset errno immediately before each readdir
+     * call; the terminal NULL check below reads only that call's
+     * errno (alloc success inside the body must not poison it). */
+    for (;;) {
         size_t nl;
+        errno = 0;
+        de = readdir(dp);
+        if (de == NULL)
+            break;
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
             continue;
         if (nn == cap) {
@@ -1514,17 +1520,29 @@ static void encode_slot(stream *st, slot *sl, size_t idx, int use_cancel) {
          * lzbitmapc API's const volatile int* signature). */
         {
             int bcancel = 0;
+            size_t fmin = 0;
+            int fset = 0;
             if (use_cancel) {
                 pthread_mutex_lock(&st->mu);
                 bcancel = st->bitmap_cancel;
+                fmin = st->fail_min;
+                fset = st->fail_min_set;
                 pthread_mutex_unlock(&st->mu);
             }
-            if (!o && use_cancel && bcancel) {
+            if (!o && use_cancel && bcancel && fset && fmin < idx) {
                 /* speculative analysis aborted by a lower-index
                  * failure: discard (writer drops it after the
                  * failure block) */
                 sl->cancelled = 1;
                 break;
+            }
+            if (!o && use_cancel && bcancel) {
+                /* fx63cli P13#1: aborted by a HIGHER-index failure
+                 * (fail_min >= idx): this block's own verdict is
+                 * still owed -- lowest-index failure wins -- so
+                 * re-run uncancelled for its true result (r44 craft:
+                 * block1 chunk@1015808 must beat block2 chunk@0). */
+                o = zbm_encode_literal(ch, n, &olen, ebuf, sizeof ebuf);
             }
         }
         if (!o) {
@@ -1655,8 +1673,12 @@ static int help_encode_one(stream *st, int allow_cancel) {
     if (sl->state != SL_FILLED) return 0;
     sl->state = SL_ENCODING;
     idx = st->ready_idx++;
+    /* fx63cli P13#1: re-evaluate cancel eligibility vs fail_min
+     * at claim time (mu held): a recorded lower-index failure
+     * already past this block makes speculative cancel moot. */
     use_cancel =
-        allow_cancel && (st->ak == ALG_LZBITMAP && idx > st->write_idx);
+        allow_cancel && (st->ak == ALG_LZBITMAP && idx > st->write_idx) &&
+        !(st->fail_min_set && st->fail_min < idx);
     pthread_mutex_unlock(&st->mu);
     encode_or_skip(st, sl, idx, use_cancel);
     pthread_mutex_lock(&st->mu);
