@@ -708,6 +708,7 @@ typedef struct {
     int fastk;
     int32_t online_upto; /* next position not yet online-inserted */
     int32_t k10memo_pos; int32_t k10memo_q; /* fx74: per-pos k10 lookup memo (pos>0) */
+    int32_t h16cache_pos; uint32_t h16cache_val; /* fx77: per-pos s16 hash memo (candidates->insert) */
     size_t n;
     size_t cap_n; /* n-sized buffers (prev/prev2/seq4/seq2
                    * are sized for cap_n; recycled per thread */
@@ -1043,6 +1044,7 @@ static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
     memset(occ->heads, 0xFF, RV_HEADSIZE * sizeof(int32_t));
     memset(occ->heads2, 0xFF, 65536 * sizeof(int32_t));
     occ->online_upto = 0;
+    occ->h16cache_pos = -1;
     return 0;
 }
 /* Release is a no-op retain (fx18): the TLS workspace stays
@@ -1112,10 +1114,15 @@ static void rv_find_insert(RvOcc *occ, const uint8_t *d, int32_t pos) {
                 rv_kmap_insert(occ, ki, d, n, k, pos, pw0, pw1);
             }
             if ((size_t)pos + 16 <= n) {
-                uint64_t a16, b16;
-                memcpy(&a16, d + pos, 8);
-                memcpy(&b16, d + pos + 8, 8);
-                uint32_t h16 = rv_khash(a16, b16);
+                uint32_t h16;
+                if (occ->h16cache_pos == pos) {
+                    h16 = occ->h16cache_val;
+                } else {
+                    uint64_t a16, b16;
+                    memcpy(&a16, d + pos, 8);
+                    memcpy(&b16, d + pos + 8, 8);
+                    h16 = rv_khash(a16, b16);
+                }
                 if (rv74_s16_anchor(h16)) {
                     size_t bk = (size_t)(h16 >> 2) & (rv74_s16_buckets(occ) - 1);
                     uint32_t *e2 = &occ->kmap[0][bk << 1];
@@ -1155,6 +1162,24 @@ static int rv_mlen(const uint8_t *d, int32_t pos, int32_t dist, int32_t cap,
     int32_t l = 0;
     /* word-at-a-time lcp (little-endian ctz gives first diff byte);
      * loads stay within [0,endpos) as l+8<=lim<=endpos-pos. */
+    while (l + 16 <= lim) {
+        uint64_t a, b, a2, b2;
+        memcpy(&a, d + pos + l, 8);
+        memcpy(&b, d + pos + l - dist, 8);
+        memcpy(&a2, d + pos + l + 8, 8);
+        memcpy(&b2, d + pos + l + 8 - dist, 8);
+        uint64_t x = a ^ b;
+        if (x) {
+            l += (int32_t)(__builtin_ctzll(x) >> 3);
+            return l;
+        }
+        uint64_t x2 = a2 ^ b2;
+        if (x2) {
+            l += 8 + (int32_t)(__builtin_ctzll(x2) >> 3);
+            return l;
+        }
+        l += 16;
+    }
     while (l + 8 <= lim) {
         uint64_t a, b;
         memcpy(&a, d + pos + l, 8);
@@ -1177,6 +1202,24 @@ static int rv_mlen_k(const uint8_t *d, int32_t pos, int32_t dist,
                      int32_t cap, int32_t endpos, int32_t startk) {
     int32_t lim = cap < endpos - pos ? cap : endpos - pos;
     int32_t l = startk < lim ? startk : lim;
+    while (l + 16 <= lim) {
+        uint64_t a, b, a2, b2;
+        memcpy(&a, d + pos + l, 8);
+        memcpy(&b, d + pos + l - dist, 8);
+        memcpy(&a2, d + pos + l + 8, 8);
+        memcpy(&b2, d + pos + l + 8 - dist, 8);
+        uint64_t x = a ^ b;
+        if (x) {
+            l += (int32_t)(__builtin_ctzll(x) >> 3);
+            return l;
+        }
+        uint64_t x2 = a2 ^ b2;
+        if (x2) {
+            l += 8 + (int32_t)(__builtin_ctzll(x2) >> 3);
+            return l;
+        }
+        l += 16;
+    }
     while (l + 8 <= lim) {
         uint64_t a, b;
         memcpy(&a, d + pos + l, 8);
@@ -1368,6 +1411,7 @@ typedef struct {
     int32_t cprev;
     RvTok ctok;
 } RvBack;
+typedef struct RvLadCache RvLadCache;
 typedef struct {
     int32_t endpos;
     int32_t fs;
@@ -1388,6 +1432,7 @@ typedef struct {
     int32_t memo_pos1;
     int memo_mask;
     uint32_t lad_gen;
+    RvLadCache *ladcache;
     /* fx70 veto bitset: bit (q-fs) set iff current back[q] token
      * has len>=8 and its prev < current sweep pos.  Improving
      * relaxes clear the bit (back replaced) and, for len>=8,
@@ -1490,26 +1535,29 @@ static inline double rv_lad_v(const RvLad *o, int v) {
  * refresh and per rv_dp_parse).  Cached entries computed with
  * vmax_cached>=vmax cover every entry rv_lad_v(vmax) reads
  * (rv_lad_pre2 fills supersets), so results are identical. */
-static _Thread_local RvLad rv_ladcache_mat[7][4];
-static _Thread_local int16_t rv_ladcache_mat_vmax[7][4];
-static _Thread_local uint32_t rv_ladcache_mat_gen[7][4];
-static _Thread_local RvLad rv_ladcache_rep[4];
-static _Thread_local uint32_t rv_ladcache_rep_gen[4];
-static _Thread_local uint32_t rv_ladcache_next_gen;
+struct RvLadCache {
+    RvLad mat[7][4];
+    int16_t mat_vmax[7][4];
+    uint32_t mat_gen[7][4];
+    RvLad rep[4];
+    uint32_t rep_gen[4];
+    uint32_t next_gen;
+};
+static _Thread_local RvLadCache rv_ladcache_tls;
 static inline const RvLad *rv_lad_mat(RvDpCtx *cx, const RvModel *fm, int cc, int ps, int vmax) {
-    if (rv_ladcache_mat_gen[cc][ps] != cx->lad_gen || rv_ladcache_mat_vmax[cc][ps] < vmax) {
-        rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10, fm->mat_e14, fm->mat_r2[ps], &rv_ladcache_mat[cc][ps], vmax);
-        rv_ladcache_mat_gen[cc][ps] = cx->lad_gen;
-        rv_ladcache_mat_vmax[cc][ps] = (int16_t)vmax;
+    if (cx->ladcache->mat_gen[cc][ps] != cx->lad_gen || cx->ladcache->mat_vmax[cc][ps] < vmax) {
+        rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10, fm->mat_e14, fm->mat_r2[ps], &cx->ladcache->mat[cc][ps], vmax);
+        cx->ladcache->mat_gen[cc][ps] = cx->lad_gen;
+        cx->ladcache->mat_vmax[cc][ps] = (int16_t)vmax;
     }
-    return &rv_ladcache_mat[cc][ps];
+    return &cx->ladcache->mat[cc][ps];
 }
 static inline const RvLad *rv_lad_rep(RvDpCtx *cx, const RvModel *fm, int ps) {
-    if (rv_ladcache_rep_gen[ps] != cx->lad_gen) {
-        rv_lad_pre(fm->rep_r1[ps], fm->rep_e10, fm->rep_e14, fm->rep_r2[ps], &rv_ladcache_rep[ps]);
-        rv_ladcache_rep_gen[ps] = cx->lad_gen;
+    if (cx->ladcache->rep_gen[ps] != cx->lad_gen) {
+        rv_lad_pre(fm->rep_r1[ps], fm->rep_e10, fm->rep_e14, fm->rep_r2[ps], &cx->ladcache->rep[ps]);
+        cx->ladcache->rep_gen[ps] = cx->lad_gen;
     }
-    return &rv_ladcache_rep[ps];
+    return &cx->ladcache->rep[ps];
 }
 /* rv_relax specialized for match tokens of a given length with
  * the dp[pos] base hoisted by the caller (fx71 all-lengths
@@ -1653,6 +1701,31 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                           const int32_t *reps, int pst) {
     cx->commit_len = 0; cx->commit_imp = 0;
     int bestlen74 = 0; RvTok besttok74; double bestcost74 = 0;
+    /* fx77 M2 prefetch pipeline: issue the exact16 probe's
+     * d+q16 line prefetches at the top of rv_candidates so the
+     * latency overlaps the rep/gram candidate work below; the
+     * M2 block itself recomputes and verifies (pure prefetch,
+     * identical results). */
+    uint64_t a16p = 0, b16p = 0;
+    size_t bkp = 0;
+    int m2pf_ok = 0;
+    if (occ->fastk && occ->kmap[0] && (size_t)pos + 16 <= occ->n) {
+        memcpy(&a16p, d + pos, 8); memcpy(&b16p, d + pos + 8, 8);
+        uint32_t h16p = rv_khash(a16p, b16p);
+        occ->h16cache_pos = pos; occ->h16cache_val = h16p;
+        if (rv74_s16_anchor(h16p)) {
+            m2pf_ok = 1;
+            bkp = (size_t)(h16p >> 2) & (rv74_s16_buckets(occ) - 1);
+            for (int way = 0; way < 2; way++) {
+                uint32_t e16p = occ->kmap[0][(bkp << 1) + (size_t)way];
+                if ((e16p >> 24) != occ->map_epoch) continue;
+                int32_t q16p = (int32_t)(e16p & 0xFFFFFFu) - 1;
+                if (q16p < 0 || q16p >= pos) continue;
+                __builtin_prefetch(d + q16p, 0, 1);
+                __builtin_prefetch(d + q16p + 8, 0, 1);
+            }
+        }
+    }
     int ps = (int)(pos & 3);
     int st = pst;
     double bit0 = rv_bitcost(fm->is_match[st][ps], 0);
@@ -1865,13 +1938,10 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
     }
     /* fx74 M2: sampled exact16 probe (anchors only), 2-way,
      * back-extend <=15B, inject at p-b. */
-    if (occ->fastk && occ->kmap[0] && glen4 < 16 && (size_t)pos + 16 <= occ->n) {
-        uint64_t a16, b16;
-        memcpy(&a16, d + pos, 8);
-        memcpy(&b16, d + pos + 8, 8);
-        uint32_t h16 = rv_khash(a16, b16);
-        if (rv74_s16_anchor(h16)) {
-            size_t bk = (size_t)(h16 >> 2) & (rv74_s16_buckets(occ) - 1);
+    if (occ->fastk && occ->kmap[0] && glen4 < 16 && m2pf_ok) {
+        const uint64_t a16 = a16p, b16 = b16p;
+        {
+            size_t bk = bkp;
             for (int way = 0; way < 2; way++) {
                 uint32_t e16 = occ->kmap[0][(bk << 1) + (size_t)way];
                 if ((e16 >> 24) != occ->map_epoch) continue;
@@ -2160,7 +2230,8 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
         cx.vbits = rv_vbits_tls; cx.vpend_n = 0;
         cx.commit_len = 0; cx.commit_imp = 0;
         cx.memo_pos1 = -2; cx.memo_mask = 0;
-        cx.lad_gen = ++rv_ladcache_next_gen; if (!cx.lad_gen) cx.lad_gen = ++rv_ladcache_next_gen;
+        cx.ladcache = &rv_ladcache_tls;
+        cx.lad_gen = ++cx.ladcache->next_gen; if (!cx.lad_gen) cx.lad_gen = ++cx.ladcache->next_gen;
         for (int mi = 0; mi < 4; mi++) {
             cx.memo_dist[mi] = -1; cx.memo_len[mi] = 0;
         }
@@ -2218,7 +2289,7 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
                         }
                         snap = tmp;
                         frozen = tmp;
-                        cx.lad_gen = ++rv_ladcache_next_gen; if (!cx.lad_gen) cx.lad_gen = ++rv_ladcache_next_gen;
+                        cx.lad_gen = ++cx.ladcache->next_gen; if (!cx.lad_gen) cx.lad_gen = ++cx.ladcache->next_gen;
                     }
                     chunk_start = pos;
                     chunk_end = endpos < pos + RV_DP_CHUNK ? endpos : pos + RV_DP_CHUNK;
