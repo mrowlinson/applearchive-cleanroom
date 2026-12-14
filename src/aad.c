@@ -68,7 +68,12 @@ static uint64_t rdle_w(const unsigned char *p, size_t w) {
 /* fx24fs2: parent-dirfd resolution for F creates (F1023 PATH_MAX):
  * walk dirname components from "/" or "." with openat so no syscall
  * ever sees the full >PATH_MAX target. Returns fd + basename copy
- * (basebuf), -1 on failure (errno preserved). */
+ * (basebuf), -1 on failure (errno preserved).
+ * fx33dirfd (r24fs4 A3racer): component openat carries O_NOFOLLOW
+ * (initial "/"|"." anchor exempt) so a symlink swapped into a
+ * parent component after the path checks fails ELOOP here instead
+ * of being followed out of the jail; callers keep their existing
+ * open-failure semantics. */
 static int f_parent_fd(const char *target, char *basebuf, size_t basecap) {
     const char *slash = strrchr(target, '/');
     const char *base;
@@ -97,7 +102,7 @@ static int f_parent_fd(const char *target, char *basebuf, size_t basecap) {
                 char save = dirbuf[j];
                 int nfd;
                 dirbuf[j] = 0;
-                nfd = openat(fd, dirbuf + i, O_RDONLY | O_DIRECTORY);
+                nfd = openat(fd, dirbuf + i, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
                 dirbuf[j] = save;
                 if (nfd < 0) {
                     int e = errno;
