@@ -1279,5 +1279,122 @@ cmp -s "$WORK/t2m2/big1" "$WORK/t2o-tp1a/big1" && pass "t2tp1a-b1full" || fail "
 runt2 tp1b big2 262144 0 "262144" "0,2" "1 entries failed,2 entries failed"
 cmp -s "$WORK/t2m2/big1" "$WORK/t2o-tp1b/big1" && pass "t2tp1b-b1full" || fail "t2tp1b-b1full"
 
+echo "== cell fx24-crafted (A1 fold / A9-4 pad gate / A10-1 / A7 planted-hardlink) =="
+python3 - "$WORK" <<'EOF' || die "craft-fx24"
+import os, struct, sys
+w = sys.argv[1]
+UID, GID = os.getuid(), os.getgid()
+def ent(k, st, v=b""): return k + st + v
+def uint(k, st, v): return ent(k, st.encode(), v.to_bytes(int(st), "little"))
+def paths(k, b): return ent(k, b"P", struct.pack("<H", len(b)) + b)
+def tsS(k, s): return ent(k, b"S", struct.pack("<Q", s))
+def bl(k, n): return ent(k, b"A", struct.pack("<H", n))
+def item(typ, pat, lnk=None, dat=None, mod=0o644):
+    es = [ent(b"TYP", b"1", typ), paths(b"PAT", pat)]
+    if lnk is not None: es.append(paths(b"LNK", lnk))
+    es += [uint(b"UID", '2', UID), uint(b"GID", '1', GID),
+           uint(b"MOD", '2', mod), uint(b"FLG", '1', 0),
+           tsS(b"CTM", 1700000000), tsS(b"MTM", 1700000000)]
+    blobs = b""
+    if dat is not None:
+        es.append(bl(b"DAT", len(dat))); blobs += dat
+    if typ in (b"D", b"F", b"L", b"H"):
+        es.append(bl(b"XAT", 0))
+    h = b"".join(es)
+    return b"AA01" + struct.pack("<H", 6 + len(h)) + h + blobs
+def D(p): return item(b"D", p, mod=0o755)
+def F(p, d): return item(b"F", p, dat=d)
+ROOT = D(b"")
+def put(name, data): open(os.path.join(w, name), "wb").write(data)
+put("fx24-fold.aar", ROOT + F(b"A", b"ONE") + D(b"a"))
+for ln in (1024, 1023):
+    pad = b"a" * 10 + b"\x00" + b"b" * (ln - 11)
+    assert len(pad) == ln
+    put("fx24-pad%d.aar" % ln, ROOT + F(pad, b"BIG") + F(b"good", b"GOOD"))
+put("fx24-a10.aar", ROOT + F(b"sub/blk/x", b"BLOCKED") + D(b"sub/blk") + F(b"sub/blk/y", b"Y"))
+put("fx24-a7a.aar", ROOT + F(b"p", b"NEW1") + F(b"q", b"NEW2"))
+put("fx24-a7b.aar", ROOT + F(b"q", b"NEW2"))
+EOF
+# fx24-fold: F A then D a (fs-fold dup on case-insensitive volumes,
+# distinct names on case-sensitive; pin o/c/p agreement either way).
+rm -rf "$WORK/foldo" "$WORK/foldc" "$WORK/foldp"; mkdir -p "$WORK/foldo" "$WORK/foldc" "$WORK/foldp"
+ORC=0; sh "$ADAPTER" aar-decode "$WORK/fx24-fold.aar" "$WORK/foldo" 2>"$WORK/fold-o.err" >/dev/null || ORC=$?
+CRC=0; "$AAD" "$WORK/fx24-fold.aar" "$WORK/foldc" 2>"$WORK/fold-c.err" || CRC=$?
+PRC=0; python3 "$ROOT/proto/aad.py" "$WORK/fx24-fold.aar" "$WORK/foldp" 2>"$WORK/fold-p.err" || PRC=$?
+[ "$ORC" -eq "$CRC" ] && [ "$PRC" -eq "$ORC" ] && pass "fold-exit" || fail "fold-exit"
+diff -r "$WORK/foldo" "$WORK/foldc" >/dev/null 2>&1 && pass "fold-cotree" || fail "fold-cotree"
+diff -r "$WORK/foldc" "$WORK/foldp" >/dev/null 2>&1 && pass "fold-cplock" || fail "fold-cplock"
+cmp -s "$WORK/fold-o.err" "$WORK/fold-c.err" && pass "fold-cbytes" || fail "fold-cbytes"
+grep -v '^blocks:' "$WORK/fold-p.err" | diff "$WORK/fold-c.err" - >/dev/null 2>&1 && pass "fold-pmirror" || fail "fold-pmirror"
+# fx24-pad: A9-4 raw PAT gate (1024 drops pre-NUL-trunc; 1023 extracts).
+for leg in 1024 1023; do
+  rm -rf "$WORK/pado$leg" "$WORK/padc$leg" "$WORK/padp$leg"; mkdir -p "$WORK/pado$leg" "$WORK/padc$leg" "$WORK/padp$leg"
+  ORC=0; sh "$ADAPTER" aar-decode "$WORK/fx24-pad$leg.aar" "$WORK/pado$leg" 2>"$WORK/pado$leg.err" >/dev/null || ORC=$?
+  CRC=0; "$AAD" "$WORK/fx24-pad$leg.aar" "$WORK/padc$leg" 2>"$WORK/padc$leg.err" || CRC=$?
+  PRC=0; python3 "$ROOT/proto/aad.py" "$WORK/fx24-pad$leg.aar" "$WORK/padp$leg" 2>"$WORK/padp$leg.err" || PRC=$?
+  [ "$ORC" -eq 0 ] && [ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "pad$leg-exit" || fail "pad$leg-exit"
+  diff -r "$WORK/pado$leg" "$WORK/padc$leg" >/dev/null 2>&1 && pass "pad$leg-cotree" || fail "pad$leg-cotree"
+  diff -r "$WORK/padc$leg" "$WORK/padp$leg" >/dev/null 2>&1 && pass "pad$leg-cplock" || fail "pad$leg-cplock"
+  cmp -s "$WORK/pado$leg.err" "$WORK/padc$leg.err" && pass "pad$leg-cbytes" || fail "pad$leg-cbytes"
+  grep -v '^blocks:' "$WORK/padp$leg.err" | diff "$WORK/padc$leg.err" - >/dev/null 2>&1 && pass "pad$leg-pmirror" || fail "pad$leg-pmirror"
+  [ "$(cat "$WORK/padc$leg/good")" = "GOOD" ] && pass "pad$leg-good" || fail "pad$leg-good"
+  if [ "$leg" = "1024" ]; then
+    [ ! -e "$WORK/padc$leg/aaaaaaaaaa" ] && [ ! -e "$WORK/pado$leg/aaaaaaaaaa" ] && pass "pad1024-dropped" || fail "pad1024-dropped"
+  else
+    [ "$(cat "$WORK/padc$leg/aaaaaaaaaa")" = "BIG" ] && [ "$(cat "$WORK/pado$leg/aaaaaaaaaa")" = "BIG" ] && pass "pad1023-kept" || fail "pad1023-kept"
+  fi
+done
+# fx24-a10: A10-1 blocked F, then D replaces the blocker, then child.
+for S in o c p; do
+  rm -rf "$WORK/a10-$S-jail" "$WORK/a10-$S-out"
+  mkdir -p "$WORK/a10-$S-jail/sub" "$WORK/a10-$S-out/sub"
+  printf 'ORIGINAL' > "$WORK/a10-$S-out/victim.txt"
+  printf 'INNER' > "$WORK/a10-$S-out/sub/inner.txt"
+  ln -s "$WORK/a10-$S-out/sub" "$WORK/a10-$S-jail/sub/blk"
+done
+ORC=0; sh "$ADAPTER" aar-decode "$WORK/fx24-a10.aar" "$WORK/a10-o-jail" 2>"$WORK/a10-o.err" >/dev/null || ORC=$?
+CRC=0; "$AAD" "$WORK/fx24-a10.aar" "$WORK/a10-c-jail" 2>"$WORK/a10-c.err" || CRC=$?
+PRC=0; python3 "$ROOT/proto/aad.py" "$WORK/fx24-a10.aar" "$WORK/a10-p-jail" 2>"$WORK/a10-p.err" || PRC=$?
+[ "$ORC" -eq 1 ] && [ "$CRC" -eq 1 ] && [ "$PRC" -eq 1 ] && pass "a10-exit" || fail "a10-exit"
+for S in o c p; do
+  D=$WORK/a10-$S-jail
+  [ -d "$D/sub/blk" ] && [ ! -L "$D/sub/blk" ] && [ "$(cat "$D/sub/blk/y")" = "Y" ] && [ ! -e "$D/sub/blk/x" ] && pass "a10-tree-$S" || fail "a10-tree-$S"
+  [ "$(cat "$WORK/a10-$S-out/victim.txt")" = "ORIGINAL" ] && [ "$(cat "$WORK/a10-$S-out/sub/inner.txt")" = "INNER" ] && [ ! -e "$WORK/a10-$S-out/sub/x" ] && [ ! -e "$WORK/a10-$S-out/sub/y" ] && pass "a10-outside-$S" || fail "a10-outside-$S"
+done
+diff -r "$WORK/a10-o-jail" "$WORK/a10-c-jail" >/dev/null 2>&1 && pass "a10-cotree" || fail "a10-cotree"
+diff -r "$WORK/a10-c-jail" "$WORK/a10-p-jail" >/dev/null 2>&1 && pass "a10-cplock" || fail "a10-cplock"
+cmp -s "$WORK/a10-o.err" "$WORK/a10-c.err" && pass "a10-cbytes" || fail "a10-cbytes"
+grep -v '^blocks:' "$WORK/a10-p.err" | diff "$WORK/a10-c.err" - >/dev/null 2>&1 && pass "a10-pmirror" || fail "a10-pmirror"
+# fx24-a7: planted hardlinks (ln p q preseed). Leg A: F p + F q break
+# into distinct inodes; leg B: F q only, planted p keeps OLD content.
+for S in o c p; do
+  rm -rf "$WORK/a7a-$S" "$WORK/a7b-$S"; mkdir -p "$WORK/a7a-$S" "$WORK/a7b-$S"
+  printf 'OLD-CONTENT-LONG' > "$WORK/a7a-$S/p"; ln "$WORK/a7a-$S/p" "$WORK/a7a-$S/q"
+  printf 'OLD-CONTENT-LONG' > "$WORK/a7b-$S/p"; ln "$WORK/a7b-$S/p" "$WORK/a7b-$S/q"
+done
+ORC=0; sh "$ADAPTER" aar-decode "$WORK/fx24-a7a.aar" "$WORK/a7a-o" 2>"$WORK/a7a-o.err" >/dev/null || ORC=$?
+CRC=0; "$AAD" "$WORK/fx24-a7a.aar" "$WORK/a7a-c" 2>"$WORK/a7a-c.err" || CRC=$?
+PRC=0; python3 "$ROOT/proto/aad.py" "$WORK/fx24-a7a.aar" "$WORK/a7a-p" 2>"$WORK/a7a-p.err" || PRC=$?
+[ "$ORC" -eq 0 ] && [ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "a7a-exit" || fail "a7a-exit"
+for S in o c p; do
+  D=$WORK/a7a-$S
+  [ "$(cat "$D/p")" = "NEW1" ] && [ "$(cat "$D/q")" = "NEW2" ] && [ "$(stat -f %l "$D/p")" = "1" ] && [ "$(stat -f %l "$D/q")" = "1" ] && [ "$(stat -f %i "$D/p")" != "$(stat -f %i "$D/q")" ] && pass "a7a-tree-$S" || fail "a7a-tree-$S"
+done
+diff -r "$WORK/a7a-o" "$WORK/a7a-c" >/dev/null 2>&1 && pass "a7a-cotree" || fail "a7a-cotree"
+diff -r "$WORK/a7a-c" "$WORK/a7a-p" >/dev/null 2>&1 && pass "a7a-cplock" || fail "a7a-cplock"
+cmp -s "$WORK/a7a-o.err" "$WORK/a7a-c.err" && pass "a7a-cbytes" || fail "a7a-cbytes"
+ORC=0; sh "$ADAPTER" aar-decode "$WORK/fx24-a7b.aar" "$WORK/a7b-o" 2>"$WORK/a7b-o.err" >/dev/null || ORC=$?
+CRC=0; "$AAD" "$WORK/fx24-a7b.aar" "$WORK/a7b-c" 2>"$WORK/a7b-c.err" || CRC=$?
+PRC=0; python3 "$ROOT/proto/aad.py" "$WORK/fx24-a7b.aar" "$WORK/a7b-p" 2>"$WORK/a7b-p.err" || PRC=$?
+[ "$ORC" -eq 0 ] && [ "$CRC" -eq 0 ] && [ "$PRC" -eq 0 ] && pass "a7b-exit" || fail "a7b-exit"
+for S in o c p; do
+  D=$WORK/a7b-$S
+  [ "$(cat "$D/p")" = "OLD-CONTENT-LONG" ] && [ "$(cat "$D/q")" = "NEW2" ] && [ "$(stat -f %l "$D/p")" = "1" ] && [ "$(stat -f %l "$D/q")" = "1" ] && [ "$(stat -f %i "$D/p")" != "$(stat -f %i "$D/q")" ] && pass "a7b-tree-$S" || fail "a7b-tree-$S"
+done
+diff -r "$WORK/a7b-o" "$WORK/a7b-c" >/dev/null 2>&1 && pass "a7b-cotree" || fail "a7b-cotree"
+diff -r "$WORK/a7b-c" "$WORK/a7b-p" >/dev/null 2>&1 && pass "a7b-cplock" || fail "a7b-cplock"
+cmp -s "$WORK/a7b-o.err" "$WORK/a7b-c.err" && pass "a7b-cbytes" || fail "a7b-cbytes"
+grep -v '^blocks:' "$WORK/a7b-p.err" | diff "$WORK/a7b-c.err" - >/dev/null 2>&1 && pass "a7b-pmirror" || fail "a7b-pmirror"
+
 [ "$FAIL" -eq 0 ] && echo CBATTERY-GREEN || echo CBATTERY-RED
 exit "$FAIL"

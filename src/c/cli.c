@@ -1096,6 +1096,8 @@ typedef struct {
            LP_S_STOPPING = 3 } state;
     unsigned long long skip;
     int pat_found, pat_hasval;
+    int pat_st; /* fx24fs2: first PAT subtype ('P' validates) */
+    int badpath; /* fx24fs2: Invalid-entry-path stop (rc1, prior output kept) */
     size_t pat_off, pat_len;
     unsigned char *outbuf;
     size_t outlen, outcap;
@@ -1118,6 +1120,7 @@ static void lp_reset_item(ListParse *lp) {
     lp->hsize = 0;
     lp->pat_found = 0;
     lp->pat_hasval = 0;
+    lp->pat_st = -1;
     lp->pat_off = 0;
     lp->pat_len = 0;
     lp->skip = 0;
@@ -1231,6 +1234,8 @@ static uint64_t le64(const unsigned char *p, size_t n) {
     return v;
 }
 
+static int lp_pat_badpath(const ListParse *lp); /* def below lp_emit */
+
 /* Emit one JSON object (oracle `aa list -list-format json` shape):
  * TYP first (raw char byte of the first TYP uint entry), PAT second
  * (first PAT entry iff P subtype), then every other entry in header
@@ -1288,6 +1293,11 @@ static void lp_emit_json(ListParse *lp) {
     if (lp->oom)
         return;
     if (lp->typ_idx < 0 || !is_uint_sub(lp->je[lp->typ_idx].st)) {
+        lp->stop = 1;
+        return;
+    }
+    if (lp_pat_badpath(lp)) { /* fx24fs2: suppress object, stop */
+        lp->badpath = 1;
         lp->stop = 1;
         return;
     }
@@ -1399,6 +1409,11 @@ static void lp_emit(ListParse *lp) {
      * text list entry entirely (oracle list=`\n` for A9-4). */
     if (lp->pat_hasval && lp->pat_len >= 1024)
         return;
+    if (lp_pat_badpath(lp)) { /* fx24fs2: suppress line, stop */
+        lp->badpath = 1;
+        lp->stop = 1;
+        return;
+    }
     v = lp->pat_hasval ? lp->hdr + lp->pat_off : NULL;
     n = lp->pat_hasval ? lp->pat_len : 0;
     /* fx9decparity D1-list: oracle text list truncates PAT at first
@@ -1420,13 +1435,50 @@ static void lp_emit(ListParse *lp) {
     lp->outbuf[lp->outlen++] = '\n';
 }
 
+/* fx24fs2: oracle list rejects PATs failing the extract path
+ * rule (0xbd03c400 Invalid entry path) with one probed divergence
+ * from extract safe_join: a FINAL ".." segment passes list
+ * (extract rejects any ".."). Rawlen>=1024 gate precedes this
+ * in both modes (callers + the len check here). Empty effective
+ * PAT passes (prints a blank line, oracle-probed). */
+static int lp_pat_badpath(const ListParse *lp) {
+    const unsigned char *v;
+    size_t n = 0, i = 0, segidx = 0;
+    if (!lp->pat_found || !lp->pat_hasval || lp->pat_st != 'P')
+        return 0;
+    if (lp->pat_len >= 1024)
+        return 0;
+    v = lp->hdr + lp->pat_off;
+    while (n < lp->pat_len && v[n]) n++;
+    if (!n) return 0;
+    if (v[0] == '/' || v[n - 1] == '/') return 1;
+    while (i < n) {
+        size_t j = i;
+        while (j < n && v[j] != '/') j++;
+        {
+            size_t seg = j - i;
+            int last = (j >= n);
+            if (seg == 0) return 1; /* interior '//' */
+            if (seg == 1 && v[i] == '.') {
+                if (segidx != 0 && !last) return 1; /* interior '.' */
+            } else if (seg == 2 && v[i] == '.' && v[i + 1] == '.') {
+                if (!last) return 1; /* non-final '..' (list rule) */
+            }
+        }
+        segidx++;
+        i = j + 1;
+    }
+    return 0;
+}
+
 /* Record the first PAT entry of the current item (guarded). */
 static void lp_note_pat(ListParse *lp, const unsigned char *key,
-                        size_t off, int hasval, size_t len) {
+                        size_t off, int hasval, size_t len, int st) {
     if (lp->pat_found || memcmp(key, "PAT", 3))
         return;
     lp->pat_found = 1;
     lp->pat_hasval = hasval;
+    lp->pat_st = st;
     if (hasval) {
         lp->pat_off = off;
         lp->pat_len = len;
@@ -1470,7 +1522,7 @@ static void lp_parse_header(ListParse *lp) {
                 bad = 1;
                 break;
             }
-            lp_note_pat(lp, key, p + 2, 1, ln);
+            lp_note_pat(lp, key, p + 2, 1, ln, st);
             if (lp->json)
                 je_push(lp, key, st, 0, p + 2, ln);
             p += 2 + ln;
@@ -1493,13 +1545,13 @@ static void lp_parse_header(ListParse *lp) {
              * test proves <= SKIP_CAP), so SKIP_CAP - skip is
              * exact and the sum can never wrap. */
             skip = (bl > SKIP_CAP - skip) ? SKIP_CAP : skip + bl;
-            lp_note_pat(lp, key, 0, 0, 0);
+            lp_note_pat(lp, key, 0, 0, 0, st);
         } else {
             if (p + (size_t)w > end) {
                 bad = 1;
                 break;
             }
-            lp_note_pat(lp, key, p, hasval, (size_t)w);
+            lp_note_pat(lp, key, p, hasval, (size_t)w, st);
             if (lp->json) {
                 uint64_t num = 0;
                 if (is_uint_sub(st) || st == 'F') {
@@ -1859,10 +1911,10 @@ static int cmd_aar_list(int argc, char **argv) {
                          * (blob), so stop decoding. Pre-threshold the
                          * loop must continue so a later hard failure
                          * still discards the buffer with its stanza. */
-                        if (lp->oom ||
+                        if (lp->oom || lp->badpath ||
                             ((lp->stop || lp->state == LP_S_STOPPING) &&
                              decoded >= LIST_SOFT_MIN))
-                            break;
+                            break; /* fx24fs2: badpath stops at once */
                         off += 16 + comp;
                     }
                 }
@@ -1894,6 +1946,26 @@ out: /* Single exit ladder (A9#6 lp_free_all at every exit).
         fprintf(stderr, "aae-cli: aar-list: out of memory\n");
         lp_free_all(lp);
         return 2; /* A9#9 */
+    }
+    if (lp->badpath) {
+        /* fx24fs2: prior items stand (oracle prints them, then
+         * fails the badpath item); flush the buffer, emit no JSON
+         * footer, rc1. Stderr uses the cli t1 convention below
+         * (prefixed "aae-cli: aar-list: " + Extraction-failed body
+         * with code 0xbd03c400) instead of oracle's list stanza —
+         * documented text-contract divergence, pinned rc+stdout. */
+        if (!lp->live)
+            lp_go_live(lp);
+        if (lp->oom) {
+            fprintf(stderr, "aae-cli: aar-list: out of memory\n");
+            lp_free_all(lp);
+            return 2; /* A9#9 */
+        }
+        (void)list_block_fail(err, sizeof err, "0xbd03c400",
+                              "Invalid entry path");
+        fprintf(stderr, "aae-cli: aar-list: %s\n", err);
+        lp_free_all(lp);
+        return 1;
     }
     if (!lp->live)
         lp_go_live(lp);

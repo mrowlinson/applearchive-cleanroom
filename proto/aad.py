@@ -432,6 +432,10 @@ def _lib():
             lib.setxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p,
                                      ctypes.c_void_p, ctypes.c_size_t,
                                      ctypes.c_int, ctypes.c_int]
+            lib.fsetxattr.argtypes = [ctypes.c_int, ctypes.c_char_p,
+                                      ctypes.c_void_p, ctypes.c_size_t,
+                                      ctypes.c_uint32, ctypes.c_int]
+            lib.fsetxattr.restype = ctypes.c_int
             lib.setxattr.restype = ctypes.c_int
             lib.setattrlist.argtypes = [ctypes.c_char_p, ctypes.c_void_p,
                                         ctypes.c_void_p, ctypes.c_size_t,
@@ -449,7 +453,7 @@ def _ts_ns(raw):
     return sec * 1000000000 + ns
 
 
-def apply_xattr_blob(target, blob, islink):
+def apply_xattr_blob(target, blob, islink, fd=None):
     libc = _lib()
     pos = 0
     while pos + 4 <= len(blob):
@@ -461,8 +465,12 @@ def apply_xattr_blob(target, blob, islink):
         if nul < 0:
             raise FmtErr("xattr name unterminated at %d" % pos)
         name, val = bytes(rec[:nul]), bytes(rec[nul + 1:])
-        r = libc.setxattr(target.encode("utf-8", "surrogateescape"), name,
-                          val, len(val), 0, 1 if islink else 0)
+        if fd is not None:
+            # fx24fs2: >=PATH_MAX regular file via fsetxattr.
+            r = libc.fsetxattr(fd, name, val, len(val), 0, 0)
+        else:
+            r = libc.setxattr(target.encode("utf-8", "surrogateescape"), name,
+                              val, len(val), 0, 1 if islink else 0)
         if r != 0:
             raise FmtErr("setxattr %r failed (errno %d)"
                          % (name, ctypes.get_errno()))
@@ -474,6 +482,27 @@ def apply_xattr_blob(target, blob, islink):
 def apply_xattr_only(target, entries, blobs, islink):
     xat = blobs.get(b"XAT")
     if xat:
+        if not islink and len(os.fsencode(target)) >= 1024:
+            # fx24fs2: fd retry (regular files only, else legacy).
+            try:
+                pfd, base = _open_parent_fd(target)
+            except OSError:
+                pfd = None
+            if pfd is not None:
+                try:
+                    fd = os.open(base, os.O_RDONLY | os.O_NONBLOCK
+                                 | getattr(os, "O_NOFOLLOW", 0), dir_fd=pfd)
+                except OSError:
+                    fd = None
+                finally:
+                    os.close(pfd)
+                if fd is not None:
+                    try:
+                        if stat.S_ISREG(os.fstat(fd).st_mode):
+                            apply_xattr_blob(target, xat, islink, fd=fd)
+                            return
+                    finally:
+                        os.close(fd)
         apply_xattr_blob(target, xat, islink)
 
 
@@ -519,6 +548,40 @@ def apply_rest(target, entries, blobs, islink):
     gid_arg = -1
     if gid_t is not None and (gid_t & 0xFFFFFFFF) == os.getgid():
         gid_arg = gid_t & 0xFFFFFFFF
+    if not islink and len(os.fsencode(target)) >= 1024:
+        # fx24fs2: fd-relative meta for >=PATH_MAX regular files
+        # (C mirror; CTM skipped, legacy failures are silent too).
+        try:
+            pfd, base = _open_parent_fd(target)
+            try:
+                fd = os.open(base, os.O_RDONLY | os.O_NONBLOCK
+                             | getattr(os, "O_NOFOLLOW", 0), dir_fd=pfd)
+            finally:
+                os.close(pfd)
+            try:
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    try:
+                        if uid_arg >= 0 or gid_arg >= 0:
+                            os.fchown(fd, uid_arg, gid_arg)
+                    except (OSError, OverflowError, ValueError):
+                        pass
+                    if mod is not None:
+                        try:
+                            os.fchmod(fd, mod & 0o777)
+                        except (OSError, OverflowError, ValueError):
+                            pass
+                    _mtm = _tsval(entries, b"MTM")
+                    if _mtm is not None:
+                        try:
+                            _ns = _ts_ns(_mtm)
+                            os.utime(fd, ns=(_ns, _ns))
+                        except (OSError, OverflowError, ValueError):
+                            pass
+                    return
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
     if uid_arg >= 0 or gid_arg >= 0:
         try:
             chown = os.lchown if islink else os.chown
@@ -727,39 +790,83 @@ def _under_repl_cfail(pat, target, repl, islink, cfails, htargets=None):
     return 2
 
 
-def _write_file(target, data):
-    """Create/truncate target with data. Symlink/fifo occupants are
-    unlinked first (never written through); the open itself uses
-    O_NOFOLLOW. -> 0 ok, 1 is-directory, 2 other OSError."""
+def _open_parent_fd(path):
+    """fx24fs2: (fd, base) for path's parent via component walk with
+    dir_fd chaining (long-path safe; caller closes fd). Raises
+    OSError. C mirror: f_parent_fd src/aad.c."""
+    parent, base = os.path.split(path)
+    if not parent:
+        parent = "."
+    fd = os.open(os.sep if os.path.isabs(parent) else ".",
+                 os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try:
-        st = os.lstat(target)
-    except FileNotFoundError:
-        pass
+        for comp in parent.split(os.sep):
+            if comp in ("", "."):
+                continue
+            nfd = os.open(comp, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+                          dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, base
+
+
+def _write_file(target, data, seen=None):
+    """Create/truncate target with data, parent-dirfd relative
+    (fx24fs2 long paths). Symlink/fifo occupants are unlinked
+    first (never written through); a planted regular occupant
+    (inode absent from the seen registry) is unlinked too —
+    oracle unlink+create probed nlink==1 and >1 — while an
+    archive-created occupant writes through (A5-6). The open
+    itself uses O_NOFOLLOW. -> 0 ok, 1 is-directory, 2 OSError."""
+    try:
+        pfd, base = _open_parent_fd(target)
     except OSError:
         return 2
-    else:
-        if stat.S_ISLNK(st.st_mode) or stat.S_ISFIFO(st.st_mode):
-            try:
-                os.unlink(target)
-            except OSError:
-                return 2
-        elif stat.S_ISDIR(st.st_mode):
+    if not base:
+        os.close(pfd)
+        return 2
+    try:
+        try:
+            st = os.lstat(base, dir_fd=pfd)
+        except FileNotFoundError:
+            st = None
+        except OSError:
+            return 2
+        if st is not None:
+            if stat.S_ISDIR(st.st_mode):
+                return 1
+            _break = (stat.S_ISLNK(st.st_mode)
+                      or stat.S_ISFIFO(st.st_mode))
+            if stat.S_ISREG(st.st_mode):
+                _ino = getattr(seen, "ino", None) if seen is not None else None
+                if _ino is not None and _ino.get(
+                        (st.st_dev, st.st_ino)) is None:
+                    _break = True
+            if _break:
+                try:
+                    os.unlink(base, dir_fd=pfd)
+                except OSError:
+                    return 2
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(base, flags, 0o666, dir_fd=pfd)
+        except IsADirectoryError:
             return 1
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(target, flags, 0o666)
-    except IsADirectoryError:
-        return 1
-    except OSError:
-        return 2
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-    except IsADirectoryError:
-        return 1
-    except OSError:
-        return 2
-    return 0
+        except OSError:
+            return 2
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+        except IsADirectoryError:
+            return 1
+        except OSError:
+            return 2
+        return 0
+    finally:
+        os.close(pfd)
 
 
 def _dat_offset(entries):
@@ -923,10 +1030,20 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             return (False, failed, scount, aborted, shortstop)
         parent = os.path.dirname(target)
         if parent and _try_mkparents(parent, repl, root) == 1:
-            aborted = abort("mkdir failed: %s" % _show(pat))
-            failed += 1
-            hdr[0] = True
-            return (True, failed, scount, aborted, shortstop)
+            # fx24fs2 A13-2/D6: oracle modal-continues (0x8305b000
+            # triple; C mirror). Non-ASCII mirrors dup_fail lone-\n.
+            if any(c >= 0x80 for c in bytes(pat)):
+                print("", file=sys.stderr)
+                failed += 1
+            else:
+                print_hdr(hdr, 0x8305b000)
+                _rel = _show(pat)
+                print("a parent of path is not a directory: %s\n"
+                      "invalid path: %s\ncreating fs object: %s"
+                      % (_rel, _rel, _rel), file=sys.stderr)
+                failed += 1
+                scount += 1
+            return (False, failed, scount, aborted, shortstop)
         if _under_repl_cfail(pat, target, repl, True, cfails) == 2:
             failed += 1
             scount += 1
@@ -937,13 +1054,23 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             if not os.path.isdir(target) or os.path.islink(target):
                 # fx4 cluster B: D-replaced dir carries no repl
                 # taint; children extract rc0 (oracle E12/E12b).
-                os.unlink(target)
-                os.mkdir(target, 0o755)
+                try:
+                    os.unlink(target)
+                    os.mkdir(target, 0o755)
+                except OSError:
+                    # fx24fs2 A13-2: modal-continue (C dup_fail D).
+                    _supp = _dup_fail("D", "D", pat, target, hdr)
+                    failed += 1
+                    if not _supp:
+                        scount += 1
+                    return (False, failed, scount, aborted, shortstop)
         except OSError:
-            aborted = abort("mkdir failed: %s" % _show(pat))
+            # fx24fs2 A13-2: modal-continue (C dup_fail D stanza).
+            _supp = _dup_fail("D", "D", pat, target, hdr)
             failed += 1
-            hdr[0] = True
-            return (True, failed, scount, aborted, shortstop)
+            if not _supp:
+                scount += 1
+            return (False, failed, scount, aborted, shortstop)
         # fx15fs A10-1: D replacing the blocked occupant clears
         # its repl taint so later children extract (C mirror).
         if target in repl:
@@ -1117,7 +1244,7 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                 failed += 1
                 scount += 1
                 return (1, failed, scount, aborted, shortstop)
-            _ws = _write_file(target, wbytes)
+            _ws = _write_file(target, wbytes, seen)
             if _ws == 1:
                 eis.append(target)
                 failed += 1
@@ -1178,7 +1305,7 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         failed += 1
         return (False, failed, scount, aborted)
     else:
-        _ws = _write_file(target, blobs[b"DAT"])
+        _ws = _write_file(target, blobs[b"DAT"], seen)
         if _ws == 1:
             eis.append(target)
             failed += 1
