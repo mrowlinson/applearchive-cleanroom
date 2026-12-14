@@ -265,7 +265,17 @@ static void spool_install_cleanup(void) {
     }
     g_spool_on = 1;
     for (i = 0; i < SPOOL_NSIG; i++) {
-        struct sigaction sa;
+        struct sigaction sa, cur;
+        /* fx63cli P10/PRE-3: honor inherited SIG_IGN -- query the
+         * current disposition first and install only when it is
+         * not SIG_IGN (oracle ignores those signals too: r44 cell
+         * A spool-phase + cell B decode-phase HUP-IGN, r45 PRE-3
+         * TERM-IGN). installed[] keys the restore list on
+         * actually-installed handlers only. */
+        memset(&cur, 0, sizeof cur);
+        if (sigaction(g_spool_sigs[i], NULL, &cur) != 0 ||
+            cur.sa_handler == SIG_IGN)
+            continue;
         memset(&sa, 0, sizeof sa);
         sa.sa_handler = spool_sig_handler;
         sigemptyset(&sa.sa_mask);
@@ -1080,9 +1090,13 @@ static uint8_t *dec_block(const char *magic, const uint8_t *pay, size_t comp,
             scr->alg = alg;
         }
         got = compression_decode_buffer(dst, dstn, pay, comp, scr->p, alg);
-        /* A8#5: accept got==unc at unc==0 too (valid empty frame),
-         * matching the stored shortcut and pbzx have==unc above. */
-        if (got == unc) {
+        /* fx63cli P10#2: unc==0 hard-fails here exactly like decode
+         * (aad.c `g == unc && unc`): compression_decode_buffer's
+         * 0-on-error sentinel made got==unc accept garbage unc=0
+         * blocks in list (oracle rc1 invalid-output-size). The
+         * stored shortcut above (comp==unc==0) still accepts a
+         * genuinely empty stored block. */
+        if (got == unc && unc) {
             *outlen = got;
             return dst;
         }
@@ -1164,6 +1178,9 @@ typedef struct {
     int pat_found, pat_hasval;
     int pat_st; /* fx24fs2: first PAT subtype ('P' validates) */
     int badpath; /* fx24fs2: Invalid-entry-path stop (rc1, prior output kept) */
+    int notyp;   /* fx63cli P11: no-TYPuint item stop (rc1 0xbd03ac00) */
+    int typ_ok;  /* fx63cli P11: current item carries a uint-subtype TYP */
+    int trunc_hd; /* fx63cli P11: EOF mid-item-header (rc1 0xbd011800) */
     size_t pat_off, pat_len;
     unsigned char *outbuf;
     size_t outlen, outcap;
@@ -1186,6 +1203,7 @@ static void lp_reset_item(ListParse *lp) {
     lp->hdrlen = 0;
     lp->hsize = 0;
     lp->pat_found = 0;
+    lp->typ_ok = 0;
     lp->pat_hasval = 0;
     lp->pat_st = -1;
     lp->pat_off = 0;
@@ -1360,6 +1378,7 @@ static void lp_emit_json(ListParse *lp) {
     if (lp->oom)
         return;
     if (lp->typ_idx < 0 || !is_uint_sub(lp->je[lp->typ_idx].st)) {
+        lp->notyp = 1; /* fx63cli P11: ladder emits 0xbd03ac00 rc1 */
         lp->stop = 1;
         return;
     }
@@ -1470,7 +1489,14 @@ static void lp_emit(ListParse *lp) {
         lp_emit_json(lp);
         return;
     }
-    if (!lp->pat_found || lp->oom || lp->wfail)
+    if (lp->oom || lp->wfail)
+        return;
+    if (!lp->typ_ok) { /* fx63cli P11: no-TYP item rejected, both modes */
+        lp->notyp = 1;
+        lp->stop = 1;
+        return;
+    }
+    if (!lp->pat_found)
         return;
     /* fx15fs A9-4: raw PAT len >= 1024 (pre-NUL-trunc) drops the
      * text list entry entirely (oracle list=`\n` for A9-4). */
@@ -1619,6 +1645,8 @@ static void lp_parse_header(ListParse *lp) {
                 break;
             }
             lp_note_pat(lp, key, p, hasval, (size_t)w, st);
+            if (!memcmp(key, "TYP", 3) && is_uint_sub(st))
+                lp->typ_ok = 1;
             if (lp->json) {
                 uint64_t num = 0;
                 if (is_uint_sub(st) || st == 'F') {
@@ -1694,6 +1722,13 @@ static void lp_feed(ListParse *lp, const unsigned char *buf, size_t len) {
 static void lp_finish(ListParse *lp) {
     if (lp->state == 2)
         lp_emit(lp);
+    /* fx63cli P11: stream ended mid-item-header (LP_S_HEADER with
+     * 6..hsize-1 bytes present, or LP_S_FIRST6 with 1..5 leftover
+     * bytes): oracle rc1 truncated-stream 0xbd011800, text+json,
+     * no JSON footer (r44 trunc7/trunc9 + leftover cells). */
+    if (lp->state == LP_S_HEADER ||
+        (lp->state == LP_S_FIRST6 && lp->hdrlen > 0))
+        lp->trunc_hd = 1;
 }
 
 static int read_exact(FILE *f, unsigned char *buf, size_t n) {
@@ -1979,10 +2014,19 @@ static int cmd_aar_list(int argc, char **argv) {
                          * (blob), so stop decoding. Pre-threshold the
                          * loop must continue so a later hard failure
                          * still discards the buffer with its stanza. */
-                        if (lp->oom || lp->wfail || lp->badpath ||
-                            ((lp->stop || lp->state == LP_S_STOPPING) &&
+                        /* fx63cli P11#1: badpath break gated on the
+                         * soft threshold like stop: below it keep
+                         * scanning so a later hard chain failure
+                         * (decoder / truncated block header) wins
+                         * with its stanza and the buffer discarded
+                         * (oracle below-soft regime); at/above it
+                         * prior output is already live and badpath
+                         * stops (oracle above-soft regime). */
+                        if (lp->oom || lp->wfail ||
+                            ((lp->stop || lp->badpath ||
+                              lp->state == LP_S_STOPPING) &&
                              decoded >= LIST_SOFT_MIN))
-                            break; /* fx24fs2: badpath stops at once */
+                            break;
                         off += 16 + comp;
                     }
                 }
@@ -2040,6 +2084,44 @@ out: /* Single exit ladder (A9#6 lp_free_all at every exit).
         (void)list_block_fail(err, sizeof err, "0xbd03c400",
                               "Invalid entry path");
         fprintf(stderr, "aae-cli: aar-list: %s\n", err);
+        lp_free_all(lp);
+        return 1;
+    }
+    if (lp->notyp) {
+        /* fx63cli P11: prior items stand (oracle prints them, then
+         * fails the no-TYP item 0xbd03ac00); flush, no JSON footer. */
+        if (!lp->live)
+            lp_go_live(lp);
+        if (lp->wfail) {
+            lp_free_all(lp);
+            return 0;
+        }
+        if (lp->oom) {
+            fprintf(stderr, "aae-cli: aar-list: out of memory\n");
+            lp_free_all(lp);
+            return 2; /* A9#9 */
+        }
+        (void)list_block_fail(err, sizeof err, "0xbd03ac00",
+                              "Invalid entry: no TYP field");
+        fprintf(stderr, "aae-cli: aar-list: %s\n", err);
+        lp_free_all(lp);
+        return 1;
+    }
+    if (lp->trunc_hd) {
+        /* fx63cli P11: prior items stand; flush, no JSON footer,
+         * rc1 truncated-stream stanza (0xbd011800 class). */
+        if (!lp->live)
+            lp_go_live(lp);
+        if (lp->wfail) {
+            lp_free_all(lp);
+            return 0;
+        }
+        if (lp->oom) {
+            fprintf(stderr, "aae-cli: aar-list: out of memory\n");
+            lp_free_all(lp);
+            return 2; /* A9#9 */
+        }
+        fprintf(stderr, "aae-cli: aar-list: %s\n", AAD_STREAM_TAIL_BODY);
         lp_free_all(lp);
         return 1;
     }
@@ -2119,33 +2201,77 @@ static int cmd_aeadc(int argc, char **argv) {
  * surrounding whitespace, one optional sign, digits with single
  * underscores between digits; magnitude is unbounded in Python,
  * so only the sign/nonzero test matters here. */
+/* fx63cli P11#4: whitespace mirrors CPython 3.14 int() exactly
+ * (probed both pythons: 09-0d, 20, 85, a0, 1680, 2000-200a, 2028,
+ * 2029, 202f, 205f, 3000 accepted; 1c-1f, 200b, 180e, feff
+ * rejected), decoded as UTF-8 codepoints from the argv bytes.
+ * Invalid UTF-8 decodes as a non-whitespace sentinel. */
+static int py_ws_cp(uint32_t cp) {
+    return cp == 0x20 || (cp >= 0x09 && cp <= 0x0d) || cp == 0x85 ||
+           cp == 0xa0 || cp == 0x1680 ||
+           (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 ||
+           cp == 0x2029 || cp == 0x202f || cp == 0x205f ||
+           cp == 0x3000;
+}
+static size_t py_utf8_at(const unsigned char *p, uint32_t *cp) {
+    unsigned char c = *p;
+    if (c < 0x80) {
+        *cp = c;
+        return 1;
+    }
+    if (c >= 0xc2 && c <= 0xdf && (p[1] & 0xc0) == 0x80) {
+        *cp = (uint32_t)(((c & 0x1f) << 6) | (p[1] & 0x3f));
+        return 2;
+    }
+    if (c >= 0xe0 && c <= 0xef && (p[1] & 0xc0) == 0x80 &&
+        (p[2] & 0xc0) == 0x80) {
+        *cp = (uint32_t)(((c & 0x0f) << 12) | ((p[1] & 0x3f) << 6) |
+                         (p[2] & 0x3f));
+        return 3;
+    }
+    if (c >= 0xf0 && c <= 0xf4 && (p[1] & 0xc0) == 0x80 &&
+        (p[2] & 0xc0) == 0x80 && (p[3] & 0xc0) == 0x80) {
+        *cp = (uint32_t)(((c & 0x07) << 18) | ((p[1] & 0x3f) << 12) |
+                         ((p[2] & 0x3f) << 6) | (p[3] & 0x3f));
+        return 4;
+    }
+    *cp = 0x110000;
+    return 1;
+}
+static int py_ws_at(const unsigned char *p, size_t *adv) {
+    uint32_t cp;
+    *adv = py_utf8_at(p, &cp);
+    return py_ws_cp(cp);
+}
 static int py_int_positive(const char *s) {
-    const char *p = s;
+    const unsigned char *p = (const unsigned char *)s;
     int neg = 0, any_digit = 0, nonzero = 0, prev_us = 0;
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' ||
-           *p == '\v' || *p == '\f')
-        p++;
+    size_t adv;
+    while (*p && py_ws_at(p, &adv))
+        p += adv;
     if (*p == '+' || *p == '-') {
         neg = (*p == '-');
         p++;
     }
-    for (; *p; p++) {
+    for (;;) {
         if (*p >= '0' && *p <= '9') {
             any_digit = 1;
             prev_us = 0;
             if (*p != '0')
                 nonzero = 1;
+            p++;
         } else if (*p == '_' && any_digit && !prev_us) {
             prev_us = 1;
-        } else if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' ||
-                   *p == '\v' || *p == '\f') {
+            p++;
+        } else if (*p && py_ws_at(p, &adv)) {
             if (prev_us)
                 return 0;
-            for (p++; *p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' ||
-                      *p == '\v' || *p == '\f';
-                 p++)
-                ;
+            p += adv;
+            while (*p && py_ws_at(p, &adv))
+                p += adv;
             return any_digit && nonzero && !neg && !*p;
+        } else if (!*p) {
+            break;
         } else {
             return 0;
         }
