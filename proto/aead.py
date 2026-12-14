@@ -1042,7 +1042,7 @@ def load_key_args(a, recip_name, sign_name, defer_sign=False):
             # _read_input so archive-stdin remainder stays intact).
             raw = getattr(a, "_pw_stdin_raw", None)
             if raw is None:
-                raw = sys.stdin.buffer.readline(255)
+                raw = _stdin_buffer().readline(255)
             praw = _stdin_pw_effective(raw)
             if praw:
                 pw = praw.decode("utf-8", "surrogateescape")
@@ -1197,12 +1197,22 @@ def _write_output(path, out, _direct=False):
         _sigtemp.unregister(tmp)
 
 
+def _stdin_buffer():
+    # fx57 (r40final #2): closed fd 0 (<&-) makes CPython set
+    # sys.stdin to None; every stdin.buffer consumer must see an
+    # empty stream instead of AttributeError (downstream sniff /
+    # pw-empty paths then produce the oracle/C shapes).
+    if sys.stdin is None:
+        return io.BytesIO(b"")
+    return sys.stdin.buffer
+
+
 def _read_input(a):
     if a.cmd == "id":
         with open(a.i, "rb") as fh:
             return fh.read(), None
     if a.i is None:  # absent = stdin (oracle); "-" = literal file
-        stream = sys.stdin.buffer
+        stream = _stdin_buffer()
         if a.cmd == "decrypt":
             # fx23pw2 Fix1 (r20pw defect1): bounded 12B prologue sniff
             # before read-all -- oracle decides the header class at
@@ -1407,11 +1417,14 @@ def _decrypt_cmd(a, blob):
     if a.o is not None:
         try:
             _so = os.stat(a.o)
-            if a.i is not None:
+            if a.i is not None and a.i not in ("/dev/stdin", "/dev/fd/0",
+                                              "/proc/self/fd/0"):
                 _si = os.stat(a.i)
                 _stdin_alias = False
             else:
-                # fx56 (r39io9 #1): stdin alias -- fstat(0) regular
+                # fx56 (r39io9 #1) + fx57 (r40final #1): stdin alias
+                # (absent -i, or /dev/stdin|/dev/fd/0 spelling whose
+                # stat() reports the devfs dev) -- fstat(0) regular
                 # file with the dest's inode (stat follows links).
                 _si = os.fstat(0)
                 _stdin_alias = True
@@ -1574,7 +1587,7 @@ def main(argv):
         # (oracle enc order): readline(255) mirrors fgets(buf,256);
         # _read_input then sees the remainder of the same stream.
         if getattr(a, "password_file", None) == "-":
-            a._pw_stdin_raw = sys.stdin.buffer.readline(255)
+            a._pw_stdin_raw = _stdin_buffer().readline(255)
         try:
             blob, data = _read_input(a)
         except FmtErr:

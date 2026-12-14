@@ -4558,11 +4558,25 @@ static size_t segwin_slots_for(size_t bs, int nnt) {
  * back to the whole-buffer path so its messages stay identical. */
 static char *dir_of(const char *path);
 /* fx54 (r37io8 #1): stat-based same-file test (follows links, so
- * same-path/./X/hardlink/symlink spellings all alias). */
+ * same-path/./X/hardlink/symlink spellings all alias).
+ * fx57 (r40final #1): /dev/stdin|/dev/fd/0|/proc/self/fd/0 spelled
+ * inputs alias fd 0, but Darwin stat() on those paths reports the
+ * devfs st_dev, so a dev+ino compare against the real dest misses.
+ * Compare those spellings via fstat(0) instead (regular-file only,
+ * mirroring the fx56 stdin-form guard in acquire_input). */
+static int stdin_fd_path(const char *p) {
+    return p && (!strcmp(p, "/dev/stdin") || !strcmp(p, "/dev/fd/0") ||
+                 !strcmp(p, "/proc/self/fd/0"));
+}
 static int same_file_path(const char *a, const char *b) {
     struct stat sa, sb;
-    return stat(a, &sa) == 0 && stat(b, &sb) == 0 &&
-           sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    if (stdin_fd_path(a)) {
+        if (fstat(0, &sa) != 0 || !S_ISREG(sa.st_mode)) return 0;
+    } else if (stat(a, &sa) != 0) return 0;
+    if (stdin_fd_path(b)) {
+        if (fstat(0, &sb) != 0 || !S_ISREG(sb.st_mode)) return 0;
+    } else if (stat(b, &sb) != 0) return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
 }
 static int stream_eligible(const char *in, const char *outp) {
     struct stat so;
@@ -4595,7 +4609,7 @@ static int stream_eligible(const char *in, const char *outp) {
          * inodes under the open input; falls back to whole-buffer
          * (read_all then write-through). Battery case pending
          * (tests are another lane's territory). */
-        if (have_out && si.st_dev == so.st_dev && si.st_ino == so.st_ino)
+        if (have_out && same_file_path(in, outp))
             return 0;
     }
     return 1;
