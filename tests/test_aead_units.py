@@ -154,6 +154,15 @@ class Units(unittest.TestCase):
         padded = aead.encrypt_aea(b"hello", 1, symkey=key32, alg="none",
                                   checksum="sha256", padding=16, salt=salt)
         self.assertEqual(aead.decrypt_aea(padded, symkey=key32), b"hello")
+        # fx66: absent == adaptive == Padme on P1 (oracle probe1)
+        ada = aead.encrypt_aea(b"hello", 1, symkey=key32, alg="none",
+                               checksum="sha256", padding="adaptive",
+                               salt=salt)
+        self.assertEqual(aead.decrypt_aea(ada, symkey=key32), b"hello")
+        absent = aead.encrypt_aea(b"hello", 1, symkey=key32, alg="none",
+                                  checksum="sha256", salt=salt)
+        self.assertEqual(aead.decrypt_aea(absent, symkey=key32), b"hello")
+        self.assertEqual(len(ada), len(absent))
 
     def test_encrypt_rejects(self):
         key32 = bytes(range(32))
@@ -164,7 +173,7 @@ class Units(unittest.TestCase):
         with self.assertRaises(aead.FmtErr):
             aead.encrypt_aea(b"x", 1, symkey=key32, alg="bogus")
         with self.assertRaises(aead.FmtErr):
-            aead.encrypt_aea(b"x", 1, symkey=key32, padding="adaptive")
+            aead.encrypt_aea(b"x", 1, symkey=key32, padding="bogus")  # fx66: adaptive now valid Padme
         with self.assertRaises(aead.FmtErr):
             aead.encrypt_aea(b"x", 1, symkey=key32, checksum="bogus")
 

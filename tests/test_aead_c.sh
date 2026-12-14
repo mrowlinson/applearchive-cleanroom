@@ -281,7 +281,9 @@ ex err-prof-0x10 1 "bad profile" encrypt --profile '0x10' --key "$WORK/key32.bin
 ex err-nokey 1 "-key or -key-value or -key-gen is required" encrypt --profile 1 -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-badalg 1 "bad algorithm" encrypt --profile 1 --key "$WORK/key32.bin" -a bogus -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-badck 1 "bad checksum" encrypt --profile 1 --key "$WORK/key32.bin" --checksum bogus -i "$WORK/msg.txt" -o "$WORK/x.aea"
-ex err-adapad 1 "bad padding (adaptive unsupported in v1)" encrypt --profile 1 --key "$WORK/key32.bin" --padding adaptive -i "$WORK/msg.txt" -o "$WORK/x.aea"
+# fx66: adaptive/absent = Padme (oracle probe1: adaptive 19456, absent P1 19456 @100B alg-none); positive C->oracle cells replace old err-adapad pin
+if "$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a none --checksum sha256 --padding adaptive -i "$WORK/msg.txt" -o "$WORK/adapad.aea" 2>/dev/null && "$AEA" decrypt -key "$WORK/key32.bin" -i "$WORK/adapad.aea" -o "$WORK/adapad.out" 2>/dev/null && cmp -s "$WORK/adapad.out" "$WORK/msg.txt"; then ok adapad; else bad adapad; fi
+if "$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a none --checksum sha256 -i "$WORK/msg.txt" -o "$WORK/abspad.aea" 2>/dev/null && "$AEA" decrypt -key "$WORK/key32.bin" -i "$WORK/abspad.aea" -o "$WORK/abspad.out" 2>/dev/null && cmp -s "$WORK/abspad.out" "$WORK/msg.txt"; then ok abspad; else bad abspad; fi
 ex err-smallpad 1 "bad padding (must be 0/none or >= 16)" encrypt --profile 1 --key "$WORK/key32.bin" --padding 5 -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-nosign 1 "sign_priv required" encrypt --profile 2 --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 # fx16pw: oracle per-source pw texts (argv<8 Invalid, 8..19 Error

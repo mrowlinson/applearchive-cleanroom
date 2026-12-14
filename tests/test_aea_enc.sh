@@ -176,6 +176,9 @@ elif [ "$FIXED_OK" = 1 ]; then bad "ora-setup-p1-big" "oracle encrypt failed (no
 ours_ora "empty" "$WORK/empty.bin" -key "$K" -- --profile 1 --key "$K" -a none --checksum none --padding none -i "$WORK/empty.bin"
 ours_ora "pad16-p1" "$WORK/msg.txt" -key "$K" -- --profile 1 --key "$K" -a none --checksum sha256 --padding 16 -i "$WORK/msg.txt"
 ours_ora "pad16-p5" "$WORK/big.bin" -password-value "$PW" -- --profile 5 --password "$PW" -a none --checksum sha256 --padding 16 -i "$WORK/big.bin"
+# fx66: adaptive/absent = Padme on P1 (oracle probe1: 19456 @100B alg-none)
+ours_ora "adapad-p1" "$WORK/msg.txt" -key "$K" -- --profile 1 --key "$K" -a none --checksum sha256 --padding adaptive -i "$WORK/msg.txt"
+ours_ora "abspad-p1" "$WORK/msg.txt" -key "$K" -- --profile 1 --key "$K" -a none --checksum sha256 -i "$WORK/msg.txt"
 if aea encrypt -profile 1 -key "$K" -a none -i "$WORK/msg.txt" -o "$WORK/g.aea" 2>/dev/null; then
   if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --key "$K" -i "$WORK/g.aea" -o "$WORK/g.out" 2>/dev/null \
      && cmp -s "$WORK/g.out" "$WORK/msg.txt"; then ok "orapad"; else bad "orapad" "decrypt/cmp failed"; fi
@@ -213,7 +216,6 @@ errcell "badprof" --profile 9 --key "$K"
 errcell "nokey" --profile 1
 errcell "badalg" --profile 1 --key "$K" -a bogus
 errcell "badck" --profile 1 --key "$K" --checksum bogus
-errcell "adapad" --profile 1 --key "$K" --padding adaptive
 errcell "smallpad" --profile 1 --key "$K" --padding 5
 errcell "nosign" --profile 2 --key "$K"
 

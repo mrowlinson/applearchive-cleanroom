@@ -6,7 +6,8 @@ Clean-room decode + encode of Apple Encrypted Archives from behavior beds
 against the oracle only. v1 scope: profiles 0-5, checksums none+murmur64+
 sha256, segment codecs none+zlib+lzma+lz4+lzfse+lzbitmap+lzraven,
 range-decrypt, id. Encrypt: sealed profiles only (sign-priv required for
-0/2/4); scrypt strength 0; padding none/0/numeric (adaptive unsupported);
+0/2/4); scrypt strength 0; padding absent=profile-default (P0 none, P1-P5
+Padme), adaptive=Padme, none/0/numeric;
 lzbitmap/lzraven have no encoder in v1.
 """
 
@@ -699,10 +700,17 @@ def _encrypt_validate(profile, alg, checksum, block_size, padding):
     # [AEAD_MIN_SEG_SIZE, 256MiB] for BOTH segmentation and the
     # header segsz field (512m enc writes 256MiB, decodable).
     block_size = min(max(block_size, 16384), 256 << 20)
-    if isinstance(padding, str):
+    if padding is None:
+        # fx66 (fx65 item3 probe): absent = profile-default
+        # sentinel (oracle probe1: P0 none, P1-P5 Padme).
+        padq = 0 if profile == 0 else "padme"
+    elif isinstance(padding, str):
         # fx62 (P07): any leading-dash string is the oracle -1
         # sentinel = default Padme padding (CLI passes it through).
+        # fx66: explicit "adaptive" = Padme on every profile.
         if padding.lstrip(" \t\n\r").startswith("-"):
+            padq = "padme"
+        elif padding == "adaptive":
             padq = "padme"
         elif padding not in ("none", "0"):
             raise FmtErr("bad padding (adaptive unsupported in v1)")
@@ -825,6 +833,8 @@ def _encrypt_pad(auth, profile, pub, shsz, segper, ncl, stored_segs,
     prologue_end = _prologue_len(profile, auth_sz)
     hdrlen = shsz * segper + 32 + 32 * segper
     padstart = prologue_end + ncl * hdrlen + sum(len(s) for s in stored_segs)
+    if padq is None:  # fx66: absent = profile-default (see validate)
+        padq = 0 if profile == 0 else "padme"
     if padq == "padme":
         padlen = _padme_padlen(padstart)
     elif padq:
@@ -983,7 +993,7 @@ def _encrypt_assemble(profile, sstr, auth_sz, auth, sig, pub, salt, rmac,
 
 def encrypt_aea(data, profile, symkey=None, password=None, recip_pub=None,
                 sign_priv=None, alg="none", block_size=1 << 20,
-                checksum="sha256", padding="none", auth=b"", salt=None,
+                checksum="sha256", padding=None, auth=b"", salt=None,
                 nmacs=None, smacs=None, eph_priv=None, fixed_pad=None,
                 pw_origin=PW_ORIGIN_ARGV):
     comp, ckalg, padq, sstr, ks, block_size = _encrypt_validate(
@@ -1491,7 +1501,7 @@ def _encrypt_cmd(a, data):
     # cred loads: missing key file still Invalid), then loads.
     # _encrypt_validate is pure; encrypt_aea re-runs it below.
     _padarg = a.padding
-    if a.padding not in ("none", "adaptive") and \
+    if a.padding is not None and a.padding not in ("none", "adaptive") and \
             not a.padding.lstrip(" \t\n\r").startswith("-"):
         _padarg = parse_size(a.padding)
     _encrypt_validate(a.profile, a.a, a.checksum, parse_size(a.b), _padarg)
@@ -1812,7 +1822,7 @@ def _main_inner(argv):
     e.add_argument("-a", default="none")
     e.add_argument("-b", default="1m")
     e.add_argument("--checksum", default="sha256")
-    e.add_argument("--padding", default="none")
+    e.add_argument("--padding", default=None)  # fx66: absent=profile-default
     e.add_argument("--auth-data", action=_AuthTok, dest="auth_toks", default=None)
     e.add_argument("--auth-data-value", action=_AuthTok, dest="auth_toks", default=None)
     e.add_argument("--auth-data-key", action=_AuthTok, dest="auth_toks", default=None)
