@@ -704,15 +704,25 @@ static uint32_t rv_kbucket(uint64_t w0, uint64_t w1) {
  * map is abandoned (d3overflow) and the gram2 prefix-3 stage
  * uses the plain chain walk -- the same fallback the k>=6
  * stage already uses, with the identical winner. */
-#define RV_D3_MAX_ENTRIES (1u << 24)
-/* fx18 (A13): map4/d3 entries are pow2 >= 2n (d3 capped at
- * 2^24, map4 at 2^25 = the 16MiB fastk slice cap, so neither
- * cap binds at or below the default 4MiB block).  Both carry
- * the same 3/4 load-cap overflow fallback (plain chain walks,
- * identical winners) purely as a termination guard; it does
- * not trigger on gate-scale slices (distinct keys <= n <=
- * entries/2).  Measured: triggering it on patterned data is
- * catastrophic (plain walks), so caps must not bind there. */
+#define RV_D3_MAX_ENTRIES (1u << 25)
+/* fx18 (A13)+fx35: map4/d3 entries are pow2 >= 2n, both capped
+ * at 2^25.  fastk slices are capped at RV_FAST_MAX_N (16MiB),
+ * where 2n = 2^25 exactly, so neither cap binds inside the
+ * fastk domain: entries >= 2n, distinct keys <= n <=
+ * entries/2, load <= 1/2 < 3/4, and the 3/4 load-cap overflow
+ * fallback (plain chain walks, identical winners) is
+ * unreachable -- termination guard only.  fx35 (r25sniff B3):
+ * d3 was capped at 2^24, so at >8MiB slices entries stuck at
+ * 2^24 < 2n and the 3/4 cap fired on high-distinct inputs
+ * (de Bruijn 16MiB, 100% distinct 3-grams: plain-walk
+ * fallback, 6.11s vs 1.41s at -b1m; bytes unaffected).
+ * Cost of the raised cap: a 16MiB slice sizes each map at
+ * 2^25 entries * 4B = 128MiB (256MiB pair), charged exactly
+ * via lzraven_workspace_bytes -> rv_d3_entries/
+ * rv_map4_entries; at the default 4MiB block entries stay
+ * 2^23 (32MiB each), unchanged.  Measured: triggering the
+ * fallback on patterned data is catastrophic (plain walks),
+ * so caps must not bind there. */
 #define RV_MAP4_MAX_ENTRIES (1u << 25)
 static size_t rv_map4_entries(size_t n) {
     size_t entries = 1024;
