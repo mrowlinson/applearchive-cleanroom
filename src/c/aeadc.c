@@ -6484,6 +6484,22 @@ static int acquire_input(const char *in, const char *outp, FILE **inf,
                          int dec_sniff) {
     *inf = NULL; *blob = NULL; *bl = 0; *inname = in;
     if (!in) {
+        /* fx56 (r39io9 #1): decrypt stdin-alias refused intact --
+        * the fx54 file-input guard below is unreachable here (this
+        * branch returns first). fstat(0) S_ISREG + inode vs stat
+        * (-o dest, follows links) -> same refuse stanza/shape as
+        * fx54, before any dest open/trunc or stdin read. Dec only
+        * (dec_sniff==1; encrypt stdin-alias is oracle rc0
+        * read-all/temp+replace, probed). */
+        if (dec_sniff && outp) {
+            struct stat s0, so;
+            if (fstat(0, &s0) == 0 && S_ISREG(s0.st_mode) &&
+                stat(outp, &so) == 0 &&
+                s0.st_dev == so.st_dev && s0.st_ino == so.st_ino) {
+                fail("Decryption failed");
+                return 1;
+            }
+        }
         /* A7-06: stdin streaming FILE* bypasses the stream_eligible
          * output checks (symlink/dir/nonregular outp, unwritable
          * parent) that gate file input -- a stdin >= AEAD_RAM_THRESH
