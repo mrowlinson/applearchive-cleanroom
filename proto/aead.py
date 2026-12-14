@@ -1449,4 +1449,14 @@ if __name__ == "__main__":
             _fx42sig.signal(_fx42sig.SIGXFSZ, _fx42sig.SIG_DFL)
         except (ValueError, OSError):
             pass
+    # fx50 (r34 B1'/B2'): CPython ignores SIGPIPE at startup;
+    # reset to SIG_DFL so a closed-pipe stdout write (decrypt
+    # to stdout, id) dies by SIGPIPE like C/oracle instead of
+    # BrokenPipeError rc1/rc120 (parent-ignored case diverges:
+    # py dies where C/oracle write EPIPE -- fx42-class tradeoff).
+    if hasattr(_fx42sig, "SIGPIPE"):
+        try:
+            _fx42sig.signal(_fx42sig.SIGPIPE, _fx42sig.SIG_DFL)
+        except (ValueError, OSError):
+            pass
     sys.exit(main(sys.argv[1:]))

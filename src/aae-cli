@@ -47,6 +47,18 @@ if hasattr(signal, "SIGXFSZ"):
     except (ValueError, OSError):
         pass
 
+# fx50 (r34 B1'/B2'): CPython ignores SIGPIPE at startup; reset to
+# SIG_DFL at top so a closed-pipe stdout write/flush dies by
+# SIGPIPE like C/oracle in every stdout path here (list, probe,
+# usage; exec'd children re-reset in their own entries).
+# Parent-ignored case diverges: py dies where C/oracle write
+# EPIPE -- accepted fx42-class tradeoff.
+if hasattr(signal, "SIGPIPE"):
+    try:
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    except (ValueError, OSError):
+        pass
+
 
 def _die(msg, code=2):
     sys.stderr.write("aae-cli: %s\n" % msg)
@@ -182,6 +194,19 @@ def cmd_aar_list(argv):
                 if key == b"PAT":
                     sys.stdout.write(val.decode("utf-8", "surrogateescape") + "\n")
                     break
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # fx50 belt-and-braces: the SIGPIPE SIG_DFL reset at top
+        # makes the write/flush syscall itself die by signal
+        # before Python can raise; if a BrokenPipeError still
+        # surfaces, self-terminate by SIGPIPE for death-shape
+        # parity with C/oracle (no traceback, no rc120).
+        try:
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        except (ValueError, OSError):
+            pass
+        os.kill(os.getpid(), signal.SIGPIPE)
+        os._exit(128 + signal.SIGPIPE)  # only if SIGPIPE is blocked
     except aad.FmtErr as e:
         sys.stderr.write("aae-cli: aar-list: %s\n" % e)
         return 1

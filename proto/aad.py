@@ -1878,4 +1878,13 @@ if __name__ == "__main__":
             signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
         except (ValueError, OSError):
             pass
+    # fx50 (r34 B1'/B2'): CPython ignores SIGPIPE at startup;
+    # reset to SIG_DFL so a closed-pipe write dies by SIGPIPE
+    # like C/oracle (parent-ignored case diverges: py dies
+    # where C/oracle write EPIPE -- accepted fx42-class tradeoff).
+    if hasattr(signal, "SIGPIPE"):
+        try:
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        except (ValueError, OSError):
+            pass
     sys.exit(main(sys.argv[1:]))
