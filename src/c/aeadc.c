@@ -4666,8 +4666,9 @@ static FILE *open_stdin_reg(void) {
 }
 /* 0: RAM buffer (<=AEAD_RAM_THRESH); 1: spool FILE* rewound (sp set);
  * -1: allocation or spool failure (caller prints cannot read stdin);
- * -3: fx23pw2 decrypt sniff reject (fail() already set with the class
- * text the finite path would emit; caller must not overwrite it). */
+ * -3: fx23pw2 decrypt sniff reject (fail() already set; caller must
+ * not overwrite it). fx34 (r25sniff B5): the text is the oracle
+ * context-creation headline (tails in stdin_acquire below). */
 static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp, int dec_sniff) {
     *buf = NULL; *sp = NULL; *len = 0;
     /* A6-31: doubling probe (64KiB -> AEAD_RAM_THRESH+1) instead of
@@ -4676,31 +4677,49 @@ static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp, int dec_sniff) {
     uint8_t *probe = malloc(cap);
     if (!probe) return -1;
     size_t got = 0;
+    size_t sniff_need = 0; /* dec_sniff valid-12B: full prologue len */
     if (dec_sniff) {
         /* fx23pw2 Fix1 (r20pw defect1): oracle decrypt decides the
          * 12B header class without EOF (held-open drip probes:
          * garbage exits at fed=12, 11B waits; bad profile and
          * auth_sz>64MiB likewise exit at 12, cap exact 67108864).
-         * Sniff those 12B into the probe buffer first -- rejected
-         * classes fail fast with the finite-path texts (bad
-         * magic/profile/truncated prologue, fx17-A8 id precedent);
-         * valid magic (incl. sstr, oracle decides at full prologue)
-         * falls through with the bytes kept in probe, existing
-         * RAM/spool path unchanged. <12B at EOF keeps finite
-         * semantics (RAM path -> bad magic downstream). */
+         * Sniff those 12B into the probe buffer first; valid magic
+         * (incl. sstr, oracle decides at full prologue) falls
+         * through with the bytes kept in probe, existing RAM/spool
+         * path unchanged.
+         * fx34 (r25sniff B5): every sniff reject emits the oracle
+         * headline only (single-line convention, fx23 Fix2 sstr
+         * precedent): <12B at EOF -> "Context creation failed"
+         * (tail Error 0xb9041c00 reading magic); bad magic at 12B
+         * (0xcf00d800 Invalid magic bytes / Invalid magic); prof>5
+         * (0xcf00e400 Invalid profile:N / Invalid magic);
+         * auth_sz>64MiB (0xcf00dc00 Invalid AEA container
+         * (auth_data_size) / Invalid magic); EOF total below the
+         * full prologue (0xb9045000 reading prologue; checked at
+         * the RAM/spool returns via sniff_need, so a held-open
+         * drip still waits). Read errors keep legacy EOF
+         * semantics (partial bytes fall through downstream).
+         * Finite-file dec downstream texts are unchanged. */
         while (got < 12) {
             size_t r = fread(probe + got, 1, 12 - got, stdin);
             if (r == 0) break;
             got += r;
         }
-        if (got == 12) {
+        if (got < 12) {
+            if (!ferror(stdin)) {
+                free(probe); fail("Context creation failed");
+                return -3;
+            }
+        } else {
             uint32_t asz = get32le(probe + 8);
             int prof12 = probe[4] | (probe[5] << 8) | (probe[6] << 16);
-            const char *rej = NULL;
-            if (memcmp(probe, "AEA1", 4)) rej = "bad magic";
-            else if (prof12 > 5) rej = "bad profile";
-            else if (asz > (64u << 20)) rej = "truncated prologue";
-            if (rej) { free(probe); fail("%s", rej); return -3; }
+            if (memcmp(probe, "AEA1", 4) || prof12 > 5 ||
+                asz > (64u << 20)) {
+                free(probe); fail("Context creation failed");
+                return -3;
+            }
+            sniff_need = 12 + (size_t)asz + PROF_INFO[prof12].ssz +
+                         PROF_INFO[prof12].psz + PROLOGUE_TAIL;
         }
     }
     int over = 0;
@@ -4720,6 +4739,12 @@ static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp, int dec_sniff) {
         got += r;
     }
     if (!over) {
+        /* fx34: EOF total below the full prologue (reading
+         * prologue class) -- reject here, stdin-dec only. */
+        if (sniff_need && got < sniff_need) {
+            free(probe); fail("Context creation failed");
+            return -3;
+        }
         if (got < cap) { /* shrink so RAM path keeps no probe tail */
             uint8_t *np = realloc(probe, got ? got : 1);
             if (np) probe = np;
@@ -4730,9 +4755,11 @@ static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp, int dec_sniff) {
     if (!f) { free(probe); return -1; }
     if (fwrite(probe, 1, got, f) != got) { fclose(f); free(probe); return -1; }
     free(probe);
+    size_t total = got;
     uint8_t tmp[AEAD_IO_CHUNK]; size_t r;
     while ((r = fread(tmp, 1, sizeof tmp, stdin)) > 0) {
         if (fwrite(tmp, 1, r, f) != r) { fclose(f); return -1; }
+        total += r;
     }
     /* A6-41: distinct codes (fflush -1, seek -2); callers map any
      * negative to "cannot read stdin". Spill-loop fread errors keep
@@ -4741,6 +4768,10 @@ static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp, int dec_sniff) {
      * next-lane territory (tests). */
     if (fflush(f)) { fclose(f); return -1; }
     if (fseeko(f, 0, SEEK_SET)) { fclose(f); return -2; }
+    /* fx34: spool twin of the RAM truncated-prologue check. */
+    if (sniff_need && total < sniff_need) {
+        fclose(f); fail("Context creation failed"); return -3;
+    }
     *sp = f; return 1;
 }
 static FILE *open_input_stream(const char *in) {
