@@ -4563,15 +4563,189 @@ static char *dir_of(const char *path);
  * inputs alias fd 0, but Darwin stat() on those paths reports the
  * devfs st_dev, so a dev+ino compare against the real dest misses.
  * Compare those spellings via fstat(0) instead (regular-file only,
- * mirroring the fx56 stdin-form guard in acquire_input). */
+ * mirroring the fx56 stdin-form guard in acquire_input).
+ * fx58 (r11A F1/F2 + r11C #1): the devfs defect applies to every
+ * /dev/fd/N, not just fd 0, and to alternate spellings of the same
+ * fdesc node (/dev//stdin, /dev/./fd/0, /dev/fd/00, a user symlink
+ * to /dev/stdin). fd_path_fd() maps an INPUT spelling to its fd:
+ * segments are split on '/', empty and "." segments dropped (so
+ * duplicate slashes and /./ collapse), then dev/stdin (=0),
+ * dev/fd/<digits>, or proc/self/fd/<digits> matches; failing that,
+ * the lexically symlink-resolved path (resolve_link_path below)
+ * is matched the same way (user symlinks, relative spellings).
+ * A closed/invalid fd makes
+ * fstat fail, which skips the guard (downstream open reports).
+ * The dest side keeps the fx57 fd-0-only literal mapping: oracle
+ * probes (r11 fx58) show dest /dev/fd/1|/dev/stdout with the
+ * input file redirected append/read-write proceeds rc0 in
+ * oracle/C/py alike (fdesc open dups, O_TRUNC not re-applied),
+ * so a generalized dest guard would diverge from the oracle. */
 static int stdin_fd_path(const char *p) {
     return p && (!strcmp(p, "/dev/stdin") || !strcmp(p, "/dev/fd/0") ||
                  !strcmp(p, "/proc/self/fd/0"));
 }
+static int fd_path_match(const char *p, int *fd_out) {
+    const char *seg[5];
+    size_t seglen[5];
+    int nseg = 0;
+    const char *s;
+    long v;
+    size_t i;
+    if (!p || p[0] != '/') return 0;
+    s = p;
+    while (*s) {
+        const char *e;
+        size_t len;
+        while (*s == '/') s++;
+        if (!*s) break;
+        e = s;
+        while (*e && *e != '/') e++;
+        len = (size_t)(e - s);
+        if (!(len == 1 && s[0] == '.')) {
+            if (nseg >= 5) return 0;
+            seg[nseg] = s; seglen[nseg] = len; nseg++;
+        }
+        s = e;
+    }
+    if (nseg == 2 && seglen[0] == 3 && !memcmp(seg[0], "dev", 3) &&
+        seglen[1] == 5 && !memcmp(seg[1], "stdin", 5)) {
+        *fd_out = 0; return 1;
+    }
+    {
+        int isdev = (nseg == 3 && seglen[0] == 3 &&
+                     !memcmp(seg[0], "dev", 3) && seglen[1] == 2 &&
+                     !memcmp(seg[1], "fd", 2));
+        int isproc = (nseg == 4 && seglen[0] == 4 &&
+                      !memcmp(seg[0], "proc", 4) && seglen[1] == 4 &&
+                      !memcmp(seg[1], "self", 4) && seglen[2] == 2 &&
+                      !memcmp(seg[2], "fd", 2));
+        const char *dig;
+        size_t dlen;
+        if (isdev) { dig = seg[2]; dlen = seglen[2]; }
+        else if (isproc) { dig = seg[3]; dlen = seglen[3]; }
+        else return 0;
+        if (dlen == 0) return 0;
+        v = 0;
+        for (i = 0; i < dlen; i++) {
+            if (dig[i] < '0' || dig[i] > '9') return 0;
+            v = v * 10 + (dig[i] - '0');
+            if (v > INT_MAX) return 0;
+        }
+        *fd_out = (int)v; return 1;
+    }
+}
+/* Lexical symlink resolution (fx58): Darwin realpath() on an
+ * fdesc path resolves /dev/fd/0 to /dev/fd/<basename>, which no
+ * longer matches the fd pattern, so resolve component-wise
+ * with lstat/readlink instead (mirrors Python os.path.realpath):
+ * absolutize against cwd, walk segments ("." dropped, ".."
+ * pops), restart from the target on any symlink component
+ * (relative targets join the link's parent dir). Missing
+ * components pass through lexically. Returns malloc'd path or
+ * NULL on allocation failure, overlong path, or a link loop
+ * (>16 hops -> guard simply does not match). */
+static char *resolve_link_path(const char *p) {
+    char *cur;
+    int hop;
+    if (!p || !*p) return NULL;
+    if (p[0] == '/') {
+        cur = strdup(p);
+    } else {
+        char *wd = getcwd(NULL, 0);
+        size_t n;
+        if (!wd) return NULL;
+        n = strlen(wd) + 1 + strlen(p) + 1;
+        cur = malloc(n);
+        if (cur) snprintf(cur, n, "%s/%s", wd, p);
+        free(wd);
+    }
+    if (!cur) return NULL;
+    for (hop = 0; hop < 16; hop++) {
+        char out[PATH_MAX];
+        size_t olen = 0;
+        const char *s = cur;
+        int restarted = 0;
+        out[0] = 0;
+        while (*s) {
+            const char *e;
+            size_t len, need;
+            while (*s == '/') s++;
+            if (!*s) break;
+            e = s;
+            while (*e && *e != '/') e++;
+            len = (size_t)(e - s);
+            if (len == 1 && s[0] == '.') { s = e; continue; }
+            if (len == 2 && s[0] == '.' && s[1] == '.') {
+                while (olen > 0 && out[olen - 1] != '/') olen--;
+                if (olen > 0) olen--; /* drop the '/' too */
+                out[olen] = 0;
+                s = e; continue;
+            }
+            need = olen + 1 + len;
+            if (need >= sizeof out) { free(cur); return NULL; }
+            out[olen] = '/';
+            memcpy(out + olen + 1, s, len);
+            olen = need;
+            out[olen] = 0;
+            {
+                struct stat lst;
+                if (lstat(out, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+                    char tbuf[PATH_MAX];
+                    ssize_t tn = readlink(out, tbuf, sizeof tbuf - 1);
+                    char *nc;
+                    size_t cap;
+                    if (tn < 0 || (size_t)tn >= sizeof tbuf - 1) {
+                        free(cur); return NULL;
+                    }
+                    tbuf[tn] = 0;
+                    /* parent dir of the link = out minus last seg */
+                    {
+                        char *slash = strrchr(out, '/');
+                        size_t plen = slash ? (size_t)(slash - out) : 0;
+                        size_t tlen = strlen(tbuf), rlen = strlen(e);
+                        int tabs = (tbuf[0] == '/');
+                        cap = (tabs ? tlen : plen + 1 + tlen) + rlen + 1;
+                        nc = malloc(cap);
+                        if (!nc) { free(cur); return NULL; }
+                        if (tabs) {
+                            memcpy(nc, tbuf, tlen);
+                            memcpy(nc + tlen, e, rlen + 1);
+                        } else {
+                            memcpy(nc, out, plen);
+                            nc[plen] = '/';
+                            memcpy(nc + plen + 1, tbuf, tlen);
+                            memcpy(nc + plen + 1 + tlen, e, rlen + 1);
+                        }
+                    }
+                    free(cur);
+                    cur = nc;
+                    restarted = 1;
+                    break;
+                }
+            }
+            s = e;
+        }
+        if (!restarted) return cur;
+    }
+    free(cur);
+    return NULL;
+}
+static int fd_path_fd(const char *p, int *fd_out) {
+    char *rp;
+    if (fd_path_match(p, fd_out)) return 1;
+    rp = resolve_link_path(p);
+    if (!rp) return 0;
+    {
+        int m = fd_path_match(rp, fd_out);
+        free(rp);
+        return m;
+    }
+}
 static int same_file_path(const char *a, const char *b) {
     struct stat sa, sb;
-    if (stdin_fd_path(a)) {
-        if (fstat(0, &sa) != 0 || !S_ISREG(sa.st_mode)) return 0;
+    int afd;
+    if (fd_path_fd(a, &afd)) {
+        if (fstat(afd, &sa) != 0 || !S_ISREG(sa.st_mode)) return 0;
     } else if (stat(a, &sa) != 0) return 0;
     if (stdin_fd_path(b)) {
         if (fstat(0, &sb) != 0 || !S_ISREG(sb.st_mode)) return 0;
