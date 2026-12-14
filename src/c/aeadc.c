@@ -2835,12 +2835,19 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
                         segper, segbs, cmac, comp, ckalg);
 }
 
-/* fx62 (r43crypto P07): Padme padlen (oracle default/negative
- * padding, probed): granularity g = largest power of two <= x/16
- * (x = padstart); padlen rounds x up to a multiple of g. */
+/* fx67 (fx66 residual @200KB): true Padme rule (oracle sweep
+ * 0..4MiB + discriminating x=100000/300000): E=floor(log2 x),
+ * S=floor(log2 E)+1, z=E-S, g=2^z; padlen rounds x up to a
+ * multiple of g (exact multiple -> 0). Replaces fx62 g<=x/16 guess
+ * (2-4x too large at large x). */
 static size_t padme_padlen(size_t x) {
-    size_t g = 1;
-    while (g <= x / 32) g *= 2;
+    if (x < 2) return 0;
+    size_t e = 0;
+    for (size_t t = x; t >>= 1; ) e++;
+    if (!e) return 0;
+    size_t s = 0;
+    for (size_t t = e; t; t >>= 1) s++; /* floor(log2 e)+1 */
+    size_t g = (size_t)1 << (e - s);
     size_t rem = x % g;
     return rem ? g - rem : 0;
 }
@@ -7299,23 +7306,22 @@ static int do_encrypt(int argc, char **argv) {
       else o.block_size = bv < (int64_t)AEAD_MIN_SEG_SIZE
                               ? AEAD_MIN_SEG_SIZE : (uint64_t)bv; }
     if (thr) o.threads = thr_sanitize(thr);
-    /* fx66 (fx65 item3 probe; oracle matrix): absent --padding =
-     * profile-default sentinel (P0: none, 18880 @100B alg-none;
-     * P1-P5: Padme, 19456 @100B alg-none). Explicit `adaptive` =
-     * Padme on every profile (19456 @100B alg-none, all profiles).
-     * Dash forms keep fx62 semantics (PADME sentinel) below. The
-     * sentinel flows to both whole-buffer (enc_precompress) and
-     * streaming (senc_first) padlen via padq. */
+    /* fx66+fx67: absent --padding = profile-default sentinel
+     * (P0: none, 18880 @100B alg-none; P1-P5: Padme, 19456).
+     * Explicit `adaptive` = Padme on every profile. Dash tokens
+     * (-16/-1/-0/-x/...) and the `padme` token = profile-default
+     * (fx67 correcting fx62 universal-Padme dash; oracle P0 dash
+     * 18880). Other non-numeric tokens stay rc1 (documented
+     * divergence class; oracle parser-accepts-anything not mimicked).
+     * Sentinel flows via padq to enc_precompress/senc_first. */
     if (!pad) {
         o.padq = profl == 0 ? 0 : AEAD_PADQ_PADME;
     } else {
-    /* fx62 (r43crypto P07): oracle digit-first padding parser maps
-     * any leading-dash token (-16/-1/-0/-x/...) to its -1 sentinel
-     * = profile-default Padme padding. */
+    int _pdflt = 0;
     { const char *pp = pad;
       while (*pp == ' ' || *pp == '\t' || *pp == '\n' || *pp == '\r') pp++;
-      if (*pp == '-') o.padq = AEAD_PADQ_PADME; }
-    if (o.padq == AEAD_PADQ_PADME) { /* dash form handled above */ }
+      if (*pp == '-') _pdflt = 1; }
+    if (_pdflt || !strcmp(pad, "padme")) o.padq = profl == 0 ? 0 : AEAD_PADQ_PADME;
     else if (!strcmp(pad, "none") || !strcmp(pad, "0")) o.padq = 0;
     else if (!strcmp(pad, "adaptive")) o.padq = AEAD_PADQ_PADME;
     else {

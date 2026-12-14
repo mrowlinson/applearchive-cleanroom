@@ -7,7 +7,7 @@ against the oracle only. v1 scope: profiles 0-5, checksums none+murmur64+
 sha256, segment codecs none+zlib+lzma+lz4+lzfse+lzbitmap+lzraven,
 range-decrypt, id. Encrypt: sealed profiles only (sign-priv required for
 0/2/4); scrypt strength 0; padding absent=profile-default (P0 none, P1-P5
-Padme), adaptive=Padme, none/0/numeric;
+Padme), adaptive=Padme, dash/padme tokens=profile-default, none/0/numeric;
 lzbitmap/lzraven have no encoder in v1.
 """
 
@@ -671,12 +671,16 @@ def enc_ver(key, data, salt):
 
 
 def _padme_padlen(x):
-    # fx62 (r43crypto P07): Padme (oracle default/negative padding,
-    # probed): g = largest power of two <= x/16; padlen = g - x%g
-    # (a full granule at exact multiples).
-    g = 1
-    while g <= x // 32:
-        g *= 2
+    # fx67 (fx66 residual): true Padme -- E=floor(log2 x),
+    # S=floor(log2 E)+1 (= E.bit_length()), z=E-S, g=2^z; padlen
+    # rounds x up to a multiple of g (exact multiple -> 0).
+    # Oracle sweep 0..4MiB + x=100000/300000 discriminators.
+    if x < 2:
+        return 0
+    e = x.bit_length() - 1
+    if not e:
+        return 0
+    g = 1 << (e - e.bit_length())
     rem = x % g
     return g - rem if rem else 0
 
@@ -705,11 +709,12 @@ def _encrypt_validate(profile, alg, checksum, block_size, padding):
         # sentinel (oracle probe1: P0 none, P1-P5 Padme).
         padq = 0 if profile == 0 else "padme"
     elif isinstance(padding, str):
-        # fx62 (P07): any leading-dash string is the oracle -1
-        # sentinel = default Padme padding (CLI passes it through).
-        # fx66: explicit "adaptive" = Padme on every profile.
-        if padding.lstrip(" \t\n\r").startswith("-"):
-            padq = "padme"
+        # fx67: dash strings and "padme" token = profile-default
+        # (P0 none, else Padme; oracle P0 dash/padme 18880 @100B).
+        # fx66: "adaptive" = Padme on every profile. Bogus/other
+        # non-numeric strings stay FmtErr (documented divergence).
+        if padding.lstrip(" \t\n\r").startswith("-") or padding == "padme":
+            padq = 0 if profile == 0 else "padme"
         elif padding == "adaptive":
             padq = "padme"
         elif padding not in ("none", "0"):
@@ -718,7 +723,7 @@ def _encrypt_validate(profile, alg, checksum, block_size, padding):
             padq = 0
     elif isinstance(padding, int):
         if padding < 0:
-            padq = "padme"  # fx62 (P07): negative = oracle default
+            padq = 0 if profile == 0 else "padme"  # fx67: neg = profile-default
         elif padding != 0 and padding < 16:
             raise FmtErr("bad padding (must be 0/none or >= 16)")
         else:
@@ -1501,7 +1506,7 @@ def _encrypt_cmd(a, data):
     # cred loads: missing key file still Invalid), then loads.
     # _encrypt_validate is pure; encrypt_aea re-runs it below.
     _padarg = a.padding
-    if a.padding is not None and a.padding not in ("none", "adaptive") and \
+    if a.padding is not None and a.padding not in ("none", "adaptive", "padme") and \
             not a.padding.lstrip(" \t\n\r").startswith("-"):
         _padarg = parse_size(a.padding)
     _encrypt_validate(a.profile, a.a, a.checksum, parse_size(a.b), _padarg)
