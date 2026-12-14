@@ -25,6 +25,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <pthread.h>
 #include <lzma.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -201,7 +202,7 @@ static volatile sig_atomic_t g_spool_active;
 static const int g_spool_sigs[SPOOL_NSIG] = {SIGINT, SIGTERM, SIGHUP,
                                              SIGPIPE, SIGQUIT};
 static struct sigaction g_spool_old[SPOOL_NSIG];
-static int g_spool_installed[SPOOL_NSIG];
+static volatile sig_atomic_t g_spool_installed[SPOOL_NSIG];
 static int g_spool_on;
 static int g_spool_atexit_on;
 
@@ -231,14 +232,37 @@ static void spool_atexit_cb(void) {
         unlink(g_spool_path);
 }
 
-static void spool_install_cleanup(void) {
+/* Block the handled signals across install/release (and around
+ * mkstemp+arm at the spool sites) so the handler never runs
+ * mid-cleanup or mid-arm: a signal arriving there pends until the
+ * saved mask is restored, then meets the final dispositions (our
+ * handler while armed, the restored old actions after release). */
+static void spool_block_signals(sigset_t *oldmask) {
+    sigset_t set;
     int i;
+    sigemptyset(&set);
+    for (i = 0; i < SPOOL_NSIG; i++)
+        sigaddset(&set, g_spool_sigs[i]);
+    (void)pthread_sigmask(SIG_BLOCK, &set, oldmask);
+}
+
+static void spool_restore_signals(const sigset_t *oldmask) {
+    (void)pthread_sigmask(SIG_SETMASK, oldmask, NULL);
+}
+
+static void spool_install_cleanup(void) {
+    sigset_t oldmask;
+    int i;
+    sigemptyset(&oldmask);
+    spool_block_signals(&oldmask);
     if (!g_spool_atexit_on) {
         g_spool_atexit_on = 1;
         (void)atexit(spool_atexit_cb);
     }
-    if (g_spool_on)
+    if (g_spool_on) {
+        spool_restore_signals(&oldmask);
         return;
+    }
     g_spool_on = 1;
     for (i = 0; i < SPOOL_NSIG; i++) {
         struct sigaction sa;
@@ -249,10 +273,14 @@ static void spool_install_cleanup(void) {
             g_spool_old[i].sa_handler != SIG_IGN)
             g_spool_installed[i] = 1;
     }
+    spool_restore_signals(&oldmask);
 }
 
 static void spool_release(void) {
+    sigset_t oldmask;
     int i;
+    sigemptyset(&oldmask);
+    spool_block_signals(&oldmask);
     if (g_spool_active) {
         unlink(g_spool_path);
         g_spool_active = 0;
@@ -266,6 +294,7 @@ static void spool_release(void) {
         }
         g_spool_on = 0;
     }
+    spool_restore_signals(&oldmask);
 }
 
 static void spool_begin(const char *path) {
@@ -284,6 +313,8 @@ static int spool_stream_input(const char *src, const char *who, char *out,
                               size_t outsz) {
     struct stat st;
     char m[MSG_BUF];
+    char tmpl[CLI_PATHBUF];
+    sigset_t oldmask;
     const char *td;
     int td_err = 0, ifd, ofd;
     if (stat(src, &st) != 0)
@@ -306,9 +337,8 @@ static int spool_stream_input(const char *src, const char *who, char *out,
         td = "/Volumes/NVME/applearchive-cleanroom-ws/tmp";
     if (mkdir_p(td) != 0)
         td_err = errno ? errno : EIO;
-    else if (snprintf(g_spool_path, sizeof g_spool_path,
-                      "%s/aae-cli-in-XXXXXX", td) >=
-             (int)sizeof g_spool_path)
+    else if (snprintf(tmpl, sizeof tmpl, "%s/aae-cli-in-XXXXXX", td) >=
+             (int)sizeof tmpl)
         td_err = ENAMETOOLONG;
     if (td_err) {
         close(ifd);
@@ -317,18 +347,26 @@ static int spool_stream_input(const char *src, const char *who, char *out,
         die_msg(m);
         return -2;
     }
-    g_spool_active = 1;
-    spool_install_cleanup();
-    ofd = mkstemp(g_spool_path);
+    /* mkstemp first (final name in tmpl), then spool_begin copies
+     * it into g_spool_path BEFORE g_spool_active=1 + handler
+     * install; signals blocked across both so a signal in the
+     * window pends until armed (handler unlinks the final name)
+     * instead of dying by default disposition or unlinking the
+     * template name and leaking the created file. */
+    sigemptyset(&oldmask);
+    spool_block_signals(&oldmask);
+    ofd = mkstemp(tmpl);
     if (ofd < 0) {
         int e = errno;
+        spool_restore_signals(&oldmask);
         close(ifd);
-        spool_release();
         snprintf(m, sizeof m, "%s: cannot use TMPDIR %s: %s", who, td,
                  strerror(e));
         die_msg(m);
         return -2;
     }
+    spool_begin(tmpl);
+    spool_restore_signals(&oldmask);
     for (;;) {
         uint8_t buf[65536];
         ssize_t n = read(ifd, buf, sizeof buf);
@@ -2292,6 +2330,7 @@ static int cmd_aea_id(int argc, char **argv) {
         static const uint32_t id_ssz[6] = {128, 0, 160, 0, 160, 0};
         static const uint32_t id_psz[6] = {32, 0, 0, 65, 65, 0};
         const char *td = getenv("TMPDIR");
+        sigset_t oldmask;
         uint8_t buf[65536];
         uint8_t hdr12[12];
         size_t hdr_got = 0;
@@ -2313,17 +2352,22 @@ static int cmd_aea_id(int argc, char **argv) {
         /* Named spool: the consumer reopens it by path, so it cannot
          * be unlinked at create; SIGINT/SIGTERM/SIGHUP/SIGPIPE/SIGQUIT
          * cleanup unlinks it and re-raises (death-by-signal rc
-         * unchanged). */
-        spool_begin(path);
+         * unchanged). mkstemp first (final name in path), then
+         * spool_begin copies it into g_spool_path BEFORE
+         * g_spool_active=1 + handler install; signals blocked
+         * across both (see spool_stream_input). */
+        sigemptyset(&oldmask);
+        spool_block_signals(&oldmask);
         fd = mkstemp(path);
         if (fd < 0) {
             int e = errno;
-            spool_release();
+            spool_restore_signals(&oldmask);
             snprintf(m, sizeof m, "aea-id: cannot use TMPDIR %s: %s", td,
                      strerror(e));
             return die_msg(m);
         }
-        snprintf(g_spool_path, sizeof g_spool_path, "%s", path);
+        spool_begin(path);
+        spool_restore_signals(&oldmask);
         for (;;) {
             ssize_t w = 0;
             unsigned long long chunk;
