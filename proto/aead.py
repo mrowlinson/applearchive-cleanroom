@@ -1121,11 +1121,29 @@ def _auth_from_tokens(tokens):
     return auth
 
 
-def _write_output(path, out):
-    # temp in same dir + os.replace: a failed/partial write never
-    # leaves a truncated file at the target path.
+def _write_output(path, out, _direct=False):
+    # fx49 (r35 D1/D2/D3): decrypt callers pass _direct=True -- the
+    # oracle dec write strategy is IN-PLACE: open dest
+    # O_TRUNC|O_CREAT|O_WRONLY 0666 (follows symlinks, preserves
+    # ino/mode/xattr/nlink; 0444 -> EACCES), write chunked os.write,
+    # on failure the partial bytes stay at dest (no unlink, no temp
+    # ever exists to orphan). Encrypt caller keeps the legacy
+    # temp+replace below (oracle enc renames too, fx49 Step0 probe).
     if path is None:
         sys.stdout.buffer.write(out)
+        return
+    if _direct:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
+        try:
+            _mv = memoryview(out)
+            _off = 0
+            while _off < len(_mv):
+                _n = os.write(fd, _mv[_off:_off + 1048576])
+                if _n <= 0:
+                    raise OSError("short write")
+                _off += _n
+        finally:
+            os.close(fd)
         return
     # Existing non-regular, non-link targets (/dev/null chrdev, fifo):
     # cannot mkstemp beside them nor os.replace onto them. Write
@@ -1315,7 +1333,7 @@ def _decrypt_cmd(a, blob):
     # in main's _read_input wrapper instead.
     if a.o is not None:
         try:
-            _write_output(a.o, b"")
+            _write_output(a.o, b"", _direct=True)
         except (OSError, ValueError):
             pass
     symkey, pw, recip, spub, pw_origin = load_key_args(
@@ -1324,14 +1342,14 @@ def _decrypt_cmd(a, blob):
         # bed Q3 (aeadc.c do_decrypt): bare 'Decryption' (no prefix/NL),
         # rc1, and an empty output file is created.
         try:
-            _write_output(a.o, b"")
+            _write_output(a.o, b"", _direct=True)
         except (OSError, ValueError):
             pass
         sys.stderr.write("Decryption")
         return 1
     out = decrypt_aea(blob, symkey, recip, pw, spub,
                       a.range_offset, a.range_size, pw_origin=pw_origin)
-    _write_output(a.o, out)
+    _write_output(a.o, out, _direct=True)
     return 0
 
 
@@ -1411,7 +1429,7 @@ def main(argv):
             # OSError never reaches here, so no file is created.
             if a.cmd == "decrypt" and a.o is not None:
                 try:
-                    _write_output(a.o, b"")
+                    _write_output(a.o, b"", _direct=True)
                 except (OSError, ValueError):
                     pass
             raise

@@ -7,6 +7,7 @@
 #include <compression.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <lzma.h>
 #include <pthread.h>
@@ -4527,10 +4528,11 @@ static size_t segwin_slots_for(size_t bs, int nnt) {
  * the reverse nmac pass by seeking the meta spool backwards and
  * pwrites cluster headers, then pwrites prologue/pad and renames
  * on success. Decrypt streams
- * cluster by cluster into the same temp+rename shape. The output
- * file therefore appears/replaces only on the success path, exactly
- * as when write_all ran only after a whole-buffer success (an
- * existing output file is untouched on failure). Stdin input is
+ * cluster by cluster direct to the dest fd (fx49 in-place: opened
+ * O_TRUNC at the fx41 creation point; validated prefix/partial
+ * bytes stay at dest on failure, oracle shape). Encrypt keeps the
+ * temp+rename shape above (oracle enc renames too, fx49 Step0).
+ * Stdin input is
  * spooled to a $TMPDIR temp file (unlinked after use); regular-file
  * input streams in place and never touches $TMPDIR. Segment work
  * runs on the P4 windowed pool above when --threads resolves >1
@@ -4544,8 +4546,10 @@ static int stream_eligible(const char *in, const char *outp) {
     struct stat so;
     int have_out = 0;
     if (!outp) return 0;
-    if (lstat(outp, &so) == 0 && S_ISLNK(so.st_mode)) return 0;
-    /* temp+rename needs a writable output directory and a regular
+    /* fx49: symlink dest is eligible -- streaming dec opens the dest
+     * directly (O_TRUNC follows the link, oracle in-place shape);
+     * the old hybrid diverted links to the whole-buffer path.
+     * temp+rename needs a writable output directory and a regular
      * (or not-yet-existing) target: /dev/null-style outputs and
      * files in unwritable dirs keep the write-through path. */
     have_out = stat(outp, &so) == 0;
@@ -4622,6 +4626,19 @@ static int temp_close_unlink(FILE *f, char *p) {
     int rc = f ? fclose(f) : 0;
     if (p) { unlink(p); free(p); }
     return rc;
+}
+/* fx49 (r35 D1/D2/D3): oracle -o write strategy is IN-PLACE -- dest
+ * opened O_TRUNC|O_CREAT (follows symlinks, preserves ino/mode/xattr/
+ * nlink; readonly dest fails EACCES). Streaming dec writes direct to
+ * this fd (opened at the fx41 creation point in do_decrypt); partial
+ * bytes stay at dest on failure, no dest-dir temp ever exists. */
+static FILE *open_out_direct(const char *outp) {
+    int fd = open(outp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return NULL;
+    FILE *f = fdopen(fd, "wb"); /* dec outf: write/truncate/seek only */
+    if (!f) { close(fd); return NULL; }
+    (void)setvbuf(f, NULL, _IOFBF, 1 << 20);
+    return f;
 }
 /* A7-07: rename replaces the destination inode (fresh temp mode
  * 0666&~umask), discarding an existing output's mode -- unlike the
@@ -5655,10 +5672,10 @@ static void sdec_fmsg(const sdec_slot *s, char out[256]) {
 
 /* Streaming decrypt: mirrors aead_decrypt step-for-step (same
  * checks/messages/order) reading the blob from FILE. Plaintext
- * streams to the output-dir temp; range slicing applies per segment
+ * streams direct to the dest fd (fx49); range slicing applies per segment
  * (every segment up to the one reaching orig is still decrypted and
  * checksum-verified, exactly as the whole-buffer path verifies
- * before slicing). Rename on success only. */
+ * before slicing). Validated prefix stays at dest on failure. */
 static int sdec_hdr_key(FILE *blobf, const char *inname,
                         const aead_dec_opt *o, uint8_t **auth_out,
                         size_t *prologue_end_out, uint8_t *cmac_cur_out,
@@ -5812,18 +5829,20 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
 }
 
 static int sdec_window(const aead_dec_opt *o, char comp, uint32_t bs_dec,
-                       KD kd, int ckalg, const char *outp, char *odir,
-                       uint64_t orig, FILE **outf_out, char **outpath_t_out,
+                       KD kd, int ckalg, const char *outp, FILE *pre_outf,
+                       uint64_t orig, FILE **outf_out,
                        uint64_t *rstart_out, uint64_t *rend_out,
                        segwin **win_out, sdec_job **wjob_out,
                        size_t *nw_slots_out) {
-    FILE *outf = NULL; char *outpath_t = NULL;
+    FILE *outf = NULL;
     segwin *win = NULL; sdec_job *wjob = NULL; size_t nw_slots = 0;
     uint64_t rstart, rend;
     range_bounds(orig, o->has_range_off, o->range_off,
                  o->has_range_size, o->range_size, &rstart, &rend);
-    outf = mk_temp(odir, ".aae-out-", &outpath_t, 1);
-    *outf_out = outf; *outpath_t_out = outpath_t;
+    /* fx49: direct dest fd (pre-opened at the fx41 point when the
+     * caller holds one; else opened here -- stdout-spool path). */
+    outf = pre_outf ? pre_outf : open_out_direct(outp);
+    *outf_out = outf;
     if (!outf) { fail("cannot open %s", outp); return -1; }
     /* windowed pool for per-segment decrypt when threads>1.
      * Slot cdata buffers are bs_dec-sized; clusters whose needed
@@ -6104,12 +6123,12 @@ static int sdec_clusters(FILE *blobf, const char *outp,
                          int ckalg, uint64_t orig, uint64_t arc,
                          uint8_t *padkey, uint8_t *cmac_cur, KD kd,
                          uint64_t rstart, uint64_t rend, FILE *outf,
-                         char *outpath_t, char *odir, uint8_t *auth,
+                         uint8_t *auth,
                          uint8_t *shs_enc_buf, uint8_t *sms_buf,
                          uint8_t *cdata_buf, size_t cdata_cap, segwin *win,
                          sdec_job *wjob, size_t nw_slots, int has_range) {
     int sdec_rc = -1;
-    int wfail = 0; /* fx46 D5: output write failed; keep partial temp */
+    int wfail = 0; /* fx46 D5: output write failed; keep partial (fx49: in-place) */
     int prefix_ok = 0; /* D2: validated clusters in outf may be emitted */
     {
         size_t shsz = 8 + CSZ[ckalg];
@@ -6170,15 +6189,11 @@ static int sdec_clusters(FILE *blobf, const char *outp,
                     bad |= fclose(outf) != 0;
                     outf = NULL;
                     if (bad) {
-                        wfail = 1; /* fx46 D5: keep partial temp at sdec_out */
+                        wfail = 1; /* fx46 D5: keep partial at dest (sdec_out) */
                         fail("%s", DEC_WFAIL_STANZA); goto sdec_out;
                     }
                 }
-                preserve_out_mode(outpath_t, outp); /* A7-07 */
-                if (rename(outpath_t, outp)) {
-                    fail("cannot write %s", outp); goto sdec_out;
-                }
-                free(outpath_t); outpath_t = NULL;
+                /* fx49: dest fd is the file itself; close delivers. */
                 sdec_rc = 0; goto sdec_out;
             }
             memcpy(cmac_cur, nmacb, 32); ci++;
@@ -6201,46 +6216,38 @@ sdec_out:
         }
         free(wjob);
     }
-    /* D2: deliver the validated-cluster prefix (rename temp onto
-     * outp, as the success path does) and report -3 so stdout
-     * callers cat it before failing. Any step failing discards. */
+    /* D2: the validated prefix is already truncated in-place at
+     * outp (fx49: no rename step); report -3 so stdout callers cat
+     * it before failing. Close failure falls through to -1. */
     if (sdec_rc == -1 && prefix_ok && outf) {
         int bad = fflush(outf) != 0;
         bad |= fclose(outf) != 0;
         outf = NULL;
-        if (!bad) {
-            preserve_out_mode(outpath_t, outp); /* A7-07 */
-            if (rename(outpath_t, outp) == 0) {
-                free(outpath_t); outpath_t = NULL;
-                sdec_rc = -3;
-            }
-        }
+        if (!bad) sdec_rc = -3;
     }
-    /* fx46 D5: on output write failure the oracle keeps the partial
-     * bytes written so far at the destination (temp renamed into
-     * place as-is, no quantum truncation). Flush/close errors here
-     * are expected under the failing limit and ignored; -3 lets the
-     * stdout-spool caller cat the partial before reporting. */
-    if (sdec_rc == -1 && wfail && outpath_t) {
+    /* fx46 D5 (fx49 shape): on output write failure the oracle keeps
+     * the partial bytes written so far at the destination -- now
+     * natural, they were written direct with no quantum truncation.
+     * Flush/close errors here are expected under the failing limit
+     * and ignored; -3 lets the stdout-spool caller cat the partial
+     * before reporting. */
+    if (sdec_rc == -1 && wfail) {
         if (outf) { (void)fflush(outf); (void)fclose(outf); outf = NULL; }
-        preserve_out_mode(outpath_t, outp); /* A7-07 */
-        if (rename(outpath_t, outp) == 0) {
-            free(outpath_t); outpath_t = NULL;
-            sdec_rc = -3;
-        }
+        sdec_rc = -3;
     }
-    if (outf) temp_close_unlink(outf, outpath_t);
-    else if (outpath_t) { unlink(outpath_t); free(outpath_t); }
-    free(auth); free(odir);
+    /* fx49: plain failure leaves whatever validated bytes were
+     * written (quantum-truncated above when prefix_ok); the dest
+     * fd is closed, never unlinked/renamed. */
+    if (outf) { (void)fclose(outf); outf = NULL; }
+    free(auth);
     free(shs_enc_buf); free(sms_buf); free(cdata_buf);
     return sdec_rc;
 }
 
 static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
-                     const aead_dec_opt *o) {
+                     const aead_dec_opt *o, FILE *pre_outf) {
     int sdec_rc = -1;
-    char *odir = NULL, *outpath_t = NULL;
-    FILE *outf = NULL;
+    FILE *outf = NULL; /* fx49: pre_outf owned here once passed in */
     uint8_t *auth = NULL;
     uint8_t *shs_enc_buf = NULL, *sms_buf = NULL, *cdata_buf = NULL;
     size_t cdata_cap = 0;
@@ -6260,8 +6267,6 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
                           &kd, &orig, &arc, &segper, &bs_dec, &comp, &ckalg,
                           padkey, &blen);
     if (rc) goto sdec_out;
-    odir = dir_of(outp);
-    if (!odir) { fail("out of memory"); goto sdec_out; }
     if (orig == 0) {
         if (arc > prologue_end) {
             if (blen < arc) { fail("Decryption failed"); goto sdec_out; } /* D2 */
@@ -6270,7 +6275,10 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
                 fail("padding auth failed"); goto sdec_out;
             }
         }
-        outf = mk_temp(odir, ".aae-out-", &outpath_t, 1);
+        /* fx49: empty plaintext -- the dest fd (already O_TRUNC 0B)
+         * is the deliverable; close it, no temp/rename. */
+        outf = pre_outf ? pre_outf : open_out_direct(outp);
+        pre_outf = NULL;
         if (!outf) { fail("cannot open %s", outp); goto sdec_out; }
         {   /* A7-08: fclose exactly once, always */
             int bad = fflush(outf) != 0;
@@ -6278,19 +6286,14 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
             outf = NULL;
             if (bad) { fail("cannot write %s", outp); goto sdec_out; }
         }
-        preserve_out_mode(outpath_t, outp); /* A7-07 */
-        if (rename(outpath_t, outp)) {
-            fail("cannot write %s", outp); goto sdec_out;
-        }
-        free(outpath_t); outpath_t = NULL;
         sdec_rc = 0; goto sdec_out;
     }
-    rc = sdec_window(o, comp, bs_dec, kd, ckalg, outp, odir, orig, &outf,
-                     &outpath_t, &rstart, &rend, &win, &wjob, &nw_slots);
+    rc = sdec_window(o, comp, bs_dec, kd, ckalg, outp, pre_outf, orig, &outf,
+                     &rstart, &rend, &win, &wjob, &nw_slots);
     if (rc) goto sdec_out;
     return sdec_clusters(blobf, outp, blen, segper, bs_dec, comp,
                          ckalg, orig, arc, padkey, cmac_cur, kd, rstart, rend,
-                         outf, outpath_t, odir, auth, shs_enc_buf, sms_buf,
+                         outf, auth, shs_enc_buf, sms_buf,
                          cdata_buf, cdata_cap, win, wjob, nw_slots,
                          o->has_range_off || o->has_range_size);
 sdec_out:
@@ -6303,9 +6306,12 @@ sdec_out:
         }
         free(wjob);
     }
-    if (outf) temp_close_unlink(outf, outpath_t);
-    else if (outpath_t) { unlink(outpath_t); free(outpath_t); }
-    free(auth); free(odir);
+    /* fx49: close the dest fd only -- never unlink (partial/prefix
+     * bytes at dest are the oracle shape). pre_outf covers the
+     * hdr-key-fail exit where outf was never assigned. */
+    if (outf) { (void)fclose(outf); outf = NULL; }
+    else if (pre_outf) { (void)fclose(pre_outf); pre_outf = NULL; }
+    free(auth);
     free(shs_enc_buf); free(sms_buf); free(cdata_buf);
     return sdec_rc;
 }
@@ -6358,7 +6364,7 @@ static int stream_stdout_run(FILE *inf, const char *inname,
 }
 static int run_sdec(FILE *inf, const char *inname, const char *outp,
                     const void *opt) {
-    return s_decrypt(inf, inname, outp, (const aead_dec_opt *)opt);
+    return s_decrypt(inf, inname, outp, (const aead_dec_opt *)opt, NULL);
 }
 static int run_senc(FILE *inf, const char *inname, const char *outp,
                     const void *opt) {
@@ -6553,8 +6559,24 @@ static int do_decrypt(int argc, char **argv) {
      * before cred loads/header parse. Every later dec failure
      * (cred, unlock, header) leaves a 0B output; bad-CLI and
      * missing-input leave none. Stdin sniff rejects never reach
-     * here: acquire_input creates -o at its -3 return instead. */
-    if (outp) { FILE *of = fopen(outp, "wb"); if (of) fclose(of); }
+     * here: acquire_input creates -o at its -3 return instead.
+     * fx49 (r35 D1): this creation point now OPENs the dest fd held
+     * for the streaming write (O_TRUNC|O_CREAT, follows symlinks).
+     * Streaming-input (inf) + open failure (e.g. 0444 dest) aborts
+     * rc1 here with dest intact -- oracle stream-creation point.
+     * Whole-buffer (blob) keeps the old deferral: decrypt errors
+     * win, write_all reports cannot-open at write time. */
+    FILE *fx49_out = NULL;
+    if (outp) {
+        fx49_out = open_out_direct(outp);
+        if (!fx49_out && inf) {
+            fail("cannot open %s", outp);
+            fprintf(stderr, "aead: %s\n", aead_err);
+            free(pwstdin_buf); free(blob);
+            close_input_stream(inf);
+            return 1;
+        }
+    }
     /* Decrypt streams whenever the input is seekable/spooled
      * (inf set, via acquire_input); otherwise the whole-buffer
      * path below runs on the acquired blob. */
@@ -6630,8 +6652,9 @@ static int do_decrypt(int argc, char **argv) {
     if (thr) o.threads = thr_sanitize(thr);
     int done_stream = 0; int drc = 0;
     if (inf) { /* seekable/spooled input: always stream (above) */
-        int v = outp ? (s_decrypt(inf, inname, outp, &o) ? -1 : 0)
+        int v = outp ? (s_decrypt(inf, inname, outp, &o, fx49_out) ? -1 : 0)
                      : sdec_stdout(inf, inname, &o);
+        fx49_out = NULL; /* fx49: s_decrypt owns/closes the dest fd */
         if (v == -1) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
         done_stream = (v == 0);
         if (v == -2) { /* stdout temp failed before reading: legacy */
@@ -6671,6 +6694,7 @@ derr:
     goto ddone;
 ddone:
     g_pw_bytes = NULL; g_pw_len = 0; g_pw_origin = PW_ORIGIN_ARGV;
+    if (fx49_out) fclose(fx49_out); /* fx49: unconsumed (blob path) */
     free(blob); free(sk); free(kvb); free(pwbuf); free(rpl); free(spl);
     close_input_stream(inf);
     return drc;
