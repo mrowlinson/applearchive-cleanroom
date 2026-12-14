@@ -19,9 +19,11 @@ Env:
   TMPDIR      scratch root (MUST be NVME, never /tmp or repo tmp/)
 Exit: 0 ok; 1 operation failure; 2 usage/harness/UNSUPPORTED.
 """
+import fcntl
 import hashlib
 import os
 import platform
+import stat
 import struct
 import subprocess
 import sys
@@ -301,6 +303,117 @@ def cmd_aea_decrypt(argv):
     return 2
 
 
+# Prologue sizes mirror proto/aead.py SIG_SIZE/PUB_SIZE; tail 144 =
+# 32+32+48+32 (proto _prologue_len). C fx17 bounded-spool limits and
+# the direct /dev/stdin path use the same need (src/c/cli.c cmd_aea_id).
+_ID_SIG = (128, 0, 160, 0, 160, 0)
+_ID_PUB = (32, 0, 0, 65, 65, 0)
+_ID_SPOOL_CAP = 1 << 30  # mirror C: hostile stdin cannot fill TMPDIR
+
+
+def _id_prologue_need(hdr):
+    """Prologue bytes aea-id needs. 12 when the header alone decides
+    (short/bad magic/bad profile); else the full prologue length."""
+    if len(hdr) < 12 or hdr[:4] != b"AEA1":
+        return 12
+    prof = hdr[4] | (hdr[5] << 8) | (hdr[6] << 16)
+    if prof > 5:
+        return 12
+    (asz,) = struct.unpack("<I", hdr[8:12])
+    return 12 + asz + _ID_SIG[prof] + _ID_PUB[prof] + 144
+
+
+def _read_upto(fd, want):
+    """Raw os.read loop: up to want bytes, short at EOF. No buffering
+    past the bytes consumed (the rest of fd stays untouched)."""
+    buf = bytearray()
+    while len(buf) < want:
+        chunk = os.read(fd, min(65536, want - len(buf)))
+        if not chunk:
+            break
+        buf += chunk
+    return bytes(buf)
+
+
+def _aea_id_direct(py, ae):
+    # REG/FIFO/CHR stdin (mirror C fx17): stream only the prologue to
+    # proto id over a pipe -- no spool, no TMPDIR touch, no EOF wait,
+    # so a held-open writer exits rc0 as soon as the prologue is in.
+    proc = subprocess.Popen([py, ae, "id", "-i", "/dev/stdin"],
+                            stdin=subprocess.PIPE)
+    try:
+        hdr = _read_upto(0, 12)
+        proc.stdin.write(hdr)
+        need = _id_prologue_need(hdr)
+        got = len(hdr)
+        while got < need:
+            chunk = os.read(0, min(65536, need - got))
+            if not chunk:
+                break
+            proc.stdin.write(chunk)
+            got += len(chunk)
+    except OSError:
+        pass  # read/write error: proto verdict on the partial input
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+    return proc.wait()
+
+
+def _aea_id_spooled(py, ae):
+    # SOCK/other stdin (mirror C fx17 bounded spool): spool only the
+    # prologue need (header-bounded), never to EOF; a held-open
+    # socket returns rc0 right after the prologue lands.
+    import tempfile
+    td = os.environ.get("TMPDIR") or os.path.join(_NVME, "tmp")
+    try:
+        os.makedirs(td, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(suffix=".aea", dir=td)
+    except OSError as e:
+        return _die("aea-id: cannot use TMPDIR %s: %s" % (td, e))
+
+    def _drop():
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+    try:
+        hdr = _read_upto(0, 12)
+    except OSError:
+        os.close(fd)
+        _drop()
+        return _die("aea-id: stdin read failed")
+    need = _id_prologue_need(hdr)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            buf, total = hdr, 0
+            while buf:
+                if total + len(buf) > need:
+                    buf = buf[:need - total]
+                total += len(buf)
+                if total > _ID_SPOOL_CAP:
+                    _drop()
+                    return _die("aea-id: stdin spool too large")
+                f.write(buf)
+                if total >= need:
+                    break
+                try:
+                    buf = os.read(0, min(65536, need - total))
+                except OSError:
+                    _drop()
+                    return _die("aea-id: stdin read failed")
+    except OSError:
+        _drop()
+        return _die("aea-id: stdin spool failed")
+    try:
+        return subprocess.run([py, ae, "id", "-i", tmp]).returncode
+    finally:
+        _drop()
+
+
 def cmd_aea_id(argv):
     if len(argv) != 1:
         return _die("usage: aae-cli aea-id IN")
@@ -310,24 +423,21 @@ def cmd_aea_id(argv):
     if src != "-" and not os.path.exists(src):
         return _die("missing: %s" % src)
     if src == "-":
-        import tempfile
-        data = sys.stdin.buffer.read()
-        td = os.environ.get("TMPDIR") or os.path.join(_NVME, "tmp")
+        # Mirror C fx17 stdin classification: readable REG/FIFO/CHR
+        # goes direct (no spool, no EOF wait, unwritable TMPDIR is
+        # irrelevant); anything else (socket/dir/closed/write-only)
+        # takes the header-bounded spool above.
         try:
-            os.makedirs(td, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(suffix=".aea", dir=td)
-        except OSError as e:
-            return _die("aea-id: cannot use TMPDIR %s: %s" % (td, e))
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            rc = subprocess.run([py, ae, "id", "-i", tmp]).returncode
-        finally:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-        return rc
+            st = os.fstat(0)
+            acc = fcntl.fcntl(0, fcntl.F_GETFL) & os.O_ACCMODE
+            direct = acc != os.O_WRONLY and (
+                stat.S_ISREG(st.st_mode) or stat.S_ISFIFO(st.st_mode)
+                or stat.S_ISCHR(st.st_mode))
+        except OSError:
+            direct = False
+        if direct:
+            return _aea_id_direct(py, ae)
+        return _aea_id_spooled(py, ae)
     os.execv(py, [py, ae, "id", "-i", src])
     return 2
 

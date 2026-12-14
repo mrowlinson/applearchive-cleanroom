@@ -60,7 +60,7 @@ for s in 0 1 2 16 62 63 64 65 100 124 125 126 127 128 129 200 255 256 257 300 38
   ZCELL "$s"
 done
 echo "== documented gap: zeros-N>820 (oracle compresses, impl stored-guess) =="
-for s in 821 1077 1500 524288; do
+for s in 821 1077 1500 524288 1048576; do # 1048576: fx29 C12 stored frame-split (frames=2)
   head -c "$s" /dev/zero > "$WORK/u$s.bin" 2>/dev/null || { echo "FAIL u$s input"; FAIL=1; continue; }
   [ "$(sz "$WORK/u$s.bin")" -eq "$s" ] || { echo "FAIL u$s input-size"; FAIL=1; continue; }
   "$CT" -encode -a lzraven -i "$WORK/u$s.bin" -o "$WORK/u$s.ora.rav" 2>/dev/null || { echo "FAIL u$s oracle rc"; FAIL=1; continue; }
@@ -103,6 +103,19 @@ else
     echo "GAP-DOCUMENTED rep: impl valid-stored, oracle-divergent (general grammar out of scope)"; GAP=$((GAP+1))
   else echo "FAIL rep: impl output not even frame-valid"; FAIL=1; fi
 fi
+echo "== documented gap: patterned 1MiB (fx29 C12 stored frame-split) =="
+# payload >=1MiB used to hard-rc1 (single-frame F3 overflow); now rc0
+# multi-frame stored-guess, still oracle-divergent bytes (declared).
+python3 -c "import sys;open(sys.argv[1],'wb').write((b'PatternedABCD1234!'*60000)[:1048576])" "$WORK/pat1m.bin" || { echo "FAIL pat1m input" >&2; exit 2; }
+"$CT" -encode -a lzraven -i "$WORK/pat1m.bin" -o "$WORK/pat1m.ora.rav" 2>/dev/null || { echo "FAIL pat1m oracle rc"; FAIL=1; }
+python3 "$LZ" --raw "$WORK/pat1m.bin" "$WORK/pat1m.got.rav" 2>"$WORK/pat1m.err" || { echo "FAIL pat1m impl rc: $(head -1 "$WORK/pat1m.err")"; FAIL=1; }
+if [ -f "$WORK/pat1m.got.rav" ]; then
+  if cmp -s "$WORK/pat1m.got.rav" "$WORK/pat1m.ora.rav"; then
+    echo "FAIL pat1m: unexpectedly identical (gap closed? update battery)"; FAIL=1
+  elif python3 "$ROOT/src/ravframe.py" "$WORK/pat1m.got.rav" 1048576 >/dev/null 2>&1; then
+    echo "GAP-DOCUMENTED pat1m: impl rc0 frame-split stored, oracle-divergent (C12)"; GAP=$((GAP+1))
+  else echo "FAIL pat1m: impl output not frame-valid"; FAIL=1; fi
+fi
 echo "== end to end (encode.py --alg lzraven vs aa) =="
 . "$HERE/lib-cell.sh"
 . "$HERE/builders-lzbitmap.sh"
@@ -121,6 +134,20 @@ E2E() { # tag [block]
 }
 E2E e2e4m
 E2E e2e1k 1k
+# fx29 C12 aar leg: 1MiB patterned file at default block (4m) -- inner
+# >=1MiB used to escape rc1; now rc0 (stored-split inside the block,
+# outer 15/16 store). Bytes diverge from oracle (declared gap); the
+# oracle must still extract it back byte-identically.
+mkdir -p "$WORK/in-pat1m"; cp "$WORK/pat1m.bin" "$WORK/in-pat1m/f.bin" || { echo "FAIL pat1m-aar cp" >&2; exit 2; }
+fix "$WORK/in-pat1m"
+AAE_RUN "$ENC" "$WORK/in-pat1m" "$WORK/pat1m.got.aar" --alg lzraven 2>"$WORK/pat1m-aar.err" || { echo "FAIL pat1m-aar impl rc: $(head -1 "$WORK/pat1m-aar.err")"; FAIL=1; }
+if [ -f "$WORK/pat1m.got.aar" ]; then
+  rm -rf "$WORK/rt-pat1m"; mkdir -p "$WORK/rt-pat1m"
+  "$AA" extract -i "$WORK/pat1m.got.aar" -d "$WORK/rt-pat1m" 2>>"$WORK/pat1m-aar.err" || { echo "FAIL pat1m-aar oracle extract rc"; FAIL=1; }
+  if cmp -s "$WORK/pat1m.bin" "$WORK/rt-pat1m/f.bin"; then
+    echo "GAP-DOCUMENTED pat1m-aar: impl rc0 default-block, oracle roundtrip ok (C12)"; GAP=$((GAP+1))
+  else echo "FAIL pat1m-aar: oracle roundtrip bytes differ"; FAIL=1; fi
+fi
 [ -n "${RECORD:-}" ] && { mv "$PINS.new" "$PINS" || { echo "FAIL RECORD mv $PINS" >&2; exit 1; }; } && echo "RECORDED $PINS" # RECORD-mv fail-checked
 echo "== $WORK (gaps-documented=$GAP) =="
 [ "$FAIL" -eq 0 ] && echo "LZRAVEN-GREEN gaps-documented=$GAP (A24-29: labeled, header never-claimed-clean; exit contract FAIL-only preserved)" || echo LZRAVEN-RED
