@@ -1387,6 +1387,7 @@ typedef struct {
     int32_t memo_len[4];
     int32_t memo_pos1;
     int memo_mask;
+    uint32_t lad_gen;
     /* fx70 veto bitset: bit (q-fs) set iff current back[q] token
      * has len>=8 and its prev < current sweep pos.  Improving
      * relaxes clear the bit (back replaced) and, for len>=8,
@@ -1483,6 +1484,32 @@ static inline double rv_lad_v(const RvLad *o, int v) {
     if (v <= 73) return o->r1[13] + o->r2[v - 58];
     if (v <= 329) return o->r1[14] + o->e14[(v - 74) >> 4] + o->r2[(v - 74) & 15];
     return o->r1[15];
+}
+/* fx77 ladcache: rv_lad_pre2/rv_lad_pre results memoised per
+ * frozen-model generation (cx.lad_gen bumped at each chunk
+ * refresh and per rv_dp_parse).  Cached entries computed with
+ * vmax_cached>=vmax cover every entry rv_lad_v(vmax) reads
+ * (rv_lad_pre2 fills supersets), so results are identical. */
+static _Thread_local RvLad rv_ladcache_mat[7][4];
+static _Thread_local int16_t rv_ladcache_mat_vmax[7][4];
+static _Thread_local uint32_t rv_ladcache_mat_gen[7][4];
+static _Thread_local RvLad rv_ladcache_rep[4];
+static _Thread_local uint32_t rv_ladcache_rep_gen[4];
+static _Thread_local uint32_t rv_ladcache_next_gen;
+static inline const RvLad *rv_lad_mat(RvDpCtx *cx, const RvModel *fm, int cc, int ps, int vmax) {
+    if (rv_ladcache_mat_gen[cc][ps] != cx->lad_gen || rv_ladcache_mat_vmax[cc][ps] < vmax) {
+        rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10, fm->mat_e14, fm->mat_r2[ps], &rv_ladcache_mat[cc][ps], vmax);
+        rv_ladcache_mat_gen[cc][ps] = cx->lad_gen;
+        rv_ladcache_mat_vmax[cc][ps] = (int16_t)vmax;
+    }
+    return &rv_ladcache_mat[cc][ps];
+}
+static inline const RvLad *rv_lad_rep(RvDpCtx *cx, const RvModel *fm, int ps) {
+    if (rv_ladcache_rep_gen[ps] != cx->lad_gen) {
+        rv_lad_pre(fm->rep_r1[ps], fm->rep_e10, fm->rep_e14, fm->rep_r2[ps], &rv_ladcache_rep[ps]);
+        rv_ladcache_rep_gen[ps] = cx->lad_gen;
+    }
+    return &rv_ladcache_rep[ps];
 }
 /* rv_relax specialized for match tokens of a given length with
  * the dp[pos] base hoisted by the caller (fx71 all-lengths
@@ -1587,9 +1614,7 @@ static void rv_composite74(RvDpCtx *cx, const uint8_t *d, int32_t pos,
             rc += rv_symcost(fm->cmd[stc], 8) + rv_symcost(fm->rep_short[ps], c - 2);
         } else {
             rt.cmd = 12;
-            rc += rv_symcost(fm->cmd[stc], 12) +
-                  rv_ladder_cost(fm->rep_r1[ps], fm->rep_e10, fm->rep_e14,
-                                 fm->rep_r2[ps], c - 18);
+            rc += rv_symcost(fm->cmd[stc], 12) + rv_lad_v(rv_lad_rep(cx, fm, ps), c - 18);
         }
         cost += rc;
         int32_t np = q + c;
@@ -1665,7 +1690,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
     /* rep matches: every length 2..min(len,64) plus len itself. */
     {
         double repRS[16];
-        RvLad repLad;
+        const RvLad *repLad;
         int rep_rs_ready = 0, rep_lad_ready = 0;
         int use_memo = (cx->memo_pos1 == pos - 1);
         int memo_mask = 0;
@@ -1702,24 +1727,20 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                         repRS[si] = rv_symcost(fm->rep_short[ps], si);
                     rep_rs_ready = 1;
                 }
-                if (l > 17 && !rep_lad_ready) {
-                    rv_lad_pre(fm->rep_r1[ps], fm->rep_e10,
-                               fm->rep_e14, fm->rep_r2[ps], &repLad);
-                    rep_lad_ready = 1;
-                }
+                if (l > 17 && !rep_lad_ready) { repLad = rv_lad_rep(cx, fm, ps); rep_lad_ready = 1; }
                 double base = cx->dp[pos - cx->fs];
                 int llmax = l < 64 ? l : 64;
                 for (int ll = 2; ll <= llmax; ll++) {
                     double c; uint8_t cmd;
                     if (ll <= 17) { cmd = (uint8_t)(8 + idx); c = cshort + repRS[ll - 2]; }
-                    else { cmd = (uint8_t)(12 + idx); c = clong + rv_lad_v(&repLad, ll - 18); }
+                    else { cmd = (uint8_t)(12 + idx); c = clong + rv_lad_v(repLad, ll - 18); }
                     int imp = rv_relax_len(cx, pos, base, reps, st, RV_REP, cmd, (uint8_t)idx, dist, ll, c);
                     if (ll == l && l >= 64 && l > cx->commit_len) {
                         cx->commit_len = l; cx->commit_imp = imp;
                     }
                 }
                 if (l > 64) {
-                    double c = clong + rv_lad_v(&repLad, l - 18);
+                    double c = clong + rv_lad_v(repLad, l - 18);
                     int imp = rv_relax_len(cx, pos, base, reps, st, RV_REP, (uint8_t)(12 + idx), (uint8_t)idx, dist, l, c);
                     if (l >= 64 && l > cx->commit_len) {
                         cx->commit_len = l; cx->commit_imp = imp;
@@ -1754,11 +1775,9 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                        (cc >= 1 ? (double)(kk - 2) : 0.0);
             double base = cx->dp[pos - cx->fs];
             if (l <= 11) {
+                const RvLad *ladp = rv_lad_mat(cx, fm, cc, ps, l - 2);
                 for (int ll = 2; ll <= l; ll++) {
-                    double c = c0 + rv_ladder_cost(fm->mat_r1[cc][ps],
-                                      fm->mat_e10,
-                                      fm->mat_e14,
-                                      fm->mat_r2[ps], ll - 2);
+                    double c = c0 + rv_lad_v(ladp, ll - 2);
                     int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, gw, ll, c);
                     if (ll == l && l >= 10) { RvTok ft74; ft74.dist = gw; ft74.len = ll; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                     if (ll == l && l >= 64 && l > cx->commit_len) {
@@ -1766,12 +1785,10 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                     }
                 }
             } else {
-                RvLad lad;
-                rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10,
-                           fm->mat_e14, fm->mat_r2[ps], &lad, (l > 64 ? l - 2 : (l < 64 ? l : 64) - 2));
+                const RvLad *ladp = rv_lad_mat(cx, fm, cc, ps, (l > 64 ? l - 2 : (l < 64 ? l : 64) - 2));
                 int llmax = l < 64 ? l : 64;
                 for (int ll = 2; ll <= llmax; ll++) {
-                    double c = c0 + rv_lad_v(&lad, ll - 2);
+                    double c = c0 + rv_lad_v(ladp, ll - 2);
                     int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, gw, ll, c);
                     if (ll == l && l >= 10) { RvTok ft74; ft74.dist = gw; ft74.len = ll; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                     if (ll == l && l >= 64 && l > cx->commit_len) {
@@ -1779,7 +1796,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                     }
                 }
                 if (l > 64) {
-                    double c = c0 + rv_lad_v(&lad, l - 2);
+                    double c = c0 + rv_lad_v(ladp, l - 2);
                     int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, gw, l, c);
                     { RvTok ft74; ft74.dist = gw; ft74.len = l; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                     if (l >= 64 && l > cx->commit_len) {
@@ -1814,11 +1831,9 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                                (cc >= 1 ? (double)(kk - 2) : 0.0);
                     double base = cx->dp[pos - cx->fs];
                     if (l <= 11) {
+                        const RvLad *ladp = rv_lad_mat(cx, fm, cc, ps, l - 2);
                         for (int ll = 2; ll <= l; ll++) {
-                            double c = c0 + rv_ladder_cost(fm->mat_r1[cc][ps],
-                                              fm->mat_e10,
-                                              fm->mat_e14,
-                                              fm->mat_r2[ps], ll - 2);
+                            double c = c0 + rv_lad_v(ladp, ll - 2);
                             int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, dist, ll, c);
                             if (ll == l && l >= 10) { RvTok ft74; ft74.dist = dist; ft74.len = ll; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                             if (ll == l && l >= 64 && l > cx->commit_len) {
@@ -1826,19 +1841,17 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                             }
                         }
                     } else {
-                        RvLad lad;
-                        rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10,
-                                   fm->mat_e14, fm->mat_r2[ps], &lad, (l > 64 ? l - 2 : (l < 64 ? l : 64) - 2));
+                        const RvLad *ladp = rv_lad_mat(cx, fm, cc, ps, (l > 64 ? l - 2 : (l < 64 ? l : 64) - 2));
                         int llmax = l < 64 ? l : 64;
                         for (int ll = 2; ll <= llmax; ll++) {
-                            double c = c0 + rv_lad_v(&lad, ll - 2);
+                            double c = c0 + rv_lad_v(ladp, ll - 2);
                             int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, dist, ll, c);
                             if (ll == l && l >= 64 && l > cx->commit_len) {
                                 cx->commit_len = l; cx->commit_imp = imp;
                             }
                         }
                         if (l > 64) {
-                            double c = c0 + rv_lad_v(&lad, l - 2);
+                            double c = c0 + rv_lad_v(ladp, l - 2);
                             int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, dist, l, c);
                             { RvTok ft74; ft74.dist = dist; ft74.len = l; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                             if (l >= 64 && l > cx->commit_len) {
@@ -1899,16 +1912,14 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                             rv_symcost(fm->dist[cc][1], s2) +
                             (cc >= 1 ? (double)(kk - 2) : 0.0);
                 double base2 = cx->dp[p2 - cx->fs];
-                RvLad lad;
-                rv_lad_pre2(fm->mat_r1[cc][ps2], fm->mat_e10,
-                           fm->mat_e14, fm->mat_r2[ps2], &lad, (total > 64 ? total - 2 : (total < 64 ? total : 64) - 2));
+                const RvLad *ladp = rv_lad_mat(cx, fm, cc, ps2, (total > 64 ? total - 2 : (total < 64 ? total : 64) - 2));
                 int llmax = total < 64 ? total : 64;
                 for (int ll = bb + 2; ll <= llmax; ll++) {
-                    double c = c0 + rv_lad_v(&lad, ll - 2);
+                    double c = c0 + rv_lad_v(ladp, ll - 2);
                     (void)rv_relax_len(cx, p2, base2, reps2p, st2p, RV_NEW, (uint8_t)cc, 0, dist16, ll, c);
                 }
                 if (total > 64) {
-                    double c = c0 + rv_lad_v(&lad, total - 2);
+                    double c = c0 + rv_lad_v(ladp, total - 2);
                     (void)rv_relax_len(cx, p2, base2, reps2p, st2p, RV_NEW, (uint8_t)cc, 0, dist16, total, c);
                 }
                 if (flen >= 10 && flen > bestlen74) {
@@ -1917,8 +1928,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                                  rv_symcost(fm->dist[cc][0], s1) +
                                  rv_symcost(fm->dist[cc][1], s2) +
                                  (cc >= 1 ? (double)(kk - 2) : 0.0);
-                    double cfl = c0p + rv_ladder_cost(fm->mat_r1[cc][ps], fm->mat_e10,
-                                                      fm->mat_e14, fm->mat_r2[ps], flen - 2);
+                    double cfl = c0p + rv_lad_v(rv_lad_mat(cx, fm, cc, ps, flen - 2), flen - 2);
                     RvTok ft74; ft74.dist = dist16; ft74.len = flen; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0;
                     besttok74 = ft74; bestcost74 = cfl; bestlen74 = flen;
                 }
@@ -1953,22 +1963,18 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                             (cc >= 1 ? (double)(kk - 2) : 0.0);
                 double base = cx->dp[pos - cx->fs];
                 if (l <= 11) {
+                    const RvLad *ladp = rv_lad_mat(cx, fm, cc, ps, l - 2);
                     for (int ll = 2; ll <= l; ll++) {
-                        double c = c0 + rv_ladder_cost(fm->mat_r1[cc][ps],
-                                          fm->mat_e10,
-                                          fm->mat_e14,
-                                          fm->mat_r2[ps], ll - 2);
+                        double c = c0 + rv_lad_v(ladp, ll - 2);
                         (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, ll, c);
                         if (ll == l && l >= 10) { RvTok ft74; ft74.dist = edist; ft74.len = ll; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                     }
                 } else {
-                    RvLad lad;
-                    rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10,
-                               fm->mat_e14, fm->mat_r2[ps], &lad, (l > 64 ? l - 2 : (l < 64 ? l : 64) - 2));
+                    const RvLad *ladp = rv_lad_mat(cx, fm, cc, ps, (l > 64 ? l - 2 : (l < 64 ? l : 64) - 2));
                     int llmax = l < 64 ? l : 64;
-                    { double c = c0 + rv_lad_v(&lad, llmax - 2); (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, llmax, c); }
+                    { double c = c0 + rv_lad_v(ladp, llmax - 2); (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, llmax, c); }
                     if (l > 64) {
-                        double c = c0 + rv_lad_v(&lad, l - 2);
+                        double c = c0 + rv_lad_v(ladp, l - 2);
                         (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, l, c);
                         { RvTok ft74; ft74.dist = edist; ft74.len = l; ft74.kind = RV_NEW; ft74.cmd = (uint8_t)cc; ft74.idx = 0; ft74.byte = 0; if (ft74.len > bestlen74) { besttok74 = ft74; bestcost74 = c; bestlen74 = ft74.len; } }
                     }
@@ -2154,6 +2160,7 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
         cx.vbits = rv_vbits_tls; cx.vpend_n = 0;
         cx.commit_len = 0; cx.commit_imp = 0;
         cx.memo_pos1 = -2; cx.memo_mask = 0;
+        cx.lad_gen = ++rv_ladcache_next_gen; if (!cx.lad_gen) cx.lad_gen = ++rv_ladcache_next_gen;
         for (int mi = 0; mi < 4; mi++) {
             cx.memo_dist[mi] = -1; cx.memo_len[mi] = 0;
         }
@@ -2211,6 +2218,7 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
                         }
                         snap = tmp;
                         frozen = tmp;
+                        cx.lad_gen = ++rv_ladcache_next_gen; if (!cx.lad_gen) cx.lad_gen = ++rv_ladcache_next_gen;
                     }
                     chunk_start = pos;
                     chunk_end = endpos < pos + RV_DP_CHUNK ? endpos : pos + RV_DP_CHUNK;
