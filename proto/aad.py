@@ -27,6 +27,14 @@ class FmtErr(Exception):
     pass
 
 
+class _SoleDotdot(FmtErr):
+    """fx53 (r36fs8 F1'): PAT exactly '..' — oracle modal-continue
+    class, distinct from other '..' segments (abort). Subclass of
+    FmtErr so non-PAT safe_join callers (H LNK) keep abort handling;
+    the PAT caller catches this first."""
+    pass
+
+
 # inner parse failure classes (oracle wrapper per class; prefix kept)
 (PF_OK, PF_TAIL, PF_BADMAGIC, PF_HDRCUT,
  PF_VALUEOVERRUN, PF_BADSUBTYPE, PF_BLOBOVERRUN, PF_HSIZEMISMATCH,
@@ -411,6 +419,9 @@ def safe_join(root, rel):
         rel = rel[:_nul]
     if not rel or rel[:1] == b"/" or rel.endswith(b"/"):
         raise FmtErr("path traversal")
+    if rel == b"..":
+        # fx53 (r36fs8 F1'): sole '..' component — modal class.
+        raise _SoleDotdot("path traversal")
     parts = rel.split(b"/")
     out = _lit_abs(root)
     for _idx, part in enumerate(parts):
@@ -459,6 +470,11 @@ def _lib():
                                         ctypes.c_void_p, ctypes.c_size_t,
                                         ctypes.c_ulong]
             lib.setattrlist.restype = ctypes.c_int
+            # fx53: fsetattrlist fd form (unistd.h, macOS 10.6+).
+            lib.fsetattrlist.argtypes = [ctypes.c_int, ctypes.c_void_p,
+                                         ctypes.c_void_p, ctypes.c_size_t,
+                                         ctypes.c_uint]
+            lib.fsetattrlist.restype = ctypes.c_int
         except (OSError, AttributeError) as e:
             raise FmtErr("xattr backend unavailable: %s" % e) from None
         _libc = lib
@@ -500,27 +516,32 @@ def apply_xattr_blob(target, blob, islink, fd=None):
 def apply_xattr_only(target, entries, blobs, islink, root=None):
     xat = blobs.get(b"XAT")
     if xat:
-        if not islink and len(os.fsencode(target)) >= 1024:
-            # fx24fs2: fd retry (regular files only, else legacy).
+        if not islink:
+            # fx53 (r36fs8 F3'): fd-relative fsetxattr for ALL
+            # lengths (was >=1024 only). Parent-dirfd + basename
+            # O_NOFOLLOW pins phase-1's inode; a post-link symlink
+            # swap fails the open and we refuse (FmtErr, same strict
+            # stanza class as a path setxattr failure) instead of
+            # following it out of the jail. Non-REG/DIR fds keep the
+            # legacy path verdict. C mirror: apply_xattr_only.
             try:
                 pfd, base = _open_parent_fd(target, root)
             except OSError:
-                pfd = None
-            if pfd is not None:
-                try:
-                    fd = os.open(base, os.O_RDONLY | os.O_NONBLOCK
-                                 | getattr(os, "O_NOFOLLOW", 0), dir_fd=pfd)
-                except OSError:
-                    fd = None
-                finally:
-                    os.close(pfd)
-                if fd is not None:
-                    try:
-                        if stat.S_ISREG(os.fstat(fd).st_mode):
-                            apply_xattr_blob(target, xat, islink, fd=fd)
-                            return
-                    finally:
-                        os.close(fd)
+                raise FmtErr("setxattr target unavailable")
+            try:
+                fd = os.open(base, os.O_RDONLY | os.O_NONBLOCK
+                             | getattr(os, "O_NOFOLLOW", 0), dir_fd=pfd)
+            except OSError:
+                raise FmtErr("setxattr target unavailable")
+            finally:
+                os.close(pfd)
+            try:
+                _m = os.fstat(fd).st_mode
+                if stat.S_ISREG(_m) or stat.S_ISDIR(_m):
+                    apply_xattr_blob(target, xat, islink, fd=fd)
+                    return
+            finally:
+                os.close(fd)
         apply_xattr_blob(target, xat, islink)
 
 
@@ -553,6 +574,20 @@ def _set_crtime(target, raw, islink):
         pass
 
 
+def _set_crtime_fd(fd, raw):
+    """fx53: CTM birthtime on pinned fd via fsetattrlist (C
+    set_one_time_fd mirror); best-effort, never fails the run."""
+    try:
+        libc = _lib()
+        sec = int.from_bytes(raw[:8], "little", signed=True)
+        nsec = int.from_bytes(raw[8:12], "little") if len(raw) == 12 else 0
+        al = _AttrList(5, 0, 0x200, 0, 0, 0, 0)  # ATTR_CMN_CRTIME
+        buf = ctypes.create_string_buffer(struct.pack("<qq", sec, nsec), 16)
+        libc.fsetattrlist(fd, ctypes.byref(al), buf, 16, 0)
+    except Exception:
+        pass
+
+
 def apply_rest(target, entries, blobs, islink, root=None):
     mod = _uintval(entries, b"MOD")
     # uid/gid truncated to uid_t/gid_t (C cast); 0xFFFFFFFF is the
@@ -566,9 +601,14 @@ def apply_rest(target, entries, blobs, islink, root=None):
     gid_arg = -1
     if gid_t is not None and (gid_t & 0xFFFFFFFF) == os.getgid():
         gid_arg = gid_t & 0xFFFFFFFF
-    if not islink and len(os.fsencode(target)) >= 1024:
-        # fx24fs2: fd-relative meta for >=PATH_MAX regular files
-        # (C mirror; CTM skipped, legacy failures are silent too).
+    if not islink:
+        # fx53 (r36fs8 F3'): fd-relative meta for ALL lengths (was
+        # >=1024 only; <1024 applied by name and FOLLOWED a post-link
+        # symlink swap — victim mode changed, r36fs8 proven). Parent
+        # dirfd + basename O_NOFOLLOW pins phase-1's inode:
+        # fchown/fchmod/utime(fd)/fsetattrlist-CRTIME. Open failure
+        # (swap/missing) skips silently (best-effort) — never falls
+        # back to by-name ops. C mirror: apply_rest.
         try:
             pfd, base = _open_parent_fd(target, root)
             try:
@@ -576,40 +616,43 @@ def apply_rest(target, entries, blobs, islink, root=None):
                              | getattr(os, "O_NOFOLLOW", 0), dir_fd=pfd)
             finally:
                 os.close(pfd)
-            try:
-                if stat.S_ISREG(os.fstat(fd).st_mode):
-                    try:
-                        if uid_arg >= 0 or gid_arg >= 0:
-                            os.fchown(fd, uid_arg, gid_arg)
-                    except (OSError, OverflowError, ValueError):
-                        pass
-                    if mod is not None:
-                        try:
-                            os.fchmod(fd, mod & 0o777)
-                        except (OSError, OverflowError, ValueError):
-                            pass
-                    _mtm = _tsval(entries, b"MTM")
-                    if _mtm is not None:
-                        try:
-                            _ns = _ts_ns(_mtm)
-                            os.utime(fd, ns=(_ns, _ns))
-                        except (OSError, OverflowError, ValueError):
-                            pass
-                    return
-            finally:
-                os.close(fd)
         except OSError:
-            pass
+            return
+        try:
+            _m = os.fstat(fd).st_mode
+            if not (stat.S_ISREG(_m) or stat.S_ISDIR(_m)
+                    or stat.S_ISFIFO(_m)):
+                # FIFO included: fd ops apply identically (ff-tree).
+                return
+            if uid_arg >= 0 or gid_arg >= 0:
+                try:
+                    os.fchown(fd, uid_arg, gid_arg)
+                except (OSError, OverflowError, ValueError):
+                    pass
+            if mod is not None:
+                # chmod strips SUID/SGID/sticky: & 0o777 (py parity)
+                try:
+                    os.fchmod(fd, mod & 0o777)
+                except (OSError, OverflowError, ValueError):
+                    pass
+            _mtm = _tsval(entries, b"MTM")
+            if _mtm is not None:
+                try:
+                    _ns = _ts_ns(_mtm)
+                    os.utime(fd, ns=(_ns, _ns))
+                except (OSError, OverflowError, ValueError):
+                    pass
+            _ctm = _tsval(entries, b"CTM")
+            if _ctm is not None:
+                _set_crtime_fd(fd, _ctm)
+        finally:
+            os.close(fd)
+        return
+    # links only below: lchown + utime(follow_symlinks=False) +
+    # setattrlist FSOPT_NOFOLLOW — every op is a NOFOLLOW form.
     if uid_arg >= 0 or gid_arg >= 0:
         try:
-            chown = os.lchown if islink else os.chown
-            chown(target, uid_arg, gid_arg)
-        except (OSError, OverflowError, ValueError):
-            pass
-    if not islink and mod is not None:
-        # chmod strips SUID/SGID/sticky: & 0o777 (drop setuid-capable bits)
-        try:
-            os.chmod(target, mod & 0o777)
+            os.lchown(target, uid_arg, gid_arg)
         except (OSError, OverflowError, ValueError):
             pass
     mtm = _tsval(entries, b"MTM")
@@ -1161,6 +1204,15 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
         return (False, failed, scount, aborted, shortstop)
     try:
         target = safe_join(root, pat)
+    except _SoleDotdot:
+        # fx53 (r36fs8 F1'): sole '..' — oracle modal 0x83055800
+        # `invalid path: ..` x2 + count 1 + CONTINUE (ztail out).
+        print_hdr(hdr, 0x83055800)
+        print("invalid path: %s\ninvalid path: %s"
+              % (_show(pat), _show(pat)), file=sys.stderr)
+        failed += 1
+        scount += 1
+        return (False, failed, scount, aborted, shortstop)
     except FmtErr:
         aborted = abort(_BAD_PATH_STANZA)
         failed += 1
@@ -1786,6 +1838,36 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
             except BaseException:
                 os.close(_sfd)
                 raise
+            # fx53 (r36fs8 F3'): donor REG recheck at link time via
+            # pinned sfd (O_NOFOLLOW open + fstat S_ISREG; mirror of
+            # C fstatat(sfd,base,AT_SYMLINK_NOFOLLOW)). Oracle HLNK
+            # donor-swap probe: refusal line 'H' LNK not a regular
+            # file: <lnk>, 0 plants (header 0xc8104800 ours vs oracle
+            # 0xc8101c00, pre-existing family delta; C mirror).
+            _dsfd = None
+            _dino = None
+            try:
+                _dsfd = os.open(_sbase, os.O_RDONLY | os.O_NONBLOCK
+                                | getattr(os, "O_NOFOLLOW", 0),
+                                dir_fd=_sfd)
+                _dst = os.fstat(_dsfd)
+                _dreg = stat.S_ISREG(_dst.st_mode)
+                _dino = (_dst.st_dev, _dst.st_ino)
+            except OSError:
+                _dreg = False
+            finally:
+                if _dsfd is not None:
+                    os.close(_dsfd)
+            if not _dreg:
+                os.close(_sfd)
+                os.close(_dfd)
+                print_hdr(hdr, 0xc8104800)
+                print("'H' LNK not a regular file: %s" % _show(lnk),
+                      file=sys.stderr)
+                failed += 1
+                hfailed = True
+                continue
+            _badlink = False
             try:
                 try:
                     os.remove(_dbase, dir_fd=_dfd)
@@ -1793,9 +1875,24 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
                     pass
                 os.link(_sbase, _dbase, src_dir_fd=_sfd,
                         dst_dir_fd=_dfd, follow_symlinks=False)
+                # fx53: post-link inode verify closes the
+                # recheck->link window (py probe planted 1/600):
+                # plant must be the rechecked donor inode.
+                _ist = os.stat(_dbase, dir_fd=_dfd,
+                               follow_symlinks=False)
+                if (_ist.st_dev, _ist.st_ino) != _dino:
+                    os.remove(_dbase, dir_fd=_dfd)
+                    _badlink = True
             finally:
                 os.close(_sfd)
                 os.close(_dfd)
+            if _badlink:
+                print_hdr(hdr, 0xc8104800)
+                print("'H' LNK not a regular file: %s" % _show(lnk),
+                      file=sys.stderr)
+                failed += 1
+                hfailed = True
+                continue
         except OSError:
             print_hdr(hdr, 0xc8104800)
             print("link failed: %s" % rel, file=sys.stderr)
