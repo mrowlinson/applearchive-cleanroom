@@ -660,7 +660,8 @@ static uint32_t rv_hash32(uint32_t x) {
     return x ^ (x >> 16);
 }
 /* fastk indexes (enabled for slices up to 16MiB; larger slices
- * keep the plain chain walks): seq4/seq2 ordinals, the k=5
+ * are sub-sliced to <=16MiB in rv_encode_general (fx40), so
+ * every sub-slice gets fastk): seq4/seq2 ordinals, the k=5
  * prefix chain (single n-entry prevk segment, fx18), the
  * exact-latest maps below, and online insert counters.  The
  * 16MiB cap bounds the prevk allocation (wave8b: a 100MiB
@@ -969,7 +970,8 @@ static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
         }
         if (!occ->fastk) rv_occ_free_fastk(occ);
     } else {
-        /* Oversized/empty slice: plain walks (pre-fx18 behavior
+        /* Empty slice (oversized slices arrive sub-sliced
+         * <=RV_FAST_MAX_N, fx40): plain walks (pre-fx18 behavior
          * allocated no fastk buffers); drop any recycled set. */
         rv_occ_free_fastk(occ);
     }
@@ -1738,10 +1740,14 @@ typedef struct {
  * On success the out params hold the malloc'd token list
  * (forward order).  Returns 0/-1. */
 static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
-                       int32_t chunk, const RvModel *m_in,
+                       int32_t chunk, const RvModel *m_in, int at_start,
                        RvTokNode **out, size_t *cnt_out) {
     int32_t endpos = fs + chunk - 32;
-    int32_t startpos = fs == 0 ? 1 : fs;
+    /* at_start (absolute slice first frame, fx40): byte 0 rides
+     * the bypass in rv_sim_encode and the DP starts at 1.  A
+     * sub-slice first frame (fs==0, !at_start) starts at 0 like
+     * any mid-slice frame. */
+    int32_t startpos = at_start ? 1 : fs;
     size_t span = (size_t)(endpos - fs) + 1;
     /* fx18 (A13): per-frame buffers recycled per thread instead
      * of malloc/free per frame (134MiB arena reserve churned
@@ -1786,7 +1792,7 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
         rv_cow_from_model(&arena, m_in,
                           &ring[(size_t)startpos & (RV_RING - 1)]);
         rv_find_reset(occ, d, fs);
-        for (int32_t p = (fs == 0 ? 0 : fs); p < startpos; p++)
+        for (int32_t p = (at_start ? 0 : fs); p < startpos; p++)
             rv_find_insert(occ, d, p);
         for (int32_t pos = startpos; pos < endpos; pos++) {
             /* Prefetch the exact-map lines the sweep will touch
@@ -1878,7 +1884,7 @@ done:
 static uint8_t *rv_sim_encode(const RvTokNode *nodes, size_t cnt,
                               const uint8_t *d, int32_t fs, int32_t chunk,
                               const RvModel *m_in, int32_t prev_size,
-                              RvModel *m_out, size_t *plen) {
+                              int at_start, RvModel *m_out, size_t *plen) {
     int32_t endpos = fs + chunk - 32;
     /* fx18 (A13): ops vector recycled per thread (realloc
      * growth churn stranded ~100MiB/slice of fresh pages in
@@ -1900,7 +1906,7 @@ static uint8_t *rv_sim_encode(const RvTokNode *nodes, size_t cnt,
     uint32_t vb = k ? value - ((1u << k) - 1u) : 0;
     *m_out = *m_in;
     ops.lane_ctr = k ? 2 : 1;
-    if (fs == 0) rv_sim_bypass(&ops, d[0], 8);
+    if (at_start) rv_sim_bypass(&ops, d[0], 8);
     for (size_t i = 0; i < cnt && !ops.oom; i++) {
         const RvTokNode *nd = &nodes[i];
         int32_t pos = nd->pos;
@@ -1937,14 +1943,14 @@ done:
 static uint8_t *rv_encode_frame(const uint8_t *d, RvOcc *occ,
                                 int32_t fs, int32_t chunk,
                                 const RvModel *m_in, int32_t prev_size,
-                                RvModel *m_out, size_t *plen) {
+                                int at_start, RvModel *m_out, size_t *plen) {
     uint8_t *payload = NULL;
     RvTokNode *nodes = NULL;
     size_t cnt = 0;
-    if (rv_dp_parse(d, occ, fs, chunk, m_in, &nodes, &cnt) != 0)
+    if (rv_dp_parse(d, occ, fs, chunk, m_in, at_start, &nodes, &cnt) != 0)
         return NULL;
     payload = rv_sim_encode(nodes, cnt, d, fs, chunk, m_in, prev_size,
-                            m_out, plen);
+                            at_start, m_out, plen);
     /* nodes is TLS-owned (fx18): retained, not freed. */
     return payload;
 }
@@ -1985,10 +1991,6 @@ static uint8_t *rv_encode_general(const uint8_t *d, size_t n, size_t *on,
     RvBuf buf = {0};
     uint8_t *result = NULL;
     pthread_once(&rv_cost_once, rv_cost_init);
-    if (rv_occ_build(occ, d, n) != 0) {
-        snprintf(err, errcap, "lzraven: out of memory");
-        goto done;
-    }
     rv_model_init(&model);
     /* fx18: presize the stream buffer to its exact upper bound
      * (n + 12 + 4/frame) so rv_buf_put never realloc-grows
@@ -2010,37 +2012,68 @@ static uint8_t *rv_encode_general(const uint8_t *d, size_t n, size_t *on,
     }
     {
         int32_t prev_size = 0;
-        for (size_t fs = 0; fs < n;) {
-            size_t chunk = n - fs > 524288 ? 524288 : n - fs;
-            int done_frame = 0;
-            if (chunk >= 64) {
-                RvModel m_out;
-                size_t plen = 0;
-                uint8_t *pay = rv_encode_frame(
-                    d, occ, (int32_t)fs, (int32_t)chunk, &model,
-                    prev_size, &m_out, &plen);
-                if (pay) {
-                    if (plen < chunk) {
-                        if (rv_buf_u32le(&buf, (uint32_t)(plen << 12)) ||
-                            rv_buf_put(&buf, pay, plen)) {
-                            snprintf(err, errcap,
-                                     "lzraven: out of memory");
-                            goto done;
-                        }
-                        model = m_out;
-                        prev_size = (int32_t)chunk;
-                        done_frame = 1;
-                    }
-                    /* pay is TLS-owned (fx18): copied out
-                     * above, retained for the next frame. */
-                }
-            }
-            if (!done_frame &&
-                rv_append_stored(&buf, d + fs, chunk)) {
+        /* fx40 (B2'): a slice >RV_FAST_MAX_N is encoded as
+         * sequential <=RV_FAST_MAX_N sub-slices inside the one
+         * stream: the finder occ is rebuilt per sub-slice (fastk
+         * indexes in every sub-slice; finder/online state resets
+         * there), while 524288B frame emission and the adaptive
+         * model/prev_size carry across sub-slices unchanged (the
+         * decoder tracks them across frames of the one stream).
+         * Sub-slice starts are frame aligned (RV_FAST_MAX_N is a
+         * multiple of 524288), so no frame spans a sub-slice
+         * boundary; gram candidates never reference a previous
+         * sub-slice.  Rep tokens are dist<=pos guarded in
+         * rv_candidates; the literal LAM context byte at
+         * pos-rep[0] reads the same contiguous input byte there
+         * as the whole-slice finder did; the frame-0 bypass
+         * byte and DP startpos=1 key on the absolute slice
+         * start (at_start), so a sub-slice first frame parses
+         * from its byte 0 like any mid-slice frame.  For
+         * n<=RV_FAST_MAX_N
+         * this is the single-iteration path, byte-identical to
+         * the former occ_build(d, n) + frame loop. */
+        for (size_t sub = 0; sub < n;) {
+            size_t sub_n = n - sub > RV_FAST_MAX_N ? RV_FAST_MAX_N
+                                                   : n - sub;
+            if (rv_occ_build(occ, d + sub, sub_n) != 0) {
                 snprintf(err, errcap, "lzraven: out of memory");
                 goto done;
             }
-            fs += chunk;
+            for (size_t fs = 0; fs < sub_n;) {
+                size_t chunk = sub_n - fs > 524288 ? 524288 : sub_n - fs;
+                int done_frame = 0;
+                if (chunk >= 64) {
+                    RvModel m_out;
+                    size_t plen = 0;
+                    uint8_t *pay = rv_encode_frame(
+                        d + sub, occ, (int32_t)fs, (int32_t)chunk,
+                        &model, prev_size, sub == 0 && fs == 0, &m_out,
+                        &plen);
+                    if (pay) {
+                        if (plen < chunk) {
+                            if (rv_buf_u32le(&buf,
+                                             (uint32_t)(plen << 12)) ||
+                                rv_buf_put(&buf, pay, plen)) {
+                                snprintf(err, errcap,
+                                         "lzraven: out of memory");
+                                goto done;
+                            }
+                            model = m_out;
+                            prev_size = (int32_t)chunk;
+                            done_frame = 1;
+                        }
+                        /* pay is TLS-owned (fx18): copied out
+                         * above, retained for the next frame. */
+                    }
+                }
+                if (!done_frame &&
+                    rv_append_stored(&buf, d + sub + fs, chunk)) {
+                    snprintf(err, errcap, "lzraven: out of memory");
+                    goto done;
+                }
+                fs += chunk;
+            }
+            sub += sub_n;
         }
     }
     if (rv_buf_put(&buf, kTrailer, 4)) {
@@ -2099,6 +2132,17 @@ static size_t rv_frame_resident_bytes(size_t n) {
            (524288 + 436524);
 }
 size_t lzraven_workspace_bytes(size_t n) {
+    /* fx40 (B2'): for n > RV_FAST_MAX_N the retained finder
+     * workspace is the <=RV_FAST_MAX_N sub-slice set (occ rebuilt
+     * per sub-slice over buffers retained at the first sub-slice
+     * size, fx18 recycling), and the measured per-frame TLS
+     * resident is touched by one frame at a time -- both terms
+     * are slice-count independent.  The charge is therefore
+     * exactly the RV_FAST_MAX_N-slice charge.  The n-sized stream
+     * output buffer presized in rv_encode_general is not charged
+     * here for any n; aae covers it (and the input slot copy) via
+     * its +2*blocksize slot term in per_job_bytes. */
+    if (n > RV_FAST_MAX_N) return lzraven_workspace_bytes(RV_FAST_MAX_N);
     size_t bytes = 2 * n * sizeof(int32_t) +
                    RV_HEADSIZE * sizeof(int32_t) +
                    65536 * sizeof(int32_t);
