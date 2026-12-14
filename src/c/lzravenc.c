@@ -617,20 +617,22 @@ typedef struct {
     int32_t *cnt4;    /* online gram4 insert counts per bucket */
     int32_t *cnt2;    /* online gram2 insert counts per gram value */
     /* exact-latest maps (fastk only): map4 = open-addressing
-     * gram4->latest inserted position (entry key<<32 | pos+1,
-     * 0 = empty); serves gram4 c1 search and gram2 prefix-4
-     * stage (same 4-byte key).  d3 = open-addressing latest
-     * table by exact 3-byte prefix (same entry packing); sized
-     * by slice n (rv_d3_entries), load-capped: on overflow the
-     * gram2 k=3 stage falls back to the plain chain walk, which
-     * returns the identical winner.  Both hold exactly the
+     * gram4->latest inserted position (entry pos+1, 0 = empty;
+     * fx22 pos-only: the key is recovered by comparing the
+     * input bytes at the stored position); serves gram4 c1
+     * search and gram2 prefix-4 stage (same 4-byte key).
+     * d3 = open-addressing latest table by exact 3-byte prefix
+     * (same pos-only packing); sized by slice n
+     * (rv_d3_entries), load-capped: on overflow the gram2 k=3
+     * stage falls back to the plain chain walk, which returns
+     * the identical winner.  Both hold exactly the
      * online-inserted prefix [0,online_upto) while active. */
-    uint64_t *map4;
+    uint32_t *map4;
     size_t map4mask;
     size_t map4entries;
     size_t map4count;
     int map4overflow;
-    uint64_t *d3;
+    uint32_t *d3;
     size_t d3mask;
     size_t d3entries;
     size_t d3count;
@@ -722,66 +724,86 @@ static size_t rv_d3_entries(size_t n) {
     while (entries < 2 * n && entries < RV_D3_MAX_ENTRIES) entries <<= 1;
     return entries;
 }
-static int32_t rv_d3_lookup(const RvOcc *occ, uint32_t key) {
+/* fx22 pos-only maps: entries hold pos+1 (0 = empty), halving
+ * map4/d3 bytes (8B key|pos -> 4B pos).  A stored position's key
+ * is exactly the input bytes at that position (inserts only at
+ * pos+4<=n for map4, pos+3<=n for d3, and the slice is immutable
+ * while active), so probing compares the query key against
+ * rv_rd32(d+p) (map4) or the 3 bytes at p (d3) instead of a
+ * stored key half.  Hash, linear probe order, empty sentinel,
+ * overwrite-on-same-key and the 3/4 load-cap check are
+ * unchanged, so slot placement and latest-wins results are
+ * identical to the keyed form by induction on inserts. */
+static uint32_t rv_k3_at(const uint8_t *d, int32_t p) {
+    return (uint32_t)d[p] | ((uint32_t)d[p + 1] << 8) |
+           ((uint32_t)d[p + 2] << 16);
+}
+static int32_t rv_d3_lookup(const RvOcc *occ, const uint8_t *d,
+                            uint32_t key) {
     size_t i = (size_t)rv_hash32(key) & occ->d3mask;
     for (;;) {
-        uint64_t e = occ->d3[i];
+        uint32_t e = occ->d3[i];
         if (!e) return -1;
-        if ((uint32_t)(e >> 32) == key) return (int32_t)(uint32_t)e - 1;
+        int32_t p = (int32_t)e - 1;
+        if (rv_k3_at(d, p) == key) return p;
         i = (i + 1) & occ->d3mask;
     }
 }
-static void rv_d3_insert(RvOcc *occ, uint32_t key, int32_t pos) {
+static void rv_d3_insert(RvOcc *occ, const uint8_t *d, uint32_t key,
+                         int32_t pos) {
     if (occ->d3overflow) return;
     size_t i = (size_t)rv_hash32(key) & occ->d3mask;
     for (;;) {
-        uint64_t e = occ->d3[i];
+        uint32_t e = occ->d3[i];
         if (!e) {
             if ((occ->d3count + 1) * 4 > (occ->d3mask + 1) * 3) {
                 occ->d3overflow = 1;
                 return;
             }
             occ->d3count++;
-            occ->d3[i] = ((uint64_t)key << 32) | (uint32_t)(pos + 1);
+            occ->d3[i] = (uint32_t)(pos + 1);
             return;
         }
-        if ((uint32_t)(e >> 32) == key) {
-            occ->d3[i] = ((uint64_t)key << 32) | (uint32_t)(pos + 1);
+        if (rv_k3_at(d, (int32_t)e - 1) == key) {
+            occ->d3[i] = (uint32_t)(pos + 1);
             return;
         }
         i = (i + 1) & occ->d3mask;
     }
 }
 static void rv_d3_reset(RvOcc *occ) {
-    memset(occ->d3, 0, occ->d3entries * sizeof(uint64_t));
+    memset(occ->d3, 0, occ->d3entries * sizeof(uint32_t));
     occ->d3count = 0;
     occ->d3overflow = 0;
 }
-static int32_t rv_map4_lookup(const RvOcc *occ, uint32_t key) {
+static int32_t rv_map4_lookup(const RvOcc *occ, const uint8_t *d,
+                              uint32_t key) {
     size_t i = (size_t)rv_hash32(key) & occ->map4mask;
     for (;;) {
-        uint64_t e = occ->map4[i];
+        uint32_t e = occ->map4[i];
         if (!e) return -1;
-        if ((uint32_t)(e >> 32) == key) return (int32_t)(uint32_t)e - 1;
+        int32_t p = (int32_t)e - 1;
+        if (rv_rd32(d + p) == key) return p;
         i = (i + 1) & occ->map4mask;
     }
 }
-static void rv_map4_insert(RvOcc *occ, uint32_t key, int32_t pos) {
+static void rv_map4_insert(RvOcc *occ, const uint8_t *d, uint32_t key,
+                           int32_t pos) {
     if (occ->map4overflow) return;
     size_t i = (size_t)rv_hash32(key) & occ->map4mask;
     for (;;) {
-        uint64_t e = occ->map4[i];
+        uint32_t e = occ->map4[i];
         if (!e) {
             if ((occ->map4count + 1) * 4 > (occ->map4mask + 1) * 3) {
                 occ->map4overflow = 1;
                 return;
             }
             occ->map4count++;
-            occ->map4[i] = ((uint64_t)key << 32) | (uint32_t)(pos + 1);
+            occ->map4[i] = (uint32_t)(pos + 1);
             return;
         }
-        if ((uint32_t)(e >> 32) == key) {
-            occ->map4[i] = ((uint64_t)key << 32) | (uint32_t)(pos + 1);
+        if (rv_rd32(d + (int32_t)e - 1) == key) {
+            occ->map4[i] = (uint32_t)(pos + 1);
             return;
         }
         i = (i + 1) & occ->map4mask;
@@ -871,7 +893,7 @@ static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
             size_t entries = rv_map4_entries(n);
             if (occ->map4entries < entries) {
                 free(occ->map4);
-                occ->map4 = calloc(entries, sizeof(uint64_t));
+                occ->map4 = calloc(entries, sizeof(uint32_t));
                 occ->map4entries = occ->map4 ? entries : 0;
                 fresh_map4 = 1;
             }
@@ -881,7 +903,7 @@ static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
             size_t entries = rv_d3_entries(n);
             if (occ->d3entries < entries) {
                 free(occ->d3);
-                occ->d3 = calloc(entries, sizeof(uint64_t));
+                occ->d3 = calloc(entries, sizeof(uint32_t));
                 occ->d3entries = occ->d3 ? entries : 0;
                 fresh_d3 = 1;
             }
@@ -896,9 +918,9 @@ static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
             memset(occ->seq4, 0, n * sizeof(int32_t));
             memset(occ->seq2, 0, n * sizeof(int32_t));
             if (!fresh_map4)
-                memset(occ->map4, 0, occ->map4entries * sizeof(uint64_t));
+                memset(occ->map4, 0, occ->map4entries * sizeof(uint32_t));
             if (!fresh_d3)
-                memset(occ->d3, 0, occ->d3entries * sizeof(uint64_t));
+                memset(occ->d3, 0, occ->d3entries * sizeof(uint32_t));
             occ->map4count = 0;
             occ->map4overflow = 0;
             occ->d3count = 0;
@@ -968,11 +990,11 @@ static void rv_find_insert(RvOcc *occ, const uint8_t *d, int32_t pos) {
     }
     if (occ->fastk) {
         if ((pos == 0 || pos >= 4) && (size_t)pos + 4 <= n)
-            rv_map4_insert(occ, rv_rd32(d + pos), pos);
+            rv_map4_insert(occ, d, rv_rd32(d + pos), pos);
         if (pos >= 4 && (size_t)pos + 3 <= n) {
             uint32_t k3 = (uint32_t)d[pos] | ((uint32_t)d[pos + 1] << 8) |
                           ((uint32_t)d[pos + 2] << 16);
-            rv_d3_insert(occ, k3, pos);
+            rv_d3_insert(occ, d, k3, pos);
         }
         if ((pos == 0 || pos >= 4) && (size_t)pos + 5 <= n) {
             uint64_t w0, w1;
@@ -997,7 +1019,7 @@ static void rv_find_reset(RvOcc *occ, const uint8_t *d, int32_t upto) {
             memset(occ->headsK, 0xFF, RV_KHEADSIZE * sizeof(int32_t));
             memset(occ->cnt4, 0, RV_HEADSIZE * sizeof(int32_t));
             memset(occ->cnt2, 0, 65536 * sizeof(int32_t));
-            memset(occ->map4, 0, (occ->map4mask + 1) * sizeof(uint64_t));
+            memset(occ->map4, 0, (occ->map4mask + 1) * sizeof(uint32_t));
             occ->map4count = 0;
             occ->map4overflow = 0;
             rv_d3_reset(occ);
@@ -1114,7 +1136,7 @@ static int32_t rv_gram4_fast(const RvOcc *occ, const uint8_t *d,
      * gram4 ordinal (total4-seq4+1) <= 4096, else -1, skipping
      * p0==0 when pos>65536 (0 is the earliest insert, so no
      * older exact node exists then).  Identical result. */
-    int32_t c1 = rv_map4_lookup(occ, key);
+    int32_t c1 = rv_map4_lookup(occ, d, key);
     *hint_out = c1;
     if (c1 < 0) return -1;
     int32_t total4 = occ->cnt4[b4];
@@ -1204,7 +1226,7 @@ static int32_t rv_gram2_fast(const RvOcc *occ, const uint8_t *d,
         if (k == 3 && !occ->d3overflow) {
             uint32_t k3 = (uint32_t)d[pos] | ((uint32_t)d[pos + 1] << 8) |
                           ((uint32_t)d[pos + 2] << 16);
-            int32_t r = rv_d3_lookup(occ, k3);
+            int32_t r = rv_d3_lookup(occ, d, k3);
             if (r < 4) { *len_out = bestl; return bestd; }
             if (total2 - occ->seq2[r] + 1 > 4096) {
                 *len_out = bestl; return bestd;
@@ -1217,7 +1239,7 @@ static int32_t rv_gram2_fast(const RvOcc *occ, const uint8_t *d,
         }
         if (k == 4 && !occ->map4overflow) {
             int32_t r = (r4hint != -2) ? r4hint
-                                       : rv_map4_lookup(occ, rv_rd32(d + pos));
+                                       : rv_map4_lookup(occ, d, rv_rd32(d + pos));
             if (r < 4) { *len_out = bestl; return bestd; }
             if (total2 - occ->seq2[r] + 1 > 4096) {
                 *len_out = bestl; return bestd;
@@ -2043,8 +2065,8 @@ size_t lzraven_workspace_bytes(size_t n) {
                  RV_KHEADSIZE * sizeof(int32_t) +
                  RV_HEADSIZE * sizeof(int32_t) +
                  65536 * sizeof(int32_t) +
-                 rv_map4_entries(n) * sizeof(uint64_t) +
-                 rv_d3_entries(n) * sizeof(uint64_t);
+                 rv_map4_entries(n) * sizeof(uint32_t) +
+                 rv_d3_entries(n) * sizeof(uint32_t);
     }
     return bytes;
 }

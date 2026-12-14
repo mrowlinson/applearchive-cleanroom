@@ -26,7 +26,8 @@ uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
  * thread RAM budget.  lzraven_workspace_bytes(n) = finder
  * buffers retained for one slice of n bytes (prev/prev2/heads;
  * fastk seq4/seq2/prevk segment, headsK segment, counters,
- * map4 entries(n), d3 entries(n) when n <= 16MiB).
+ * map4 entries(n), d3 entries(n) when n <= 16MiB; fx22 pos-only
+ * entries are 4B pos+1, key recovered from bytes at stored pos).
  * Policy documented at the definition in lzravenc.c. */
 size_t lzraven_workspace_bytes(size_t n);
 #endif
