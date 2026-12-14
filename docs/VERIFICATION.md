@@ -502,3 +502,178 @@ make -C src/c verify-tables
 make -C port/lzraven-dec OUTDIR=$TMPDIR/port-build test
 make -C port/lzraven-dec OUTDIR=$TMPDIR/port-build test-asan
 ```
+
+## Opus final-pass addendum (2026-12-14, rounds 1-11)
+
+Method: 11 consult rounds, staged A/B/C per round (opus-5-5,
+high effort), each round's findings probed in waves r1-r40
+with first-hand oracle adjudication per finding before any
+fix lane was dispatched. Fixes landed in territory lanes
+fx1-fx58; the parent re-ran territory gates per merge and
+the final union gate first-hand on merged master
+`master a71a892a (post-fx58)`. Later rounds re-attacked
+the fix code itself, so several landings are second-order
+fixes (budget charging, spool masking, dirfd creation).
+Each disposition names its oracle shape, or is listed
+below as a divergence or a residual with its ceiling.
+
+Final union gate (parent-run, master a71a892a):
+
+| suite | result |
+|---|---|
+| c-battery | CBATTERY-GREEN |
+| aea-battery | 213/0 |
+| test_aead_c | GREEN |
+| cli | GREEN |
+| c-vs-proto | 150/150 |
+| lzraven C | GREEN, gaps 0 |
+| lzraven py | gaps 8, labeled |
+| parity ratchet | stream 114/12, corpus 20/17 pinned |
+| fuzz-smoke | GREEN (asserted + MAC leg + timeouts) |
+| smoke | GREEN |
+| verify-tables | match |
+
+Dispositions by theme (condensed; lane numbers are the
+fix lanes, fx1-fx58):
+
+- Crypto: pwmax 256 bisected against oracle and enforced
+  on all password sources; AEA trunc-prefix emits only
+  validated quanta before failure; hidden --fixed-*
+  encrypt flags gated (release rc2); constant-time secret
+  scalarmult (fixed-schedule select-accumulate) plus CT
+  Montgomery sign-path r-reduce, signatures bit-identical;
+  per-source password texts matched (argv / pwfile /
+  stdin), pwfile "-" reads stdin with no length gate;
+  p0 key gate reports Invalid options; missing-credential
+  texts unified to oracle at unlock sites; alias guards:
+  decode refuses intact when output aliases input,
+  encode writes via temp+rename with 0600.
+- Extract / filesystem safety: fx4 occupant/dup/name
+  matrix 50/52 against oracle (2 remaining are the E39
+  fifo class below); fs-folded seen registry keyed by
+  dev/ino so folded paths share one seen entry; raw
+  path length >=1024 dropped pre-truncation in extract
+  and list; planted-hardlink break when an occupant file
+  has nlink>1 and its inode was not archive-created for
+  that path; file creation is parent-dirfd-relative with
+  the destination-root follow split (symlinked dest
+  roots preserved, in-tree components nofollow); HLC/HLNK
+  linking via dirfd linkat with donor recheck; phase-2
+  metadata applied through fds in forward archive order
+  with EACCES skip-and-continue (fx55); component walks
+  use O_NOFOLLOW where the kernel allows and the O_EXEC
+  directory fallback on Darwin where it does not;
+  parents built with mkdirat chains, never path strings.
+- Decoder / IO: stdin sniff bounded to a 12-byte prologue
+  with the oracle headline on reject; trailing data
+  after a valid stream accepted to oracle shape;
+  cap_decode +1 guard on zero-size entries; stdin spool
+  signals {INT,TERM,HUP,PIPE,QUIT} with unlink+re-raise,
+  masking across cleanup and arm-after-final-name
+  (fx28); aea-id reads REG/FIFO/CHR stdin directly via
+  /dev/stdin with no spool and no EOF wait, bounded spool
+  only for socket/dir shapes; fwrite and fclose failures
+  are modal (no silent truncation rc0); modal stanza
+  output capped at 150 lines; SIGPIPE/SIGXFSZ dispositions
+  matched per entry point in C and py (fx42/fx50).
+- Encoder perf: fx12 hashmap latest-gram finder replaced
+  chain walks on patterned corpora (5.5x patterned);
+  fx18/fx22/fx32 charge lzraven workspace honestly to
+  the thread budget and pack hash entries to pos-only
+  4-byte form verified against input bytes (patterned
+  1GiB wall 172s -> 42.6s, RSS 1188MiB, eff5, outputs
+  byte-identical); fx35 raises the d3 entries cap so the
+  plain-walk fallback is unreachable at <=16MiB;
+  fx40 chunks >16MiB slices into sub-slices (valid
+  fd-chunked bytes, not oracle bytes); fx45 zero-inits
+  finder buffers, removing a heap-layout uninit-read
+  nondeterminism while stream pins held 114/126.
+- Gates / tests: fuzz harnesses in tests/fuzz plus a
+  MAC-valid mutated-segment leg (aeadc.c coverage
+  2.18% -> 10.88% seeds-once); fuzz-smoke replay is
+  asserted (pinned rc/stderr/sha, scratch-revert proves
+  RED) with per-input alarm and timeout floors so a
+  hang is FAIL, not a stall; lzraven parity ratchet
+  landed in-repo (stream126 + corpus37 per-cell pins,
+  input-sha manifest); pin-strengthening rounds replaced
+  loose pins with exact oracle-sha pins where oracle
+  was decisive; preseed and p0 Invalid-options cells
+  committed in C and py batteries.
+- Build: rgram generated-table regeneration depends on
+  its generator (touch -> regen, sha-identical);
+  verify-tables decoupled from in-tree regen
+  prerequisites so a read-only source tree verifies
+  (stale deps still fail loudly, rc!=0).
+
+Deliberate divergences (exact list; each kept on oracle
+evidence, not by omission):
+
+1. E39 archive-fifo never-opens: ours equals the
+   oracle-completed (writer-peer) tree/meta exactly;
+   the oracle blocks on open without a writer peer.
+2. B8 trunc-prefix is deterministic-validated: ours
+   equals oracle -t1 exactly; oracle at default threads
+   emits a racy window-cancelled prefix (nondeterministic
+   across reps), so there is no single oracle shape to
+   emulate.
+3. dual-stdin decrypt accept: ours preserves the
+   remainder and accepts; oracle decrypt rejects and
+   loses the remainder (oracle encrypt matches ours).
+4. -o == -i decode refuse-intact: ours refuses and
+   leaves the input intact; oracle truncates the input
+   and returns rc1.
+5. py SIGXFSZ/SIGPIPE inherited-ignore cases (fx42/fx50
+   tradeoffs): entry-point resets cover the probed
+   shapes; inherited-ignore shapes keep interpreter
+   disposition rather than oracle death parity.
+6. Socket-stdin aea-id spool needs a writable TMPDIR:
+   REG/FIFO/CHR stdin is direct (fx17/fx29); the socket
+   shape still spools bounded and fails rc2 where
+   TMPDIR is unwritable, oracle rc0.
+7. dup0000 content SECOND: phase-split keeps the second
+   entry's content (both phases write before metadata);
+   post-fx55 the meta entry-1 fields stand (forward
+   phase-2 order, entry1 mode/mtime/xattr win).
+8. Parent-swap stanza text class: the swap shape's tree
+   and rc match oracle; the stanza text class differs.
+9. F6 cohort-cluster-validity residuals, exactly as
+   documented in the fx55 report (S-scope marking itself
+   landed in fx55): (a) f6-nodatdonor-dat would need a
+   cluster-DAT prescan restructure; (b) f6-hash-blocked
+   HASH-subtype HLC parse rejection is not mirrored
+   (UINT-only marking); (c) f6-second-blocked trailer
+   count is pre-existing and base-identical.
+
+Residuals (accepted ceilings, each measured):
+
+- lzraven DP-choice pins: stream 12 BAD + corpus 17 BAD
+  pinned by the ratchet. fx31 classes: gram finder
+  early-stop at len>=10 (the oracle's longer match is
+  never offered), REP1 gate wrongness, and tail-cost
+  micro-divergence. Both bounded candidate fixes
+  regressed pinned MATCH cells; stop rule fired, no
+  fix landed. Cross-decode is always valid.
+- lz4 encoder match-choice divergence vs oracle on
+  structured corpora (ours smaller); closable only by
+  replicating oracle table semantics exactly.
+- py floors + stored-guess declared gaps: python lz4enc
+  is interpreter-bound (~137x C cpu); python lzraven
+  >=1MiB frame-split bytes are a declared gap (8 labeled
+  gaps in the union list), cross-decode valid.
+- Patterned-1GiB lzraven encode wall 42.6s vs oracle
+  12.8s: the remaining per-slice cost is the DP floor
+  at eff5 under the honest workspace budget.
+- >16MiB slice bytes differ from oracle (fx40 chunking
+  yields valid fd-chunked streams); <=16MiB byte-identical.
+- d3 load-cap fallback: unreachable at <=16MiB blocks
+  (2^25 entries cap, fx35); if forced at larger slices
+  the plain-walk wall is catastrophic (documented).
+- Fuzz coverage plateau: custom trace-pc-guard driver
+  (libFuzzer absent on host), coverage plateaus fast;
+  fuzz-smoke gates short asserted bursts only.
+- MAC-valid fuzz coverage ceiling 10.88% of aeadc.c:
+  asym/sign profiles are unreached by design (segment
+  mutation cannot reach them without valid keys).
+
+Rounds 1-11 converged: no new likely-real defect class
+beyond the divergences and residuals above.
