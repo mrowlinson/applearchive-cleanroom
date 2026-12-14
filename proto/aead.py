@@ -370,21 +370,27 @@ def cksum(alg, data):
 def _decrypt_prologue(blob):
     f = io.BytesIO(blob)
     hdr = f.read(12)
+    # fx41 (r28 B5auth FILE): every finite-file prologue reject is
+    # the oracle context-creation headline (bad magic/short/bad
+    # profile/truncated/auth_sz cap all probe FILE Context; cap
+    # beats sstr). Mirrors C dec_hdr_parse/sdec_hdr_key.
     if len(hdr) < 12 or hdr[:4] != b"AEA1":
-        raise FmtErr("bad magic")
+        raise FmtErr("Context creation failed")
     prof = _parse_prof(hdr[4:7])
     sstr = hdr[7]
     if prof not in KEY_SIZE:
-        raise FmtErr("bad profile")
+        raise FmtErr("Context creation failed")
+    (auth_sz,) = struct.unpack("<I", hdr[8:12])
+    if auth_sz > 67108864:
+        raise FmtErr("Context creation failed")
     if prof == 5 and sstr not in SCRYPT_N:
         # fx23pw2 Fix2 (r20pw defect3): invalid hardness surfaces at
         # unlock with the oracle text (Failed to unlock container /
         # 0xde0d0000 Invalid hardness parameter).
         raise FmtErr("Failed to unlock container")
-    (auth_sz,) = struct.unpack("<I", hdr[8:12])
     auth = f.read(auth_sz)
     if len(auth) < auth_sz:
-        raise FmtErr("truncated prologue")
+        raise FmtErr("Context creation failed")
     sig_start = f.tell()
     sig = f.read(SIG_SIZE[prof])
     sig_end = f.tell()
@@ -394,7 +400,7 @@ def _decrypt_prologue(blob):
     rdata = f.read(48)
     cmac = f.read(32)
     if len(cmac) < 32:
-        raise FmtErr("truncated prologue")
+        raise FmtErr("Context creation failed")
     prologue_end = f.tell()
     return (f, hdr, prof, sstr, auth, sig_start, sig, sig_end, pub,
             salt, rmac, rdata, cmac, prologue_end)
@@ -406,11 +412,14 @@ def _resolve_symkey(prof, sstr, pub, salt, symkey, recip_priv,
     if prof == 0:
         symkey = pub
     elif prof in (1, 2):
-        if symkey is None or len(symkey) != 32:
-            raise FmtErr("symmetric key required (32B)")
+        # fx41 (r28 B5cred): absent vs present-wrong-length split.
+        if symkey is None:
+            raise FmtErr("-key or -key-value is required")
+        if len(symkey) != 32:
+            raise FmtErr("Failed to unlock container")
     elif prof in (3, 4):
         if recip_priv is None:
-            raise FmtErr("recipient_priv required")
+            raise FmtErr("-recipient-priv is required")
         rp = load_priv(recip_priv, "recipient_priv")
         recip = rp.public_key()
         try:
@@ -426,7 +435,7 @@ def _resolve_symkey(prof, sstr, pub, salt, symkey, recip_priv,
         symkey = scrypt_key(password, ext[:32], SCRYPT_N[sstr])
     if prof in (0, 2, 4):
         if sign_pub is None:
-            raise FmtErr("sign_pub required")
+            raise FmtErr("-sign-pub is required")
         # fx1pwargv D4: decrypt CLI passes sign_pub as a PATH (str),
         # opened here -- the first point a signed profile needs it.
         # Unsigned profiles never reach this branch, so a missing/
@@ -639,8 +648,13 @@ def _encrypt_profile_keys(profile, sign_priv, recip_pub, eph_priv,
             raise FmtErr("symmetric key required (32B)")
         pub = symkey
     elif profile in (1, 2):
-        if symkey is None or len(symkey) != 32:
-            raise FmtErr("symmetric key required (32B)")
+        # fx41 enc variant (oracle-probed): absent ->
+        # "-key or -key-value or -key-gen is required"; present
+        # len!=32 -> "Error 0xcf06d400" headline.
+        if symkey is None:
+            raise FmtErr("-key or -key-value or -key-gen is required")
+        if len(symkey) != 32:
+            raise FmtErr("Error 0xcf06d400")
         if profile == 2:
             if sign_priv is None:
                 raise FmtErr("sign_priv required")
@@ -1262,6 +1276,15 @@ def _validate_decrypt_argv(a):
 
 def _decrypt_cmd(a, blob):
     _validate_decrypt_argv(a)  # D3: syntax only; values unused below
+    # fx41 (r28 B3): oracle stream creation precedes cred loads --
+    # every post-open dec failure (bad keyfile, pw gates, missing
+    # cred, unlock) leaves a 0B -o. Stdin sniff rejects are created
+    # in main's _read_input wrapper instead.
+    if a.o is not None:
+        try:
+            _write_output(a.o, b"")
+        except (OSError, ValueError):
+            pass
     symkey, pw, recip, spub, pw_origin = load_key_args(
         a, "recipient_priv", "sign_pub", defer_sign=True)
     if a.range_offset is not None and a.range_offset < 0:
@@ -1336,12 +1359,29 @@ def main(argv):
             blob, _data = _read_input(a)
             sys.stdout.write(archive_id(blob).hex() + "\n")
             return 0
+        # fx41 (r28 B3): decrypt CLI syntax validates BEFORE any
+        # stdin sniff/read (oracle/C precedence: out-of-range
+        # --profile/--checksum fails fast even on a held-open drip;
+        # was _read_input at old :1344 before _validate :1258).
+        if a.cmd == "decrypt":
+            _validate_decrypt_argv(a)
         # fx16pw D2: pw-stdin line is consumed BEFORE archive stdin
         # (oracle enc order): readline(255) mirrors fgets(buf,256);
         # _read_input then sees the remainder of the same stream.
         if getattr(a, "password_file", None) == "-":
             a._pw_stdin_raw = sys.stdin.buffer.readline(255)
-        blob, data = _read_input(a)
+        try:
+            blob, data = _read_input(a)
+        except FmtErr:
+            # fx41 sniff-reject creation: oracle -o exists (0B)
+            # before the head-prologue decision; missing-input
+            # OSError never reaches here, so no file is created.
+            if a.cmd == "decrypt" and a.o is not None:
+                try:
+                    _write_output(a.o, b"")
+                except (OSError, ValueError):
+                    pass
+            raise
         if a.cmd == "encrypt":
             return _encrypt_cmd(a, data)
         return _decrypt_cmd(a, blob)
