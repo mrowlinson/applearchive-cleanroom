@@ -91,8 +91,36 @@ for _n in (300000, 524288, 1048576):
 # fx70 re-pin: text-1048576 flipped BAD->MATCH (fx69 v4 stack:
 # stream bytes == oracle sha cb6391a60004... measured; fx70
 # parity run flips=1 solely this cell).  Removed from BAD_STREAM.
+# fx74 re-pin (STEP3 SF8 stack, 4d003651): 8 stream text cells flipped
+# MATCH->BAD (firstdiff@9-12, ora_sz verified vs parity log; oracle shas
+# text-820 cc6cde4435274667, text-821 a10a2618e74f8e06, text-1000
+# 9e8570680e211d86, text-5000 427be6e0e4a28f6d, text-65536 015fc49d4cac0c1f,
+# text-300000 98945e9a8bb71f41, text-524288 3c8df7386c2a74d4,
+# text-1048576 e259186b31215d76; compression_tool regen from gen()).
+for _n in (820, 821, 1000, 5000, 65536, 300000, 524288, 1048576):
+    BAD_STREAM[f"text-{_n}"] = "fx74: stream divergence firstdiff@9-12 (M1/M2/buyback stack)"
 BAD_CORPUS = {
     "bed-hello": "idx159 pos300 block0: ora LIT@300 vs ours NEW@300 len2 d62",
+    # fx74 re-pin: corpus flips firstdiff@27-40, ora_sz per parity log
+    # (bed-oneempty 204, bed-onebyte 208, struct0 204, struct1 204,
+    # text0 204, text1 208, rand0 204, rand1 208, rand63 272, rand64 276,
+    # rand65 276, rand100 312, zero821diag 212, zero5000diag 224,
+    # zero1048576diag 400; all got=BAD decode-valid, none BADINVALID).
+    "bed-oneempty": "fx74: corpus divergence firstdiff@40",
+    "bed-onebyte": "fx74: corpus divergence firstdiff@40",
+    "struct0": "fx74: corpus divergence firstdiff@40",
+    "struct1": "fx74: corpus divergence firstdiff@27",
+    "text0": "fx74: corpus divergence firstdiff@40",
+    "text1": "fx74: corpus divergence firstdiff@40",
+    "rand0": "fx74: corpus divergence firstdiff@40",
+    "rand1": "fx74: corpus divergence firstdiff@40",
+    "rand63": "fx74: corpus divergence firstdiff@27",
+    "rand64": "fx74: corpus divergence firstdiff@40",
+    "rand65": "fx74: corpus divergence firstdiff@40",
+    "rand100": "fx74: corpus divergence firstdiff@40",
+    "zero821diag": "fx74: corpus divergence firstdiff@27",
+    "zero5000diag": "fx74: corpus divergence firstdiff@27",
+    "zero1048576diag": "fx74: corpus divergence firstdiff@40",
 }
 for _n in (63, 64, 65, 100, 1000, 65536, 524288, 1048576):
     BAD_CORPUS[f"struct{_n}"] = "idx110-113 pos221-223 block0: ora NEW len26-28 d30-32 vs ours LIT@221"
@@ -105,8 +133,9 @@ for _n in (65536, 524288, 1048576):
 # a MATCH->BAD re-pin + decode-invariant pass merged GREEN by construction).
 # Counts pinned flat since fx19: stream BAD12/MATCH114, corpus BAD17/MATCH20.
 # fx70: stream BAD11/MATCH115 (text-1048576 BAD->MATCH flip above).
-PIN_STREAM_BAD, PIN_STREAM_MATCH = 11, 115
-PIN_CORPUS_BAD, PIN_CORPUS_MATCH = 17, 20
+# fx74: stream BAD19/MATCH107, corpus BAD32/MATCH5 (23 flips above).
+PIN_STREAM_BAD, PIN_STREAM_MATCH = 19, 107
+PIN_CORPUS_BAD, PIN_CORPUS_MATCH = 32, 5
 _stream_total = len(PATS) * len(SIZES)
 _corpus_total = 4 + 3 * len(CSIZES) + 3  # 4 bed + struct/text/rand x CSIZES + 3 zero-diag
 if (len(BAD_STREAM) != PIN_STREAM_BAD or _stream_total - len(BAD_STREAM) != PIN_STREAM_MATCH
