@@ -237,7 +237,10 @@ ex err-no-creds 1 "-password or -password-value is required" decrypt -i "$WORK/e
 ex err-wrong-credtype 1 "symmetric key required (32B)" decrypt --password "$PW" -i "$WORK/p1-c.aea" -o "$WORK/x.out"
 ex err-p5-keyextra 1 "-password or -password-value is required" decrypt --key "$WORK/key32.bin" -i "$WORK/e5.aea" -o "$WORK/x.out"
 cp "$WORK/e5.aea" "$WORK/sstr4.aea"; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7 # A22-45 x4 same byte cycles strength 0->4 (invalid set 0..3, proto default 0); intent is +4 mod 256
-ex err-sstr4 1 "bad scrypt strength" decrypt --password "$PW" -i "$WORK/sstr4.aea" -o "$WORK/x.out"
+# fx23pw2 Fix2 (r20pw F5 defect3): sstr=4 oracle = rc1 "Failed to unlock
+# container" (+ tail Error 0xde0d0000 Invalid hardness parameter), all
+# pw-origin/archive combos -- was ours-internal "bad scrypt strength".
+ex err-sstr4 1 "Failed to unlock container" decrypt --password "$PW" -i "$WORK/sstr4.aea" -o "$WORK/x.out"
 # strength-ok: no-op copy decrypts fine
 cp "$WORK/e5.aea" "$WORK/sstrok.aea"
 "$CLI" aeadc decrypt --password "$PW" -i "$WORK/sstrok.aea" -o "$WORK/sstrok.out" 2>/dev/null && cmp -s "$WORK/sstrok.out" "$WORK/msg.txt" && ok str-ok || bad str-ok
@@ -365,6 +368,30 @@ cat "$WORK/p1-c.aea" "$WORK/e5.aea" > "$WORK/concat.aea"
 "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/concat.aea" -o "$WORK/concat.out" 2>/dev/null &&
 cmp -s "$WORK/concat.out" "$WORK/msg.txt" && ok concat || bad concat
 "$AEA" decrypt -key "$WORK/key32.bin" -i "$WORK/concat.aea" -o "$WORK/concat.oout" 2>/dev/null && cmp -s "$WORK/concat.oout" "$WORK/msg.txt" && ok concat-ora || bad concat-ora # A22-54 oracle trailing-data leg
+# fx23pw2 B8 (r23misc F7+B8 matrix recipe): mid-segment truncation of a
+# multi-segment archive decrypts to the validated-segment prefix only,
+# left in the -o file (rc1 both sides). Ours cell pins len+sha256 of the
+# prefix deterministically (awk plain is byte-deterministic; the random
+# key/salt cannot change decrypted prefix bytes); oracle -t1 must
+# byte-equal ours when the oracle is present, else SKIP-clean. Probed
+# r23misc: ours==oracle-t1 byte-equal at 4600000/5500000 of 6328540B,
+# oracle-default prefix stable 40/40 reps. Offsets below sit inside
+# segments (prefix = 1310720 / 2097152 complete-segment bytes).
+awk 'BEGIN{for(i=0;i<50000;i++)printf "line %05d The quick brown fox jumps over the lazy dog.\n", i}' > "$WORK/b8plain.txt"
+"$CLI" aeadc encrypt --profile 1 --key "$WORK/key32.bin" -a none --checksum sha256 --padding none -b 64k -i "$WORK/b8plain.txt" -o "$WORK/b8.aea" 2>/dev/null || bad b8-enc
+for _b8 in "1330340 1310720 31004c9e34db2a996bc71122f56724a54830c2af6e2b13b2d28ed28473adbc6d" "2183308 2097152 536381034cbe3b2b53466ac02aac937807cf8a7f9b15e6c67265fedf09ae498a"; do
+  _b8off=$(printf %s "$_b8" | cut -d' ' -f1); _b8len=$(printf %s "$_b8" | cut -d' ' -f2); _b8sha=$(printf %s "$_b8" | cut -d' ' -f3)
+  head -c "$_b8off" "$WORK/b8.aea" > "$WORK/b8trunc.aea"
+  rm -f "$WORK/b8-ours.out" "$WORK/b8-ora.out"
+  "$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$WORK/b8trunc.aea" -o "$WORK/b8-ours.out" 2>/dev/null; _b8rc=$?
+  _b8gotlen=missing; _b8gotsha=missing
+  if [ -f "$WORK/b8-ours.out" ]; then _b8gotlen=$(wc -c < "$WORK/b8-ours.out" | tr -d ' '); _b8gotsha=$(openssl dgst -sha256 -r "$WORK/b8-ours.out" | cut -d' ' -f1); fi
+  if [ "$_b8rc" -eq 1 ] && [ "$_b8gotlen" = "$_b8len" ] && [ "$_b8gotsha" = "$_b8sha" ]; then ok "b8-trunc-$_b8off"; else bad "b8-trunc-$_b8off(rc=$_b8rc len=$_b8gotlen sha=$_b8gotsha)"; fi
+  if [ -x "$AEA" ]; then
+    "$AEA" decrypt -t 1 -key "$WORK/key32.bin" -i "$WORK/b8trunc.aea" -o "$WORK/b8-ora.out" 2>/dev/null; _b8orc=$?
+    if [ "$_b8orc" -eq 1 ] && cmp -s "$WORK/b8-ours.out" "$WORK/b8-ora.out"; then ok "b8-trunc-$_b8off-ora-t1"; else bad "b8-trunc-$_b8off-ora-t1(rc=$_b8orc)"; fi
+  else echo "SKIP b8-trunc-$_b8off-ora-t1 (no oracle $AEA) [excluded from PASS/FAIL totals]"; fi
+done
 
 echo "== leg7 full tests/test_aea_enc.sh via aeadc-shim (system python3 only)"
 SHIM=$(cd "$HERE" && pwd)/aeadc-shim.sh
