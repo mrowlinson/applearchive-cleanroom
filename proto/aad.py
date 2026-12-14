@@ -793,7 +793,11 @@ def _under_repl_cfail(pat, target, repl, islink, cfails, htargets=None):
 def _open_parent_fd(path):
     """fx24fs2: (fd, base) for path's parent via component walk with
     dir_fd chaining (long-path safe; caller closes fd). Raises
-    OSError. C mirror: f_parent_fd src/aad.c."""
+    OSError. C mirror: f_parent_fd src/aad.c.
+    fx33dirfd (r24fs4 A3racer): component opens carry O_NOFOLLOW
+    (initial sep|"." anchor exempt) so a symlink swapped into a
+    parent component after the path checks fails ELOOP here
+    instead of being followed out of the jail."""
     parent, base = os.path.split(path)
     if not parent:
         parent = "."
@@ -803,8 +807,8 @@ def _open_parent_fd(path):
         for comp in parent.split(os.sep):
             if comp in ("", "."):
                 continue
-            nfd = os.open(comp, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
-                          dir_fd=fd)
+            nfd = os.open(comp, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                          | getattr(os, "O_NOFOLLOW", 0), dir_fd=fd)
             os.close(fd)
             fd = nfd
     except BaseException:
