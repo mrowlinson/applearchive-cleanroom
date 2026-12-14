@@ -27,15 +27,119 @@ _PIN_PRESET = 6
 _pin_lib = None
 
 
+def _machoname_deps(path):
+    """LC_LOAD_DYLIB install names from a Mach-O file (thin LE arm64/
+    x86_64, or first slice of a fat binary). Pure-python parse; []
+    on any mismatch so callers fall through to the next candidate."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(1 << 20)
+    except OSError:
+        return []
+    if len(data) < 16:
+        return []
+    magic = data[:4]
+    off = 0
+    if magic == b"\xca\xfe\xba\xbe":  # fat: first arch slice
+        if len(data) < 20:
+            return []
+        off = struct.unpack(">I", data[12:16])[0]
+        data = data[off:]
+        if len(data) < 16:
+            return []
+        magic = data[:4]
+    if magic == b"\xcf\xfa\xed\xfe":
+        hdr = 32
+    elif magic == b"\xce\xfa\xed\xfe":
+        hdr = 28
+    else:
+        return []
+    if len(data) < hdr:
+        return []
+    ncmds = struct.unpack("<I", data[16:20])[0]
+    deps = []
+    pos = hdr
+    for _ in range(ncmds):
+        if pos + 8 > len(data):
+            break
+        cmd, cmdsize = struct.unpack("<II", data[pos:pos + 8])
+        if cmdsize < 8:
+            break
+        if cmd in (0xC, 0x80000018, 0x1F) and cmdsize >= 12 and pos + 12 <= len(data):
+            nameoff = struct.unpack("<I", data[pos + 8:pos + 12])[0]
+            start = pos + nameoff
+            if 0 <= nameoff < cmdsize and start < pos + cmdsize <= len(data):
+                raw = data[start:pos + cmdsize].split(b"\x00")[0]
+                deps.append(raw.decode("utf-8", "surrogateescape"))
+        pos += cmdsize
+    return deps
+
+
+def _liblzma_candidates():
+    """Same-image liblzma candidates, most-derived first (fx64,
+    r45 P24-1): (1) the actual LC_LOAD_DYLIB dependency of the
+    stdlib _lzma binary this process imported; (2) a liblzma*.dylib
+    sibling of that binary; (3) find_library; (4) bare soname."""
+    cands = []
+    try:
+        import _lzma
+        origin = _lzma.__file__
+    except Exception:
+        origin = None
+    if origin:
+        for dep in _machoname_deps(origin):
+            if "lzma" in os.path.basename(dep):
+                cands.append(dep)
+        d = os.path.dirname(origin)
+        try:
+            for nm in sorted(os.listdir(d)):
+                if nm.startswith("liblzma") and nm.endswith(".dylib"):
+                    cands.append(os.path.join(d, nm))
+        except OSError:
+            pass
+    fl = ctypes.util.find_library("lzma")
+    if fl:
+        cands.append(fl)
+    cands.append("liblzma.5.dylib")
+    seen, out = set(), []
+    for c in cands:
+        if c not in seen:
+            seen.add(c)
+            out.append(c)
+    return out
+
+
 def _pin_library():
-    """The liblzma the stdlib _lzma module actually links (cached handle)."""
+    """The liblzma the stdlib _lzma module actually links (cached
+    handle): first candidate (see _liblzma_candidates) that loads
+    AND whose lzma_version_number cross-checks against its
+    lzma_version_string (major*10^7 + minor*10^4 + patch*10 +
+    stability). Documented fallback order ends at the bare soname;
+    _check_pin still refuses any non-5.8.4 image."""
     global _pin_lib
     if _pin_lib is None:
-        name = ctypes.util.find_library("lzma") or "liblzma.5.dylib"
-        lib = ctypes.CDLL(name)
-        lib.lzma_version_string.restype = ctypes.c_char_p
-        lib.lzma_version_string.argtypes = []
-        _pin_lib = lib
+        last = None
+        for name in _liblzma_candidates():
+            try:
+                lib = ctypes.CDLL(name)
+                lib.lzma_version_string.restype = ctypes.c_char_p
+                lib.lzma_version_string.argtypes = []
+                lib.lzma_version_number.restype = ctypes.c_uint32
+                lib.lzma_version_number.argtypes = []
+                vs = lib.lzma_version_string()
+                vn = lib.lzma_version_number()
+            except Exception as e:
+                last = e
+                continue
+            dec = "%d.%d.%d" % (vn // 10000000, (vn // 10000) % 1000,
+                                (vn // 10) % 1000)
+            if vs and vs.decode("ascii", "replace").startswith(dec):
+                _pin_lib = lib
+                break
+            last = OSError("lzma version cross-check failed for %s: "
+                           "string=%r number=%r" % (name, vs, vn))
+        if _pin_lib is None:
+            raise OSError("no loadable liblzma candidate: %s" % (last,))
     return _pin_lib
 
 

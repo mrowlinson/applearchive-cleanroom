@@ -27,7 +27,9 @@ from rb2 import DEFAULT_BLOCK, MAX_BLOCK, SUFFIX_MULT
 
 
 def parse_size(s):
-    m = re.fullmatch(r"(\d+)([bkmg]?)", s)
+    # fx64 (r45 P23-3): ASCII [0-9] only -- \d also matched unicode
+    # decimal digits (e.g. Arabic-Indic) that C rejects rc2.
+    m = re.fullmatch(r"([0-9]+)([bkmg]?)", s)
     if not m:
         raise ValueError("bad size %r" % s)
     return int(m.group(1)) * SUFFIX_MULT.get(m.group(2), 1)
@@ -84,34 +86,48 @@ def _unsupported(alg):
     raise SystemExit(2)
 
 
-def _write_atomic_stream(out, write_fn):
-    # temp in same dir + os.replace: a failed wrap/write never
-    # truncates a pre-existing OUT (clean rc path in main below).
-    d = os.path.dirname(os.path.abspath(out))
-    fd, tmp = tempfile.mkstemp(prefix=".aae-encode-", dir=d)
-    sigtemp.register(tmp)
+_THREADS_RE = re.compile(r"[ \t\n\r\f\v]*[+-]?[0-9](?:_?[0-9])*[ \t\n\r\f\v]*\Z")
+
+
+def _parse_threads(raw):
+    # fx64 (r45 P23-3): int() alone accepts unicode decimal digits;
+    # ASCII-only digit validation, int()-tolerant shape kept
+    # (surrounding ASCII whitespace, sign, single underscores
+    # between digits -- ' 2' and '1_0' stay rc0 as in C).
+    if not _THREADS_RE.match(raw):
+        return 0
     try:
-        with os.fdopen(fd, "wb") as f:
-            write_fn(f)
-        os.replace(tmp, out)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    finally:
-        sigtemp.unregister(tmp)
+        return int(raw)
+    except ValueError:
+        return 0
 
 
-def _write_atomic(out, data):
-    _write_atomic_stream(out, lambda f: f.write(data))
+def _write_out_stream(out, write_fn):
+    # fx64 (#0 oracle probe, r45 P23-1): oracle `aa archive` opens
+    # OUT in place -- write-through symlink/hardlink, /dev/stdout,
+    # create mode 0666&~umask, existing inode/mode preserved -- not
+    # temp+rename (which replaced links, mode 0600, rc1 EPERM on
+    # /dev/stdout). Callers build/spool the inner fully BEFORE this
+    # open, so a read failure still leaves pre-existing OUT intact
+    # (oracle bad-src cell).
+    with open(out, "wb") as f:
+        write_fn(f)
+
+
+def _write_out(out, data):
+    _write_out_stream(out, lambda f: f.write(data))
 
 
 def _write_spool(f, mm):
     mv = memoryview(mm)
-    for off in range(0, len(mv), 1024 * 1024):
-        f.write(mv[off:off + 1024 * 1024])
+    try:
+        for off in range(0, len(mv), 1024 * 1024):
+            f.write(mv[off:off + 1024 * 1024])
+    finally:
+        # fx64 (r45 P22-3): release before the caller's mmap close so
+        # a write failure propagates as its own OSError, never a
+        # BufferError from closing an exported mmap.
+        mv.release()
 
 
 def main(argv):
@@ -120,29 +136,17 @@ def main(argv):
     block = DEFAULT_BLOCK
     threads = 1
     raw_block = None
-    canon_alg = _pre_alg(argv)
+    raw_threads = None
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--alg":
             alg = _need_val(argv, i); i += 2
         elif a == "--block":
-            raw = _need_val(argv, i)
-            raw_block = raw
-            try:
-                block = parse_size(raw)
-            except ValueError:
-                _bad_block(canon_alg, raw)
+            raw_block = _need_val(argv, i)
             i += 2
         elif a == "--threads":
-            raw = _need_val(argv, i)
-            try:
-                threads = int(raw)
-            except ValueError:
-                threads = 0
-            if threads <= 0:
-                sys.stderr.write("invalid threads: %r (want int > 0)\n" % raw)
-                raise SystemExit(2)
+            raw_threads = _need_val(argv, i)
             i += 2  # accepted, ignored (deterministic single-threaded)
         elif src is None:
             src = argv[i]; i += 1
@@ -150,13 +154,28 @@ def main(argv):
             out = argv[i]; i += 1
         else:
             _usage("unexpected arg %r" % a)
-    if src is None or out is None:
-        _usage("need SRCDIR OUT.aar")
+    # fx64 (r45 P23-4): C validation order -- alg first, then
+    # positionals, then block, then threads (was: block/threads
+    # validated inline during the scan, so --alg bogus --block x
+    # reported the block error instead of unsupported alg).
     magics = {"lzfse": b"pbze", "zlib": b"pbzz"}
     if alg not in ("raw", "lzma", "lz4", "lzraven", "lzbitmap") + tuple(magics):
         _unsupported(alg)
+    if src is None or out is None:
+        _usage("need SRCDIR OUT.aar")
+    if raw_block is not None:
+        try:
+            block = parse_size(raw_block)
+        except ValueError:
+            _bad_block(alg, raw_block)
     if not 1 <= block <= MAX_BLOCK:
-        _bad_block(canon_alg, raw_block if raw_block is not None else str(block))
+        _bad_block(alg, raw_block if raw_block is not None else str(block))
+    if raw_threads is not None:
+        threads = _parse_threads(raw_threads)
+        if threads <= 0:
+            sys.stderr.write("invalid threads: '%s' (want int > 0)\n"
+                             % raw_threads)
+            raise SystemExit(2)
     srcb = os.fsencode(src)
     if alg in ("raw", "lz4"):
         # Streaming path: spool the whole tree's inner bytes to a
@@ -177,10 +196,10 @@ def main(argv):
         try:
             try:
                 if alg == "raw":
-                    _write_atomic_stream(
+                    _write_out_stream(
                         out, lambda f: _write_spool(f, inner))
                 else:
-                    _write_atomic_stream(
+                    _write_out_stream(
                         out, lambda f: write_pbz4(inner, f, blocksize=block))
             except OSError as e:
                 sys.stderr.write("encode.py: cannot write %s: %s\n"
@@ -219,7 +238,7 @@ def main(argv):
                 _fail(alg, "lzbitmap match-class input: %s" % e)
         else:
             data = wrap_pbze(inner, magic=magics[alg], blocksize=block)
-        _write_atomic(out, data)
+        _write_out(out, data)
     except OSError as e:
         sys.stderr.write("encode.py: cannot write %s: %s\n" % (out, e))
         raise SystemExit(1)
