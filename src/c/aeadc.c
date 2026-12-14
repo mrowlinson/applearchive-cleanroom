@@ -4934,6 +4934,7 @@ static char *dir_of(const char *path) {
     const char *s = strrchr(path, '/');
     size_t n = s ? (size_t)(s - path) : 0;
     if (s && n == 0) n = 1; /* "/x" -> "/" */
+    if (!s) n = 1; /* bare name -> "." (+ NUL needs 2 bytes) */
     char *d = malloc(n + 1);
     if (!d) return NULL;
     if (!s) { d[0] = '.'; d[1] = 0; return d; }
