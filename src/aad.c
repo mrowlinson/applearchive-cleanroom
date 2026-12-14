@@ -2489,40 +2489,19 @@ static int mkone_root(char *prefix, size_t plen, PCache *cache,
     pc_insert(cache, prefix, plen, NULL);
     return 0;
 }
-/* fx4 cluster A: parent components below the extraction root are
- * NEVER replaced. A non-dir occupant stays untouched, is recorded
- * in repl[] purely as a blocked-parent taint (so the child takes
- * the modal cfail path and nothing is created beneath it), and
- * 2 (blocked) is returned. Components at/above the root keep the
- * trusted mkone_root follow semantics (root init verified them). */
-static int mkone_parent(char *prefix, size_t plen, Repl *repl,
-                        PCache *cache, size_t rootlen) {
-    struct stat st;
-    assert(strlen(prefix) == plen);
-    if (pc_lookup(cache, prefix, plen)) return 0;
-    if (plen <= rootlen) return mkone_root(prefix, plen, cache, repl);
-    if (!lstat(prefix, &st)) {
-        if (S_ISDIR(st.st_mode)) {
-            pc_insert(cache, prefix, plen, repl);
-            return 0;
-        }
-        if (repl_add(repl, prefix, plen)) return -1;
-        return 2; /* blocked parent: untouched, no mkdir beneath */
-    }
-    if (mkdir(prefix, 0755)) {
-        if (errno == EEXIST && !lstat(prefix, &st)) {
-            if (S_ISDIR(st.st_mode)) {
-                pc_insert(cache, prefix, plen, repl);
-                return 0;
-            }
-            if (repl_add(repl, prefix, plen)) return -1;
-            return 2;
-        }
-        return -1;
-    }
-    pc_insert(cache, prefix, plen, repl);
-    return 0;
-}
+/* fx48 (r33fs7 F2'): mkdirs_parent below is the dirfd-chained
+ * successor of the former mkone_parent+mkdirs_parent full-path
+ * mkdir(prefix) loop. Per-component outcomes are the old
+ * mkone_parent/mkone_root semantics folded onto fstatat/mkdirat/
+ * unlinkat/openat against the pinned parent fd: components
+ * at/above the root (plen <= rootlen) follow symlinks exactly as
+ * mkone_root (link-to-dir kept, other non-dir unlinked+replaced,
+ * symlink-to-non-dir refused -1); components below the root are
+ * never replaced (non-dir occupant -> repl taint + return 2,
+ * fx4 cluster A). Descend opens follow only at/above the root
+ * (f_parent_fd split); below-root opens carry O_NOFOLLOW, so a
+ * component swapped to a symlink mid-walk fails ELOOP here
+ * instead of mkdirat creating dirs outside the jail. */
 static int mkdirs_root(const char *path, PCache *cache) {
     char tmp[4096];
     size_t i, n = strlen(path);
@@ -2547,19 +2526,115 @@ static int mkdirs_root(const char *path, PCache *cache) {
 }
 static int mkdirs_parent(const char *path, Repl *repl, PCache *cache,
                          size_t rootlen) {
-    char tmp[4096];
-    size_t i, n = strlen(path);
-    if (n >= sizeof tmp) return -1;
-    memcpy(tmp, path, n + 1);
-    for (i = 1; i < n; i++) {
-        if (tmp[i] == '/') {
-            tmp[i] = 0;
-            int r = mkone_parent(tmp, i, repl, cache, rootlen);
-            tmp[i] = '/';
-            if (r) return r;
+    char seg[4096], pfx[4096];
+    size_t n = strlen(path), i;
+    int fd;
+    if (n >= sizeof pfx) return -1;
+    fd = open(path[0] == '/' ? "/" : ".", O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return -1;
+    i = path[0] == '/' ? 1 : 0;
+    while (i < n) {
+        size_t j = i, plen, seglen;
+        struct stat st;
+        int above, ok = 0;
+        while (j < n && path[j] != '/') j++;
+        seglen = j - i;
+        if (!seglen || (seglen == 1 && path[i] == '.')) {
+            i = j + 1;
+            continue;
         }
+        plen = j;
+        above = plen <= rootlen;
+        memcpy(seg, path + i, seglen);
+        seg[seglen] = 0;
+        memcpy(pfx, path, plen);
+        pfx[plen] = 0;
+        if (pc_lookup(cache, pfx, plen)) {
+            ok = 1;
+        } else if (!fstatat(fd, seg, &st, AT_SYMLINK_NOFOLLOW)) {
+            if (S_ISDIR(st.st_mode)) {
+                pc_insert(cache, pfx, plen, above ? NULL : repl);
+                ok = 1;
+            } else if (!above) {
+                if (repl_add(repl, pfx, plen)) { close(fd); return -1; }
+                close(fd);
+                return 2; /* blocked: untouched, no mkdir beneath */
+            } else if (S_ISLNK(st.st_mode)) {
+                struct stat stt;
+                if (!fstatat(fd, seg, &stt, 0) &&
+                    S_ISDIR(stt.st_mode)) {
+                    pc_insert(cache, pfx, plen, NULL);
+                    ok = 1;
+                }
+            } else if (!unlinkat(fd, seg, 0)) {
+                /* mkone_root unlink+replace arm (at/above only) */
+                struct stat st2;
+                if (!fstatat(fd, seg, &st2, AT_SYMLINK_NOFOLLOW)) {
+                    if (S_ISDIR(st2.st_mode) ||
+                        (S_ISLNK(st2.st_mode) &&
+                         !fstatat(fd, seg, &st2, 0) &&
+                         S_ISDIR(st2.st_mode))) {
+                        repl_remove(repl, pfx, plen);
+                        pc_insert(cache, pfx, plen, NULL);
+                        ok = 1;
+                    }
+                } else if (errno == ENOENT) {
+                    if (!mkdirat(fd, seg, 0755)) {
+                        repl_remove(repl, pfx, plen);
+                        pc_insert(cache, pfx, plen, NULL);
+                        ok = 1;
+                    } else if (errno == EEXIST &&
+                               !fstatat(fd, seg, &st,
+                                        AT_SYMLINK_NOFOLLOW) &&
+                               (S_ISDIR(st.st_mode) ||
+                                (S_ISLNK(st.st_mode) &&
+                                 !fstatat(fd, seg, &st, 0) &&
+                                 S_ISDIR(st.st_mode)))) {
+                        repl_remove(repl, pfx, plen);
+                        pc_insert(cache, pfx, plen, NULL);
+                        ok = 1;
+                    }
+                }
+            }
+        } else if (errno == ENOENT) {
+            if (!mkdirat(fd, seg, 0755)) {
+                pc_insert(cache, pfx, plen, above ? NULL : repl);
+                ok = 1;
+            } else if (errno == EEXIST &&
+                       !fstatat(fd, seg, &st, AT_SYMLINK_NOFOLLOW)) {
+                if (!above) {
+                    if (S_ISDIR(st.st_mode)) {
+                        pc_insert(cache, pfx, plen, repl);
+                        ok = 1;
+                    } else {
+                        if (repl_add(repl, pfx, plen)) {
+                            close(fd); return -1;
+                        }
+                        close(fd);
+                        return 2;
+                    }
+                } else if (S_ISDIR(st.st_mode) ||
+                           (S_ISLNK(st.st_mode) &&
+                            !fstatat(fd, seg, &st, 0) &&
+                            S_ISDIR(st.st_mode))) {
+                    pc_insert(cache, pfx, plen, NULL);
+                    ok = 1;
+                }
+            }
+        }
+        if (!ok) { close(fd); return -1; }
+        {
+            int nfd = openat(fd, seg, O_RDONLY | O_DIRECTORY |
+                             (above ? 0 : O_NOFOLLOW));
+            int e = errno;
+            close(fd);
+            if (nfd < 0) { errno = e; return -1; }
+            fd = nfd;
+        }
+        i = j + 1;
     }
-    return mkone_parent(tmp, n, repl, cache, rootlen);
+    close(fd);
+    return 0;
 }
 /* true if any strict parent-prefix of target was replaced */
 static int under_replaced(const char *target, const Repl *repl) {
@@ -3893,10 +3968,50 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 first = hlc_first(hlcs, nhlcs, hlc_idx, hlc_cap, h,
                                   parena);
             if (first) {
-                unlink(target);
-                if (link(first, target)) {
-                    FAIL("link %s\n", target);
-                    fails++; hdr = 1; aborted = 1; break;
+                /* fx48 (r33fs7 F1'/r35gates7 D4): cohort link via
+                 * pinned parent dirfds (fx39 NOFOLLOW walk) +
+                 * basenames + donor REG recheck at link time
+                 * (oracle 0xc8113000 modal stanza, continue, no
+                 * sfails trailer) — was full-path unlink+link,
+                 * which followed a donor swapped for a symlink
+                 * out of the jail (alien inode aliased, rc0). */
+                char fbase[4096], tbase[4096];
+                int sfd = f_parent_fd(first, fbase, sizeof fbase,
+                                      rootlen);
+                int dfd = sfd >= 0 ? f_parent_fd(target, tbase,
+                                                  sizeof tbase,
+                                                  rootlen) : -1;
+                struct stat dst;
+                int donor_ok = sfd >= 0 && dfd >= 0 &&
+                    !fstatat(sfd, fbase, &dst, AT_SYMLINK_NOFOLLOW) &&
+                    S_ISREG(dst.st_mode);
+                if (!donor_ok) {
+                    const char *drel = first, *trel = target;
+                    if (!strncmp(first, root, rootlen)) {
+                        drel = first + rootlen;
+                        if (*drel == '/') drel++;
+                    }
+                    if (!strncmp(target, root, rootlen)) {
+                        trel = target + rootlen;
+                        if (*trel == '/') trel++;
+                    }
+                    print_hdr(&hdr, 0xc8113000);
+                    fprintf(stderr, "donor is not a regular "
+                            "file: %s\nbad donor for: %s\n",
+                            drel, trel);
+                    if (dfd >= 0) close(dfd);
+                    if (sfd >= 0) close(sfd);
+                    fails++; closefail = 1;
+                } else {
+                    int lrc;
+                    (void)unlinkat(dfd, tbase, 0);
+                    lrc = linkat(sfd, fbase, dfd, tbase, 0);
+                    close(dfd);
+                    close(sfd);
+                    if (lrc) {
+                        FAIL("link %s\n", target);
+                        fails++; hdr = 1; aborted = 1; break;
+                    }
                 }
             } else {
                 size_t dl = 0;
