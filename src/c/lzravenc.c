@@ -952,7 +952,13 @@ static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
              * latest maps / plain fallback.  headsK serves as
              * the temporary bucket heads while prevk is built
              * (the old separate thead malloc), then is reset
-             * to the online state below. */
+             * to the online state below.  fx45 (r31enc6 B2):
+             * prevk slots outside {0} U [4..] with p+5<=n stay
+             * unwritten by the build below, but k=5 chain walks
+             * (pk[q]) can reach them, so prefill -1 (chain end)
+             * over the whole slice first -- malloc garbage made
+             * the parse heap-layout dependent. */
+            memset(occ->prevk, 0xFF, n * sizeof(int32_t));
             memset(occ->headsK, 0xFF, RV_KHEADSIZE * sizeof(int32_t));
             for (size_t p = 0; p < n; p++) {
                 if (!(p == 0 || p >= 4)) continue;
