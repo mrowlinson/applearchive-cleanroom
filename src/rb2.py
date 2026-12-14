@@ -23,7 +23,10 @@ import re
 import struct
 import sys
 
-_DIGITS = re.compile(r"\d+")
+# fx64 (r45 P24-2): ASCII-only digits/whitespace -- \d and str.strip()
+# both accept unicode (fullwidth digits, NBSP) that C rejects.
+_ASCII_WS = " \t\n\r\f\v"
+_DIGITS = re.compile(r"[0-9]+")
 
 MAGICS = {
     "lzraven": bytes.fromhex("70627a6d"),   # pbzm (own pin m-empty-lzraven-magic)
@@ -39,7 +42,7 @@ def suffix_value(s, strip=False, fold=False):
     optional strip and suffix removal (callers map errors from it).
     fold: case-insensitive suffix (proto/aead); else lowercase-only."""
     if strip:
-        s = s.strip()
+        s = s.strip(_ASCII_WS)
     if not s:
         return None, s
     tail = s[-1].lower() if fold else s[-1]

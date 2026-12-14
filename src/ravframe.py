@@ -74,32 +74,41 @@ def parse(buf):
         raise ValueError("bad 12B trailer %s" % buf[4:].hex())
     if len(buf) < 16:
         raise ValueError("too short (%d)" % len(buf))
-    if buf[-4:] != TRAILER:
-        raise ValueError("bad trailer %s" % buf[-4:].hex())
     f2 = struct.unpack("<I", buf[4:8])[0]
     frames = []
     off = 8
-    end = len(buf) - 4
-    first = True
-    while off < end:
-        if off + 4 > end:
-            raise ValueError("truncated frame header at %d" % off)
+    # fx64 (r45 P24-3): exact frame chain -- scan to the first CLOSE
+    # word (the trailer); it must be the final word of the stream,
+    # every frame payload is capped at FRAME_CAP (one 512K block),
+    # and a stored frame that is followed by another frame must be
+    # exactly FRAME_CAP (decoder loop-top block-boundary rule,
+    # port/lzraven-dec walk: out %% RAV_BLOCK != 0 is framing error).
+    while True:
+        if off + 4 > len(buf):
+            raise ValueError("truncated frame header at %d (no CLOSE)" % off)
         f3 = struct.unpack("<I", buf[off:off + 4])[0]
+        if f3 == 0:
+            off += 4
+            break
         store = f3 & 1
         plen = (f3 - store) // 4096
         if (f3 - store) % 4096:
             raise ValueError("F3 not multiple of 4096 at %d: %08x" % (off, f3))
         if plen == 0:
             raise ValueError("zero-length frame at %d" % off)
-        if first and plen > FRAME_CAP:
-            raise ValueError("first frame payload %d over cap" % plen)
-        if off + 4 + plen > end:
+        if plen > FRAME_CAP:
+            raise ValueError("frame payload %d over cap at %d" % (plen, off))
+        if off + 4 + plen > len(buf):
             raise ValueError("frame overruns at %d (plen %d)" % (off, plen))
         frames.append((f3, store, off + 4, plen))
         off += 4 + plen
-        first = False
-    if off != end:
-        raise ValueError("frames end at %d, want %d" % (off, end))
+    if off != len(buf):
+        raise ValueError("trailing bytes after CLOSE at %d (%d extra)"
+                         % (off, len(buf) - off))
+    for i in range(len(frames) - 1):
+        if frames[i][1] and frames[i][3] != FRAME_CAP:
+            raise ValueError("non-final stored frame payload %d != cap %d at %d"
+                             % (frames[i][3], FRAME_CAP, frames[i][2] - 4))
     return f2, frames
 
 

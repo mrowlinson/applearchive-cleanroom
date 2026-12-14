@@ -191,8 +191,18 @@ def cmd_aar_decode(argv):
     if exe is None:
         return _die("missing C decode binary: %s (build: make OUTDIR=<nvme>/build/decode-writer)" %
                     os.environ.get("AAD_BIN", _AAD_DEFAULT))
-    os.makedirs(dst, exist_ok=True)
-    os.execv(exe, [exe, src, dst])
+    try:
+        os.makedirs(dst, exist_ok=True)
+    except OSError:
+        # fx64 audit (r45 P22-8 same class): C mirrors root-mkdir
+        # failure as bare rc1 "extract failed" (cli.c fx44), never a
+        # traceback.
+        sys.stderr.write("extract failed")
+        return 1
+    try:
+        os.execv(exe, [exe, src, dst])
+    except OSError as e:
+        return _die("aar-decode: cannot execute: %s" % e)
     return 2  # execv only returns on failure
 
 
@@ -229,6 +239,11 @@ def cmd_aar_list(argv):
     except aad.FmtErr as e:
         sys.stderr.write("aae-cli: aar-list: %s\n" % e)
         return 1
+    except OSError:
+        # fx64 (r45 P22-8): input OSError (dir, unreadable, race-
+        # deleted) is the canonical rc1 shape, never a traceback.
+        sys.stderr.write("aae-cli: aar-list: cannot read input\n")
+        return 1
     return 0
 
 
@@ -261,11 +276,17 @@ def cmd_aea_encrypt(argv):
         return _die("usage: aae-cli aea-encrypt --profile P [--alg A] [--block S] "
                     "[--threads N] [--password PW|--key HEX|...] IN OUT")
     if "threads" in opts:
+        # fx64 audit: ASCII-only digits (int() alone accepts unicode
+        # decimal digits C rejects); pinned texts unchanged.
+        import re as _re
+        _tv = opts["threads"]
+        _tok = _re.fullmatch(r"[ \t\n\r\f\v]*[+-]?[0-9](?:_?[0-9])*[ \t\n\r\f\v]*", _tv)
         try:
-            if int(opts["threads"]) <= 0:
-                raise ValueError
+            _tval = int(_tv) if _tok else 0
         except ValueError:
-            return _die("aea-encrypt: invalid threads: %r (want int > 0)" % opts["threads"])
+            _tval = 0
+        if not _tok or _tval <= 0:
+            return _die("aea-encrypt: invalid threads: '%s' (want int > 0)" % _tv)
     if len(pos) != 2:
         return _die("usage: aae-cli aea-encrypt --profile P [--alg A] [--block S] "
                     "[--threads N] [--password PW|--key HEX|...] IN OUT")
@@ -311,7 +332,10 @@ def cmd_aea_encrypt(argv):
         pass  # absent -o = stdout (contract stdio shape)
     else:
         args += ["-o", dst]
-    os.execv(args[0], args)
+    try:
+        os.execv(args[0], args)
+    except OSError as e:
+        return _die("aea-encrypt: cannot execute: %s" % e)
     return 2
 
 
@@ -354,7 +378,10 @@ def cmd_aea_decrypt(argv):
         pass  # absent -o = stdout (contract stdio shape)
     else:
         args += ["-o", dst]
-    os.execv(args[0], args)
+    try:
+        os.execv(args[0], args)
+    except OSError as e:
+        return _die("aea-decrypt: cannot execute: %s" % e)
     return 2
 
 
@@ -495,9 +522,15 @@ def cmd_aea_id(argv):
         except OSError:
             direct = False
         if direct:
-            return _aea_id_direct(py, ae)
+            try:
+                return _aea_id_direct(py, ae)
+            except OSError as e:
+                return _die("aea-id: cannot execute: %s" % e)
         return _aea_id_spooled(py, ae)
-    os.execv(py, [py, ae, "id", "-i", src])
+    try:
+        os.execv(py, [py, ae, "id", "-i", src])
+    except OSError as e:
+        return _die("aea-id: cannot execute: %s" % e)
     return 2
 
 

@@ -231,7 +231,11 @@ def iter_entry_parts(rel, st, typ, rootb=None):
             for nm, val in recs:
                 rec = len(nm) + 1 + len(val) + 4
                 xat += rec.to_bytes(4, "little") + nm + b"\x00" + val
-            h += b"XATA" + _u16len("XATA blob", xat)
+            # fx64 (r45 P22-4): oracle length kind is DAT-style
+            # A(u16)/B(u32)/C(u64) after the 3B tag (probed: 70049B
+            # blob emits XATB+u32le); a bare u16 refused >65535.
+            _xk, _xb = dat_kind(len(xat))
+            h += b"XAT" + _xk + _xb
         if typ == b"F" and st.st_nlink > 1:
             h += b"HLC1\x00"
         hdrsize = 6 + len(h)
@@ -240,11 +244,18 @@ def iter_entry_parts(rel, st, typ, rootb=None):
         yield b"AA01" + hdrsize.to_bytes(2, "little") + h
         if f is not None:
             remaining = n
+            got = 0
             while remaining > 0:
                 chunk = f.read(min(_FILE_CHUNK, remaining))
                 if not chunk:
-                    break
+                    # fx64 (r45 P22-1): DAT header already promised n
+                    # bytes; a short read (file truncated after the
+                    # header yield) must fail cannot-read class, never
+                    # silently emit a short payload under a long DAT.
+                    raise OSError("short read on %s: DAT promised %d bytes, got %d"
+                                  % (os.fsdecode(full), n, got))
                 remaining -= len(chunk)
+                got += len(chunk)
                 yield chunk
         if xat:
             yield xat
@@ -383,14 +394,18 @@ def spooled_inner(rootb, dirpath=None):
         else:
             yield b""
     finally:
+        # fx64 (r45 P22-3): a caller-held memoryview (traceback frames
+        # keep the write generator alive) makes mmap.close() raise
+        # BufferError; that must neither mask the body's OSError nor
+        # skip the unlink. Each cleanup step is independent.
         if mm is not None:
-            mm.close()
+            with contextlib.suppress(Exception):
+                mm.close()
         if fh is not None:
-            fh.close()
-        try:
+            with contextlib.suppress(Exception):
+                fh.close()
+        with contextlib.suppress(OSError):
             os.unlink(tmp)
-        except OSError:
-            pass
         sigtemp.unregister(tmp)
 
 
@@ -415,21 +430,15 @@ def script_main(wrap, alg=None, stream_wrap=None):
     if stream_wrap is not None:
         out = argv[1]
         d = os.path.dirname(os.path.abspath(out))
+        # fx64 (#0 oracle probe, r45 P22-2/P23-1): oracle `aa archive`
+        # opens OUT in place (write-through symlink/hardlink,
+        # /dev/stdout ok, create mode 0666&~umask, existing mode/ino
+        # preserved) -- NOT temp+rename. The inner is fully spooled
+        # before OUT is opened, so a read failure still leaves a
+        # pre-existing OUT intact (oracle bad-src cell).
         with spooled_inner(os.fsencode(argv[0]), dirpath=d) as imm:
-            fd, tmp = tempfile.mkstemp(prefix=".aae-encode-", dir=d)
-            sigtemp.register(tmp)
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    stream_wrap(imm, f)
-                os.replace(tmp, out)
-            except BaseException:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                raise
-            finally:
-                sigtemp.unregister(tmp)
+            with open(out, "wb") as f:
+                stream_wrap(imm, f)
         return
     data = build_inner(os.fsencode(argv[0]))
     out = wrap(data)  # evaluated BEFORE open: a wrap failure must
