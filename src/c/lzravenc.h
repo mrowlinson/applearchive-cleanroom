@@ -31,9 +31,9 @@ uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
  * n > 16MiB the charge is exactly the 16MiB-slice charge, the
  * finder workspace being reused per <=16MiB sub-slice); fx22 pos-only
  * entries are 4B pos+1, key recovered from bytes at stored pos)
- * plus, fx32, the measured per-frame TLS resident (dp/back/
- * ring/arena touched/token nodes/ops/emit/out at the frame
- * span; 81938500B at a full 524288-byte frame, instrumented).
+ * plus, fx32/fx71, the measured per-frame TLS resident
+ * (dp/back/token nodes/ops/emit/out plus the frozen model
+ * snapshot at the frame span).
  * Policy documented at the definition in lzravenc.c. */
 size_t lzraven_workspace_bytes(size_t n);
 #endif

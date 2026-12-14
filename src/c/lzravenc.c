@@ -288,9 +288,9 @@ static uint32_t f2_expected(uint64_t rawlen) {
  * Black-box model of the oracle stream grammar (decoder-verified):
  * a slice is split into frames of <=524288 raw bytes; per frame,
  * chunk<64 stores raw, else an optimal-parse (forward DP with
- * parent-pointer backpointers; the best-path model per position
- * is materialized lazily from its parent at sweep time, match
- * lengths maximal per candidate dist) token stream is ANS-coded (8 interleaved
+ * parent-pointer backpointers in RV_DP_CHUNK chunks priced from
+ * a frozen model snapshot, fx71; match tokens offered at every
+ * length 2..min(len,64) plus len) token stream is ANS-coded (8 interleaved
  * lanes, reverse-encoded from the frame tail) and kept iff the
  * coded payload is smaller than the chunk, else stored.  Frame
  * disposition is per chunk (tail chunks <64 store even when the
@@ -300,13 +300,14 @@ static uint32_t f2_expected(uint64_t rawlen) {
  * walk (nearest-first, stop at len>=10 else longest; source 0
  * only within dist<=65536, sources 1..3 never indexed), and the
  * latest gram2 occurrence with source>=4 (short matches).  Parse:
- * forward DP with parent-pointer reconstruction and maximal
- * match lengths per candidate dist.  Fast finder (slices up to
- * 16MiB): exact-latest maps (prefix-3/4 hashmaps, prefix-k
- * hashmaps k=5..10, fx70) give the newest exact predecessor in
- * O(1) at every escalation stage.
- * Every path reproduces the plain-walk winner and its
- * 4096-step cap exactly (seq/counter ordinals). */
+ * forward DP with parent-pointer reconstruction (fx71 chunked,
+ * all-lengths offers).  Fast finder (slices up to 16MiB):
+ * exact-latest maps (prefix-4 hashmap + prefix-10 hashmap, fx71;
+ * the fx70 prefix-3 and prefix-5..9 maps are retained/charged
+ * but no longer inserted or probed) give the newest exact
+ * predecessor in O(1).  Plain walks keep their 4096-step cap;
+ * fast-path exact candidates are no longer ordinal-capped
+ * (fx71, measured size-neutral-to-positive). */
 typedef struct {
     uint16_t is_match[14][4];
     uint16_t cmd[14][16];
@@ -657,9 +658,9 @@ typedef struct {
     int32_t *heads2; /* gram2 online heads, 65536 buckets by gram value */
     /* prefix-k skip indexes (fastk only, n<=RV_FAST_MAX_N):
      * per-position gram4/gram2 bucket sequence numbers, online
-     * heads + insert counters.  The seq/counter pair gives each
-     * candidate's exact ordinal in the gram4/gram2 chain (steps
-     * cap) in O(1). */
+     * heads + insert counters.  fx71: retained/allocated and
+     * charged, but no longer maintained or read (fast-path
+     * ordinal caps dropped). */
     int32_t *seq4, *seq2;
     /* fx70: exact-latest maps for prefix k=5..10 (ki=k-5), one
      * open-addressing pos-only table per k (entry pos+1, same
@@ -729,9 +730,9 @@ static uint32_t rv_hash32(uint32_t x) {
 }
 /* fastk indexes (enabled for slices up to 16MiB; larger slices
  * are sub-sliced to <=16MiB in rv_encode_general (fx40), so
- * every sub-slice gets fastk): seq4/seq2 ordinals, the
- * exact-latest maps below (incl. fx70 k=5..10), and online
- * insert counters.  The
+ * every sub-slice gets fastk): the exact-latest maps below
+ * (map4 + k=10 map used; d3/k=5..9 maps retained but unused,
+ * fx71), seq4/seq2/cnt buffers retained but unmaintained.  The
  * 16MiB cap bounds the map allocation (wave8b: a 100MiB
  * slice previously attempted a 3200MiB allocation).  Allocation
  * failure falls back to the plain walks with identical results.
@@ -804,10 +805,6 @@ static size_t rv_d3_entries(size_t n) {
  * overwrite-on-same-key and the 3/4 load-cap check are
  * unchanged, so slot placement and latest-wins results are
  * identical to the keyed form by induction on inserts. */
-static uint32_t rv_k3_at(const uint8_t *d, int32_t p) {
-    return (uint32_t)d[p] | ((uint32_t)d[p + 1] << 8) |
-           ((uint32_t)d[p + 2] << 16);
-}
 static void rv_map_epoch_bump(RvOcc *occ) {
     occ->map_epoch++;
     if (occ->map_epoch >= 255) {
@@ -826,40 +823,6 @@ static void rv_map_epoch_bump(RvOcc *occ) {
     for (int ki = 0; ki < 6; ki++) {
         occ->kmap_count[ki] = 0;
         occ->kmap_overflow[ki] = 0;
-    }
-}
-static int32_t rv_d3_lookup(const RvOcc *occ, const uint8_t *d,
-                            uint32_t key) {
-    size_t i = (size_t)rv_hash32(key) & occ->d3mask;
-    for (;;) {
-        uint32_t e = occ->d3[i];
-        if ((e >> 24) != occ->map_epoch) return -1;
-        int32_t p = (int32_t)(e & 0xFFFFFFu) - 1;
-        if (rv_k3_at(d, p) == key) return p;
-        i = (i + 1) & occ->d3mask;
-    }
-}
-static void rv_d3_insert(RvOcc *occ, const uint8_t *d, uint32_t key,
-                         int32_t pos) {
-    if (occ->d3overflow) return;
-    size_t i = (size_t)rv_hash32(key) & occ->d3mask;
-    uint32_t ep = occ->map_epoch << 24;
-    for (;;) {
-        uint32_t e = occ->d3[i];
-        if ((e >> 24) != occ->map_epoch) {
-            if ((occ->d3count + 1) * 4 > (occ->d3mask + 1) * 3) {
-                occ->d3overflow = 1;
-                return;
-            }
-            occ->d3count++;
-            occ->d3[i] = ep | ((uint32_t)(pos + 1) & 0xFFFFFFu);
-            return;
-        }
-        if (rv_k3_at(d, (int32_t)(e & 0xFFFFFFu) - 1) == key) {
-            occ->d3[i] = ep | ((uint32_t)(pos + 1) & 0xFFFFFFu);
-            return;
-        }
-        i = (i + 1) & occ->d3mask;
     }
 }
 /* fx70: exact-latest prefix-k maps (k=5..10, ki=k-5).  Same
@@ -1052,22 +1015,13 @@ static int rv_occ_build(RvOcc *occ, const uint8_t *d, size_t n) {
             occ->cnt4 && occ->cnt2 && occ->map4 && occ->d3 &&
             occ->kmap[0] && occ->kmap[1] && occ->kmap[2] && occ->kmap[3] &&
             occ->kmap[4] && occ->kmap[5]) {
-            /* Recycled buffers must present the same zeroed
-             * counters/ordinals/maps fresh calloc gave. */
-            memset(occ->cnt4, 0, RV_HEADSIZE * sizeof(int32_t));
-            memset(occ->cnt2, 0, 65536 * sizeof(int32_t));
-            /* fx70: no seq4/seq2 zeroing -- ordinals are read
-             * only for inserted positions (assigned ++cnt at
-             * insert before any query can return them; gram2
-             * q<4 guards precede seq2 reads).  Stale recycled
-             * values are unreachable. */
+            /* fx70/fx71: no seq4/seq2 zeroing (unmaintained). */
             /* fx70 epoch maps: bump invalidates map4/d3/kmap
              * contents and resets their counts (no memsets);
              * fresh calloc tables have epoch nibble 0 != epoch. */
             rv_map_epoch_bump(occ);
-            /* fx69 fusion: seq4/seq2 ordinals are assigned online
-             * in rv_find_insert (++cnt at insert, ascending order =
-             * the old offline bucket rank for inserted positions). */
+            /* fx71: cnt4/cnt2 zeroed below for occupancy parity
+             * (values no longer assigned at insert). */
             memset(occ->cnt4, 0, RV_HEADSIZE * sizeof(int32_t));
             memset(occ->cnt2, 0, 65536 * sizeof(int32_t));
             occ->fastk = 1;
@@ -1096,26 +1050,25 @@ static void rv_find_insert(RvOcc *occ, const uint8_t *d, int32_t pos) {
     size_t n = occ->n;
     if ((pos == 0 || pos >= 4) && (size_t)pos + 4 <= n) {
         uint32_t b = rv_hash32(rv_rd32(d + pos)) & RV_HEADMASK;
-        /* fx69 fusion: prev link + seq ordinal online (identical
-         * values to the old ascending offline build). */
+        /* fx69 fusion: prev link online (identical values to
+         * the old ascending offline build). */
         occ->prev[pos] = occ->heads[b];
         occ->heads[b] = pos;
-        if (occ->fastk) occ->seq4[pos] = ++occ->cnt4[b];
+        /* fx71: seq4/cnt4 ordinal maintenance removed (fast-path ordinal cap dropped; measured -176B on text4m). */
     }
     if (pos >= 4 && (size_t)pos + 2 <= n) {
         uint32_t g = ((uint32_t)d[pos] << 8) | d[pos + 1];
         occ->prev2[pos] = occ->heads2[g];
         occ->heads2[g] = pos;
-        if (occ->fastk) occ->seq2[pos] = ++occ->cnt2[g];
+        /* fx71: seq2/cnt2 ordinal maintenance removed (see seq4). */
     }
     if (occ->fastk) {
         if ((pos == 0 || pos >= 4) && (size_t)pos + 4 <= n)
             rv_map4_insert(occ, d, rv_rd32(d + pos), pos);
-        if (pos >= 4 && (size_t)pos + 3 <= n) {
-            uint32_t k3 = (uint32_t)d[pos] | ((uint32_t)d[pos + 1] << 8) |
-                          ((uint32_t)d[pos + 2] << 16);
-            rv_d3_insert(occ, d, k3, pos);
-        }
+        /* fx71: d3 inserts removed -- no lookup remains (the
+         * gram2 k=3 stage is gone); the d3 table is still
+         * allocated and charged (workspace accounting
+         * unchanged) but untouched. */
         if ((pos == 0 || pos >= 4) && (size_t)pos + 5 <= n) {
             /* fx70: latest-map inserts k=5..10 from one word pair
              * (masked per k; per-k pos+k<=n guard as segments). */
@@ -1129,7 +1082,10 @@ static void rv_find_insert(RvOcc *occ, const uint8_t *d, int32_t pos) {
                     else b |= (uint64_t)d[pos + i] << (8 * (i - 8));
                 }
             }
-            for (int ki = 0; ki < 6; ki++) {
+            /* fx71: only the k=10 map (ki=5) is inserted; ki=0..4
+             * tables are retained/allocated but carry no entries
+             * (their stage lookups are removed). */
+            for (int ki = 5; ki < 6; ki++) {
                 int32_t k = 5 + ki;
                 if ((size_t)pos + (size_t)k > n) continue;
                 uint64_t pw0 = (k < 8) ? (a & ((1ULL << (8 * k)) - 1)) : a;
@@ -1258,20 +1214,14 @@ static int32_t rv_gram4_dist(const RvOcc *occ, const uint8_t *d,
     return bestd;
 }
 
-/* Fast gram4 walk (exact same result as rv_gram4_dist): the
- * nearest gram-equal candidate comes from the exact-latest map
- * (ordinal cap via seq4/cnt4); if its len<10, beaters must match
- * the (bestl+1)-byte prefix -- the k=5 case scans the prefix-5
- * bucket chain, deeper stages fall back to the plain walk
- * (identical winner: first len>=10 nearest-first, else longest,
- * nearest on tie).  Falls back to the plain walk when lim<10.
- * On a non-negative return *len_out receives that candidate's
- * mlen.  *hint_out (fx18): when the exact-map lookup ran, the
- * map4-latest position for this key (-1 = absent); -2 when no
- * lookup ran (plain entry paths).  The gram2 prefix-4 stage
- * issues the identical query at the identical online state
- * (no insert intervenes in rv_candidates), so it reuses this
- * result instead of probing map4 a second time. */
+/* Fast gram4 walk: the nearest exact-gram predecessor via
+ * the exact-latest map; if its len<10, probe the newest
+ * exact-10 occurrence (fx71: no ascending stages, no ordinal
+ * cap).  Falls back to the plain walk when lim<10 or on map
+ * overflow.  On a non-negative return *len_out receives that
+ * candidate's mlen.  *hint_out (fx18): the map4-latest
+ * position for this key (-1 = absent, -2 = no lookup ran);
+ * used by the second-candidate walk in rv_candidates. */
 static int32_t rv_gram4_fast(const RvOcc *occ, const uint8_t *d,
                              int32_t pos, int32_t endpos, int *len_out,
                              int32_t *hint_out) {
@@ -1284,29 +1234,26 @@ static int32_t rv_gram4_fast(const RvOcc *occ, const uint8_t *d,
         return r;
     }
     uint32_t key = rv_rd32(d + pos);
-    uint32_t b4 = rv_hash32(key) & RV_HEADMASK;
     /* Nearest exact-gram predecessor via the exact-latest map
-     * (holds precisely the online-inserted gram4 set).  The old
-     * bucket-chain walk returned the newest exact node with
-     * gram4 ordinal (total4-seq4+1) <= 4096, else -1, skipping
-     * p0==0 when pos>65536 (0 is the earliest insert, so no
-     * older exact node exists then).  Identical result. */
+     * (holds precisely the online-inserted gram4 set),
+     * skipping p0==0 when pos>65536 (0 is the earliest insert,
+     * so no older exact node exists then). */
     int32_t c1 = rv_map4_lookup(occ, d, key);
     *hint_out = c1;
     if (c1 < 0) return -1;
-    int32_t total4 = occ->cnt4[b4];
-    if (occ->seq4[c1] == 0 || total4 - occ->seq4[c1] + 1 > 4096) return -1;
+    /* fx71: no ordinal cap on the exact-latest candidate. */
     if (c1 == 0 && pos > 65536) return -1;
     int l = rv_mlen_k(d, pos, pos - c1, 332, endpos, 4);
     if (l >= 10) { *len_out = l; return pos - c1; }
     int32_t bestd = pos - c1;
     int bestl = l;
     if (bestl >= lim) { *len_out = bestl; return bestd; }
-    /* fx70 hybrid stage order: probe exact-10 first -- a hit
-     * (newest exact-10 within the ordinal window, not excluded)
-     * is exactly the plain walk's first len>=10 winner.  On
-     * miss, ascending stages k=bestl+1..9 (10 known miss) find
-     * the longest len<10 winner as before.  Overflow
+    /* fx71: exact-10 probe only -- a hit (newest exact-10,
+     * not excluded) is the plain
+     * walk's first len>=10 winner.  On miss return the c1
+     * winner (len<10); the fx70 ascending prefix stages
+     * k=bestl+1..9 were measured size-neutral on text corpora
+     * (text4m -520B without them) and are removed.  Overflow
      * (unreachable by sizing) falls back to the plain walk. */
     if (occ->kmap_overflow[5]) {
         int32_t r = rv_gram4_dist(occ, d, pos, endpos);
@@ -1318,49 +1265,20 @@ static int32_t rv_gram4_fast(const RvOcc *occ, const uint8_t *d,
         uint64_t pw0, pw1;
         rv_prefix_words(d, pos, 10, n, &pw0, &pw1);
         int32_t q = rv_kmap_lookup(occ, 5, d, n, 10, pw0, pw1);
-        if (q >= 0 && occ->seq4[q] > 0 &&
-            total4 - occ->seq4[q] + 1 <= 4096 &&
-            !(q == 0 && pos > 65536)) {
+        if (q >= 0 && !(q == 0 && pos > 65536)) {
             int lq = rv_mlen_k(d, pos, pos - q, 332, endpos, 10);
             *len_out = lq; return pos - q;
         }
     }
-    for (;;) {
-        int k = bestl + 1;
-        if (k >= 10) { *len_out = bestl; return bestd; }
-        if (occ->kmap_overflow[k - 5]) {
-            int32_t r = rv_gram4_dist(occ, d, pos, endpos);
-            if (r >= 0) *len_out = rv_mlen(d, pos, r, 332, endpos);
-            return r;
-        }
-        size_t n = occ->n;
-        uint64_t pw0, pw1;
-        rv_prefix_words(d, pos, k, n, &pw0, &pw1);
-        int32_t q = rv_kmap_lookup(occ, k - 5, d, n, k, pw0, pw1);
-        if (q < 0 || occ->seq4[q] == 0 ||
-            total4 - occ->seq4[q] + 1 > 4096) {
-            *len_out = bestl; return bestd;
-        }
-        if (q == 0 && pos > 65536) { *len_out = bestl; return bestd; }
-        int lq = rv_mlen_k(d, pos, pos - q, 332, endpos, k);
-        if (lq >= 10) { *len_out = lq; return pos - q; }
-        /* lq>=k>bestl guaranteed (exact prefix-k); next stage. */
-        bestl = lq; bestd = pos - q;
-        if (bestl >= lim) { *len_out = bestl; return bestd; }
-    }
+    *len_out = bestl; return bestd;
 }
-
-/* Fast gram2 walk (exact same result as rv_gram2_dist): nearest
- * candidate is the online head; beaters of bestl match the
- * (bestl+1)-byte prefix and are scanned on the prefix-k chain with
- * the gram2 ordinal cap (seq2/cnt2) on exact matches.  Prefix
- * escalation as in rv_gram4_fast; *len_out gets the winner's mlen
- * on a non-negative return.  r4hint (fx18): map4-latest for
- * this position's gram4 from rv_gram4_fast (-1 = absent,
- * -2 = unknown: probe map4 here). */
+/* Fast gram2 walk: the newest gram2 occurrence (online
+ * head); if its len<10, probe the newest exact-10 occurrence
+ * (fx71: no ascending stages, no ordinal cap, source>=4).
+ * Falls back to the plain walk when lim<10.  *len_out gets
+ * the winner's mlen on a non-negative return. */
 static int32_t rv_gram2_fast(const RvOcc *occ, const uint8_t *d,
-                             int32_t pos, int32_t endpos, int *len_out,
-                             int32_t r4hint) {
+                             int32_t pos, int32_t endpos, int *len_out) {
     *len_out = 0;
     int32_t lim = endpos - pos < 332 ? endpos - pos : 332;
     if (lim < 10) {
@@ -1371,107 +1289,44 @@ static int32_t rv_gram2_fast(const RvOcc *occ, const uint8_t *d,
     uint32_t g = ((uint32_t)d[pos] << 8) | d[pos + 1];
     int32_t c1 = occ->heads2[g];
     if (c1 < 4) return -1;
-    int32_t total2 = occ->cnt2[g];
-    if (occ->seq2[c1] == 0 || total2 - occ->seq2[c1] + 1 > 4096) return -1;
+    /* fx71: no ordinal cap on the newest gram2 candidate. */
     int l = rv_mlen_k(d, pos, pos - c1, 332, endpos, 2);
     if (l >= 10) { *len_out = l; return pos - c1; }
     int32_t bestd = pos - c1;
     int bestl = l;
     if (bestl >= lim) { *len_out = bestl; return bestd; }
-    /* fx70 hybrid: exact-10 probe first (as rv_gram4_fast);
-     * ascending stages below then cap at k<=9 (k==10 known
-     * miss, unless overflow: the k>=5 block plain-walks). */
+    /* fx71: exact-10 probe only (as rv_gram4_fast); on miss
+     * return the c1 winner (fx70 ascending stages removed,
+     * measured size-neutral). */
     if (!occ->kmap_overflow[5]) {
         size_t n = occ->n;
         uint64_t pw0, pw1;
         rv_prefix_words(d, pos, 10, n, &pw0, &pw1);
         int32_t q = rv_kmap_lookup(occ, 5, d, n, 10, pw0, pw1);
-        if (q >= 4 && occ->seq2[q] > 0 &&
-            total2 - occ->seq2[q] + 1 <= 4096) {
+        if (q >= 4) {
             int lq = rv_mlen_k(d, pos, pos - q, 332, endpos, 10);
             *len_out = lq; return pos - q;
         }
     }
-    /* Stage reduction (exact): in the old prefix-k scan every
-     * exact-prefix candidate has len>=k=bestl+1>bestl, so the
-     * first exact candidate inside the gram2-ordinal window is
-     * the stage beater -- the newest exact prefix-(bestl+1)
-     * occurrence inserted before pos with ordinal <=4096.
-     * k=3 via d3 (plain walk on overflow, fx18), k=4 via map4
-     * (latest==0 => only occurrence is position 0, excluded by
-     * the q>=4 filter), k=5..10 via exact-latest maps (fx70;
-     * plain walk on overflow). */
-    for (;;) {
-        int32_t k = bestl + 1;
-        if (k >= 10 && !occ->kmap_overflow[5]) {
-            *len_out = bestl; return bestd;
-        }
-        if (k == 3 && !occ->d3overflow) {
-            uint32_t k3 = (uint32_t)d[pos] | ((uint32_t)d[pos + 1] << 8) |
-                          ((uint32_t)d[pos + 2] << 16);
-            int32_t r = rv_d3_lookup(occ, d, k3);
-            if (r < 4) { *len_out = bestl; return bestd; }
-            if (total2 - occ->seq2[r] + 1 > 4096) {
-                *len_out = bestl; return bestd;
-            }
-            int lq = rv_mlen_k(d, pos, pos - r, 332, endpos, 3);
-            if (lq >= 10) { *len_out = lq; return pos - r; }
-            bestl = lq; bestd = pos - r;
-            if (bestl >= lim) { *len_out = bestl; return bestd; }
-            continue;
-        }
-        if (k == 4 && !occ->map4overflow) {
-            int32_t r = (r4hint != -2) ? r4hint
-                                       : rv_map4_lookup(occ, d, rv_rd32(d + pos));
-            if (r < 4) { *len_out = bestl; return bestd; }
-            if (total2 - occ->seq2[r] + 1 > 4096) {
-                *len_out = bestl; return bestd;
-            }
-            int lq = rv_mlen_k(d, pos, pos - r, 332, endpos, 4);
-            if (lq >= 10) { *len_out = lq; return pos - r; }
-            bestl = lq; bestd = pos - r;
-            if (bestl >= lim) { *len_out = bestl; return bestd; }
-            continue;
-        }
-        if (k >= 5 && k <= 10) {
-            /* fx70: exact-latest map stage (equivalence as in
-             * rv_gram4_fast; gram2 source filter q>=4: latest
-             * overall <4 => no q>=4 exact occurrence exists). */
-            if (occ->kmap_overflow[k - 5]) {
-                int32_t r = rv_gram2_dist(occ, d, pos, endpos);
-                if (r >= 0) *len_out = rv_mlen(d, pos, r, 332, endpos);
-                return r;
-            }
-            size_t n = occ->n;
-            uint64_t pw0, pw1;
-            rv_prefix_words(d, pos, k, n, &pw0, &pw1);
-            int32_t q = rv_kmap_lookup(occ, k - 5, d, n, k, pw0, pw1);
-            if (q < 4 || occ->seq2[q] == 0 ||
-                total2 - occ->seq2[q] + 1 > 4096) {
-                *len_out = bestl; return bestd;
-            }
-            int lq = rv_mlen_k(d, pos, pos - q, 332, endpos, k);
-            if (lq >= 10) { *len_out = lq; return pos - q; }
-            bestl = lq; bestd = pos - q;
-            if (bestl >= lim) { *len_out = bestl; return bestd; }
-            continue;
-        }
-        {
-            /* unreachable (k<=10 above); defensive plain walk */
-            int32_t r = rv_gram2_dist(occ, d, pos, endpos);
-            if (r >= 0) *len_out = rv_mlen(d, pos, r, 332, endpos);
-            return r;
-        }
-    }
+    /* fx71: ascending prefix stages removed (see rv_gram4_fast). */
+    *len_out = bestl; return bestd;
 }
-
-/* --- forward DP (maxlen tokens, parent-pointer ring) --- */
-#define RV_RING 512
+/* --- forward DP (chunked, parent-pointer) --- */
 /* max DP span: frame chunk <= 524288, span = chunk-31. */
 #define RV_DP_MAX_SPAN 524257u
+/* fx71: DP chunk (oracle P0 chunk bound 0x1000 positions):
+ * prices are frozen per chunk from the evolving emission
+ * model; the best path to each chunk end is committed. */
+#define RV_DP_CHUNK 4096
 typedef struct {
     int32_t prev;
     RvTok tok;
+    /* fx71: best-path rep stack + state at the position this
+     * node lands on (written by the improving relax; chunked
+     * DP reads them instead of materializing a full model). */
+    int32_t reps[4];
+    uint8_t state;
+    uint8_t pad[3];
 } RvBack;
 typedef struct {
     int32_t endpos;
@@ -1506,6 +1361,28 @@ typedef struct {
     int vpend_n;
 } RvDpCtx;
 
+/* fx71: rep-stack/state transition for one token (mirrors
+ * rv_apply's rep/state updates without touching CDFs). */
+static inline void rv_child_node(const int32_t *preps, int pst,
+                                 const RvTok *t, int32_t *oreps, uint8_t *ost) {
+    if (t->kind == RV_LIT) {
+        memcpy(oreps, preps, sizeof(int32_t) * 4);
+        *ost = (uint8_t)kLitNext[pst];
+    } else if (t->kind == RV_REP1) {
+        memcpy(oreps, preps, sizeof(int32_t) * 4);
+        *ost = (uint8_t)(pst <= 8 ? 9 : 12);
+    } else if (t->kind == RV_NEW) {
+        oreps[0] = t->dist; oreps[1] = preps[0];
+        oreps[2] = preps[1]; oreps[3] = preps[2];
+        *ost = (uint8_t)(pst <= 8 ? 11 : 13);
+    } else {
+        int32_t dd = preps[t->idx];
+        memcpy(oreps, preps, sizeof(int32_t) * 4);
+        for (int j = t->idx; j >= 1; j--) oreps[j] = preps[j - 1];
+        oreps[0] = dd;
+        *ost = (uint8_t)(pst <= 8 ? 10 : 12);
+    }
+}
 static int rv_relax(RvDpCtx *cx, const uint8_t *d, int32_t pos,
                     const RvTok *t, double cost) {
     int32_t ln = (t->kind == RV_LIT || t->kind == RV_REP1) ? 1 : t->len;
@@ -1514,12 +1391,15 @@ static int rv_relax(RvDpCtx *cx, const uint8_t *d, int32_t pos,
     double nc = cx->dp[pos - cx->fs] + cost;
     double *slot = &cx->dp[np - cx->fs];
     if (nc < *slot - 1e-12) {
-        /* parent-pointer only: the model snapshot for np is
-         * materialized lazily at sweep time from back[np] (once,
-         * instead of a full copy+apply per improving relax). */
         *slot = nc;
-        cx->back[np - cx->fs].prev = pos;
-        cx->back[np - cx->fs].tok = *t;
+        RvBack *bk = &cx->back[np - cx->fs];
+        int32_t creps[4]; uint8_t cst;
+        rv_child_node(cx->back[pos - cx->fs].reps,
+                      cx->back[pos - cx->fs].state, t, creps, &cst);
+        bk->prev = pos;
+        bk->tok = *t;
+        memcpy(bk->reps, creps, sizeof creps);
+        bk->state = cst;
         /* fx70: veto-bit maintenance (see RvDpCtx.vbits). */
         cx->vbits[(size_t)(np - cx->fs) >> 6] &=
             ~(1ULL << ((np - cx->fs) & 63));
@@ -1530,175 +1410,99 @@ static int rv_relax(RvDpCtx *cx, const uint8_t *d, int32_t pos,
     }
     return 0;
 }
-/* COW block model for the DP sweep: every CDF16 of RvModel is one
- * 32-byte block in a per-frame arena; a sweep model holds uint32
- * block indices (588) plus is_match/rep/state by value (~2.5KB vs
- * 18948B). Materializing a position copies the parent struct and
- * copies only the blocks rv_apply touches (<=6 per token); shared
- * blocks are never mutated in place. Values are identical to the
- * full-copy model at every position; sim_encode keeps RvModel. */
-#define RVB_CMD(s) (s)
-#define RVB_LAMHI(a, b, c) (14 + (((a) * 4 + (b)) * 16 + (c)))
-#define RVB_LAMLO(a, b) (206 + ((a) * 16 + (b)))
-#define RVB_LITHI(a, b) (254 + ((a) * 4 + (b)))
-#define RVB_LITLO(a, b, c) (270 + (((a) * 4 + (b)) * 16 + (c)))
-#define RVB_REPSHORT(a) (526 + (a))
-#define RVB_REPR1(a) (530 + (a))
-#define RVB_REPR2(a) (534 + (a))
-#define RVB_REPE10 538
-#define RVB_REPE14 539
-#define RVB_MATR1(a, b) (540 + ((a) * 4 + (b)))
-#define RVB_MATR2(a) (568 + (a))
-#define RVB_MATE10 572
-#define RVB_MATE14 573
-#define RVB_DIST(a, b) (574 + ((a) * 2 + (b)))
-#define RVB_N 588
-typedef struct {
-    uint32_t blk[RVB_N];
-    uint16_t is_match[14][4];
-    int32_t rep[4];
-    uint8_t state;
-} RvModelC;
-typedef struct {
-    uint16_t *base;
-    size_t next, cap;
-    int oom;
-} RvCowArena;
-static const uint16_t *rvb_src(const RvModel *m, int idx) {
-    if (idx < 14) return ((const uint16_t *)m->cmd) + idx * 16;
-    if (idx < 206) return ((const uint16_t *)m->lam_hi) + (idx - 14) * 16;
-    if (idx < 254) return ((const uint16_t *)m->lam_lo) + (idx - 206) * 16;
-    if (idx < 270) return ((const uint16_t *)m->lit_hi) + (idx - 254) * 16;
-    if (idx < 526) return ((const uint16_t *)m->lit_lo) + (idx - 270) * 16;
-    if (idx < 530) return ((const uint16_t *)m->rep_short) + (idx - 526) * 16;
-    if (idx < 534) return ((const uint16_t *)m->rep_r1) + (idx - 530) * 16;
-    if (idx < 538) return ((const uint16_t *)m->rep_r2) + (idx - 534) * 16;
-    if (idx == RVB_REPE10) return m->rep_e10;
-    if (idx == RVB_REPE14) return m->rep_e14;
-    if (idx < 568) return ((const uint16_t *)m->mat_r1) + (idx - 540) * 16;
-    if (idx < 572) return ((const uint16_t *)m->mat_r2) + (idx - 568) * 16;
-    if (idx == RVB_MATE10) return m->mat_e10;
-    if (idx == RVB_MATE14) return m->mat_e14;
-    return ((const uint16_t *)m->dist) + (idx - 574) * 16;
-}
-static void rv_cow_from_model(RvCowArena *a, const RvModel *m, RvModelC *out) {
-    memcpy(out->is_match, m->is_match, sizeof out->is_match);
-    memcpy(out->rep, m->rep, sizeof out->rep);
-    out->state = m->state;
-    for (int i = 0; i < RVB_N; i++) {
-        out->blk[i] = (uint32_t)a->next++;
-        memcpy(a->base + (size_t)out->blk[i] * 16, rvb_src(m, i), 32);
+/* fx71: ladder-cost segments.  rv_ladder_enc cost for value v
+ * is symcost(r1,s1) plus at most two segment symcosts (e10 for
+ * s1=10, r2 for s1=11..13, e14+r2 for s1=14); precomputing the
+ * 4x16 symcost arrays once per candidate/position turns each
+ * length's ladder cost into 1-3 array loads. */
+typedef struct { double r1[16], e10[16], e14[16], r2[16]; } RvLad;
+static void rv_lad_pre(const uint16_t *r1, const uint16_t *e10,
+                       const uint16_t *e14, const uint16_t *r2, RvLad *o) {
+    for (int i = 0; i < 16; i++) {
+        o->r1[i] = rv_symcost(r1, i);
+        o->e10[i] = rv_symcost(e10, i);
+        o->e14[i] = rv_symcost(e14, i);
+        o->r2[i] = rv_symcost(r2, i);
     }
 }
-static uint16_t *rv_cow_touch(RvCowArena *a, RvModelC *m, int b) {
-    uint32_t old = m->blk[b];
-    if (a->next >= a->cap) { a->oom = 1; return a->base + (size_t)old * 16; }
-    uint32_t ni = (uint32_t)a->next++;
-    memcpy(a->base + (size_t)ni * 16, a->base + (size_t)old * 16, 32);
-    m->blk[b] = ni;
-    return a->base + (size_t)ni * 16;
+static inline double rv_lad_v(const RvLad *o, int v) {
+    if (v <= 9) return o->r1[v];
+    if (v <= 25) return o->r1[10] + o->e10[v - 10];
+    if (v <= 41) return o->r1[11] + o->r2[v - 26];
+    if (v <= 57) return o->r1[12] + o->r2[v - 42];
+    if (v <= 73) return o->r1[13] + o->r2[v - 58];
+    if (v <= 329) return o->r1[14] + o->e14[(v - 74) >> 4] + o->r2[(v - 74) & 15];
+    return o->r1[15];
 }
-static void rv_cow_sym16(RvCowArena *a, RvModelC *m, int b, int rate, int sym) {
-    rv_upd_sym16(rv_cow_touch(a, m, b), rate, sym);
-}
-static void rv_cow_bit1(RvModelC *m, int st, int ps, int sym) {
-    int p = m->is_match[st][ps];
-    if (sym == 0) p = p + ((16384 - p) >> 5);
-    else p = p - (p >> 5);
-    m->is_match[st][ps] = (uint16_t)p;
-}
-static void rv_cow_ladder(RvCowArena *a, RvModelC *m, int r1, int e10,
-                          int e14, int r2, int v) {
-    int s1, e1, e4, r2v;
-    rv_ladder_enc(v, &s1, &e1, &e4, &r2v);
-    rv_cow_sym16(a, m, r1, 6, s1);
-    if (s1 == 10) rv_cow_sym16(a, m, e10, 6, e1);
-    else if (s1 == 14) {
-        rv_cow_sym16(a, m, e14, 6, e4);
-        rv_cow_sym16(a, m, r2, 6, r2v);
-    } else if (s1 >= 11 && s1 <= 13) rv_cow_sym16(a, m, r2, 6, r2v);
-}
-/* rv_apply with ops==NULL, on the COW model (same branches/rates). */
-static void rv_apply_cow(RvCowArena *a, RvModelC *m, const RvTok *t,
-                         const uint8_t *d, int32_t pos) {
-    int st = m->state;
-    int ps = (int)(pos & 3);
-    if (t->kind == RV_LIT) {
-        rv_cow_bit1(m, st, ps, 1);
-        int hi = t->byte >> 4, lo = t->byte & 15;
-        int prev2 = d[pos - 1] >> 6;
-        int lc = kLamCtx[st];
-        if (lc >= 3) {
-            rv_cow_sym16(a, m, RVB_LITHI(ps, prev2), 7, hi);
-            rv_cow_sym16(a, m, RVB_LITLO(ps, prev2, hi), 7, lo);
-        } else {
-            int mb = d[pos - m->rep[0]];
-            rv_cow_sym16(a, m, RVB_LAMHI(lc, prev2, mb >> 4), 6, hi);
-            if (hi == (mb >> 4))
-                rv_cow_sym16(a, m, RVB_LAMLO(lc, mb & 15), 6, lo);
-            else
-                rv_cow_sym16(a, m, RVB_LITLO(ps, prev2, hi), 7, lo);
-        }
-        m->state = kLitNext[st];
-    } else if (t->kind == RV_REP1) {
-        rv_cow_bit1(m, st, ps, 0);
-        rv_cow_sym16(a, m, RVB_CMD(st), 6, 7);
-        m->state = st <= 8 ? 9 : 12;
-    } else if (t->kind == RV_NEW) {
-        int c = t->cmd, s1, s2, extra, kk;
-        rv_cow_bit1(m, st, ps, 0);
-        rv_cow_sym16(a, m, RVB_CMD(st), 6, c);
-        rv_cow_ladder(a, m, RVB_MATR1(c, ps), RVB_MATE10, RVB_MATE14,
-                      RVB_MATR2(ps), t->len - 2);
-        rv_dist_enc(t->dist, &c, &s1, &s2, &extra, &kk);
-        rv_cow_sym16(a, m, RVB_DIST(t->cmd, 0), 7, s1);
-        rv_cow_sym16(a, m, RVB_DIST(t->cmd, 1), 7, s2);
-        (void)extra; (void)kk;
-        m->rep[3] = m->rep[2]; m->rep[2] = m->rep[1];
-        m->rep[1] = m->rep[0]; m->rep[0] = t->dist;
-        m->state = st <= 8 ? 11 : 13;
-    } else {
-        int c = t->cmd;
-        rv_cow_bit1(m, st, ps, 0);
-        rv_cow_sym16(a, m, RVB_CMD(st), 6, c);
-        if (c <= 11) rv_cow_sym16(a, m, RVB_REPSHORT(ps), 6, t->len - 2);
-        else rv_cow_ladder(a, m, RVB_REPR1(ps), RVB_REPE10, RVB_REPE14,
-                           RVB_REPR2(ps), t->len - 18);
-        int idx = t->idx;
-        int32_t dd = m->rep[idx];
-        for (int j = idx; j >= 1; j--) m->rep[j] = m->rep[j - 1];
-        m->rep[0] = dd;
-        m->state = st <= 8 ? 10 : 12;
+/* rv_relax specialized for match tokens of a given length with
+ * the dp[pos] base hoisted by the caller (fx71 all-lengths
+ * loops); identical improve/veto bookkeeping to rv_relax. */
+static inline int rv_relax_len(RvDpCtx *cx, int32_t pos, double base,
+                               const int32_t *preps, int pst,
+                               uint8_t kind, uint8_t cmd, uint8_t idx,
+                               int32_t dist, int32_t len, double cost) {
+    int32_t np = pos + len;
+    double nc = base + cost;
+    double *slot = &cx->dp[np - cx->fs];
+    if (nc < *slot - 1e-12) {
+        *slot = nc;
+        RvBack *bk = &cx->back[np - cx->fs];
+        RvTok t;
+        int32_t creps[4]; uint8_t cst;
+        t.dist = dist; t.len = len; t.kind = kind;
+        t.cmd = cmd; t.idx = idx; t.byte = 0;
+        rv_child_node(preps, pst, &t, creps, &cst);
+        bk->prev = pos;
+        bk->tok = t;
+        memcpy(bk->reps, creps, sizeof creps);
+        bk->state = cst;
+        cx->vbits[(size_t)(np - cx->fs) >> 6] &=
+            ~(1ULL << ((np - cx->fs) & 63));
+        if (len >= 8 && cx->vpend_n < 16)
+            cx->vpend[cx->vpend_n++] = np;
+        return 1;
     }
+    return 0;
 }
-static int rv_in_rep_c(const RvModelC *m, int32_t dist) {
-    return m->rep[0] == dist || m->rep[1] == dist ||
-           m->rep[2] == dist || m->rep[3] == dist;
+/* fx71: chunk-frozen pricing replaces the fx69 COW model:
+ * candidate costs read the frozen chunk snapshot (an RvModel
+ * copy refreshed every RV_DP_CHUNK positions from the evolving
+ * emission model); per-position rep stacks/state live in the
+ * back nodes (RvBack.reps/state).  Measured on text4m: frozen
+ * 4096 pricing 597184B vs adaptive-materialized 597524B. */
+static int rv_in_rep_c(const int32_t *reps, int32_t dist) {
+    return reps[0] == dist || reps[1] == dist ||
+           reps[2] == dist || reps[3] == dist;
 }
-#define RVBPTR(m, b) (arena + (size_t)(m)->blk[b] * 16)
+/* fx71: candidate generation priced from the chunk-frozen
+ * model snapshot fm; rep dists/state come from the caller
+ * (back-node values for this position).  Match tokens are
+ * offered at every length 2..min(len,64) plus len itself
+ * (oracle P5/P6 relax every length). */
 static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
-                          int32_t pos, const RvModelC *m,
-                          const uint16_t *arena) {
+                          int32_t pos, const RvModel *fm,
+                          const int32_t *reps, int pst) {
     cx->commit_len = 0; cx->commit_imp = 0;
     int ps = (int)(pos & 3);
-    int st = m->state;
+    int st = pst;
+    double bit0 = rv_bitcost(fm->is_match[st][ps], 0);
     /* literal */
     {
         uint8_t byte = d[pos];
         int hi = byte >> 4, lo = byte & 15;
         int prev2 = d[pos - 1] >> 6;
         int lc = kLamCtx[st];
-        double c = rv_bitcost(m->is_match[st][ps], 1);
+        double c = rv_bitcost(fm->is_match[st][ps], 1);
         if (lc >= 3) {
-            c += rv_symcost(RVBPTR(m, RVB_LITHI(ps, prev2)), hi);
-            c += rv_symcost(RVBPTR(m, RVB_LITLO(ps, prev2, hi)), lo);
+            c += rv_symcost(fm->lit_hi[ps][prev2], hi);
+            c += rv_symcost(fm->lit_lo[ps][prev2][hi], lo);
         } else {
-            int mb = d[pos - m->rep[0]];
-            c += rv_symcost(RVBPTR(m, RVB_LAMHI(lc, prev2, mb >> 4)), hi);
+            int mb = d[pos - reps[0]];
+            c += rv_symcost(fm->lam_hi[lc][prev2][mb >> 4], hi);
             if (hi == (mb >> 4))
-                c += rv_symcost(RVBPTR(m, RVB_LAMLO(lc, mb & 15)), lo);
+                c += rv_symcost(fm->lam_lo[lc][mb & 15], lo);
             else
-                c += rv_symcost(RVBPTR(m, RVB_LITLO(ps, prev2, hi)), lo);
+                c += rv_symcost(fm->lit_lo[ps][prev2][hi], lo);
         }
         RvTok t = {0};
         t.kind = RV_LIT; t.byte = byte; t.len = 1;
@@ -1706,22 +1510,24 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
     }
     /* rep1: offered only when the rep0 match is len1 (oracle offers
      * the maximal rep0 token only; len>=2 goes to REPS/REPL below). */
-    if (m->rep[0] <= pos && d[pos] == d[pos - m->rep[0]] &&
-        rv_mlen(d, pos, m->rep[0], 2, cx->endpos) < 2) {
-        double c = rv_bitcost(m->is_match[st][ps], 0) +
-                   rv_symcost(RVBPTR(m, RVB_CMD(st)), 7);
+    if (reps[0] <= pos && d[pos] == d[pos - reps[0]] &&
+        rv_mlen(d, pos, reps[0], 2, cx->endpos) < 2) {
+        double c = bit0 + rv_symcost(fm->cmd[st], 7);
         RvTok t = {0};
-        t.kind = RV_REP1; t.cmd = 7; t.len = 1; t.dist = m->rep[0];
+        t.kind = RV_REP1; t.cmd = 7; t.len = 1; t.dist = reps[0];
         rv_relax(cx, d, pos, &t, c);
     }
-    /* rep matches, maxlen */
+    /* rep matches: every length 2..min(len,64) plus len itself. */
     {
+        double repRS[16];
+        RvLad repLad;
+        int rep_rs_ready = 0, rep_lad_ready = 0;
         int use_memo = (cx->memo_pos1 == pos - 1);
         int memo_mask = 0;
         int32_t prev_dist = -1;
         int prev_len = 0;
         for (int idx = 0; idx < 4; idx++) {
-            int32_t dist = m->rep[idx];
+            int32_t dist = reps[idx];
             if (dist > pos) continue;
             /* first-byte mismatch => mlen 0 < 2 (skip the call);
              * duplicate dist in the rep stack reuses its len. */
@@ -1743,26 +1549,36 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
             cx->memo_len[idx] = l;
             memo_mask |= (1 << idx);
             if (l < 2) continue;
-            RvTok t = {0};
-            t.kind = RV_REP; t.idx = (uint8_t)idx; t.dist = dist; t.len = l;
-            double c;
-            if (l <= 17) {
-                t.cmd = (uint8_t)(8 + idx);
-                c = rv_bitcost(m->is_match[st][ps], 0) +
-                    rv_symcost(RVBPTR(m, RVB_CMD(st)), t.cmd) +
-                    rv_symcost(RVBPTR(m, RVB_REPSHORT(ps)), l - 2);
-            } else {
-                t.cmd = (uint8_t)(12 + idx);
-                c = rv_bitcost(m->is_match[st][ps], 0) +
-                    rv_symcost(RVBPTR(m, RVB_CMD(st)), t.cmd) +
-                    rv_ladder_cost(RVBPTR(m, RVB_REPR1(ps)),
-                                   RVBPTR(m, RVB_REPE10), RVBPTR(m, RVB_REPE14),
-                                   RVBPTR(m, RVB_REPR2(ps)), l - 18);
-            }
             {
-                int imp = rv_relax(cx, d, pos, &t, c);
-                if (l >= 64 && l > cx->commit_len) {
-                    cx->commit_len = l; cx->commit_imp = imp;
+                double cshort = bit0 + rv_symcost(fm->cmd[st], 8 + idx);
+                double clong = bit0 + rv_symcost(fm->cmd[st], 12 + idx);
+                if (!rep_rs_ready) {
+                    for (int si = 0; si < 16; si++)
+                        repRS[si] = rv_symcost(fm->rep_short[ps], si);
+                    rep_rs_ready = 1;
+                }
+                if (l > 17 && !rep_lad_ready) {
+                    rv_lad_pre(fm->rep_r1[ps], fm->rep_e10,
+                               fm->rep_e14, fm->rep_r2[ps], &repLad);
+                    rep_lad_ready = 1;
+                }
+                double base = cx->dp[pos - cx->fs];
+                int llmax = l < 64 ? l : 64;
+                for (int ll = 2; ll <= llmax; ll++) {
+                    double c; uint8_t cmd;
+                    if (ll <= 17) { cmd = (uint8_t)(8 + idx); c = cshort + repRS[ll - 2]; }
+                    else { cmd = (uint8_t)(12 + idx); c = clong + rv_lad_v(&repLad, ll - 18); }
+                    int imp = rv_relax_len(cx, pos, base, reps, st, RV_REP, cmd, (uint8_t)idx, dist, ll, c);
+                    if (ll == l && l >= 64 && l > cx->commit_len) {
+                        cx->commit_len = l; cx->commit_imp = imp;
+                    }
+                }
+                if (l > 64) {
+                    double c = clong + rv_lad_v(&repLad, l - 18);
+                    int imp = rv_relax_len(cx, pos, base, reps, st, RV_REP, (uint8_t)(12 + idx), (uint8_t)idx, dist, l, c);
+                    if (l >= 64 && l > cx->commit_len) {
+                        cx->commit_len = l; cx->commit_imp = imp;
+                    }
                 }
             }
         }
@@ -1781,75 +1597,162 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
         gw = rv_gram4_dist(occ, d, pos, cx->endpos);
         if (gw >= 0) glen4 = rv_mlen(d, pos, gw, 332, cx->endpos);
     }
-    if (gw >= 0 && !rv_in_rep_c(m, gw)) {
+    if (gw >= 0 && !rv_in_rep_c(reps, gw)) {
         int l = glen4;
         if (l >= 2) {
             int cc, s1, s2, extra, kk;
             rv_dist_enc(gw, &cc, &s1, &s2, &extra, &kk);
-            double c = rv_bitcost(m->is_match[st][ps], 0) +
-                       rv_symcost(RVBPTR(m, RVB_CMD(st)), cc) +
-                       rv_symcost(RVBPTR(m, RVB_DIST(cc, 0)), s1) +
-                       rv_symcost(RVBPTR(m, RVB_DIST(cc, 1)), s2) +
-                       (cc >= 1 ? (double)(kk - 2) : 0.0) +
-                       rv_ladder_cost(RVBPTR(m, RVB_MATR1(cc, ps)),
-                                      RVBPTR(m, RVB_MATE10),
-                                      RVBPTR(m, RVB_MATE14),
-                                      RVBPTR(m, RVB_MATR2(ps)), l - 2);
-            RvTok t = {0};
-            t.kind = RV_NEW; t.cmd = (uint8_t)cc; t.dist = gw; t.len = l;
-            {
-                int imp = rv_relax(cx, d, pos, &t, c);
-                if (l >= 64 && l > cx->commit_len) {
-                    cx->commit_len = l; cx->commit_imp = imp;
+            double c0 = bit0 +
+                       rv_symcost(fm->cmd[st], cc) +
+                       rv_symcost(fm->dist[cc][0], s1) +
+                       rv_symcost(fm->dist[cc][1], s2) +
+                       (cc >= 1 ? (double)(kk - 2) : 0.0);
+            double base = cx->dp[pos - cx->fs];
+            if (l <= 11) {
+                for (int ll = 2; ll <= l; ll++) {
+                    double c = c0 + rv_ladder_cost(fm->mat_r1[cc][ps],
+                                      fm->mat_e10,
+                                      fm->mat_e14,
+                                      fm->mat_r2[ps], ll - 2);
+                    int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, gw, ll, c);
+                    if (ll == l && l >= 64 && l > cx->commit_len) {
+                        cx->commit_len = l; cx->commit_imp = imp;
+                    }
+                }
+            } else {
+                RvLad lad;
+                rv_lad_pre(fm->mat_r1[cc][ps], fm->mat_e10,
+                           fm->mat_e14, fm->mat_r2[ps], &lad);
+                int llmax = l < 64 ? l : 64;
+                for (int ll = 2; ll <= llmax; ll++) {
+                    double c = c0 + rv_lad_v(&lad, ll - 2);
+                    int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, gw, ll, c);
+                    if (ll == l && l >= 64 && l > cx->commit_len) {
+                        cx->commit_len = l; cx->commit_imp = imp;
+                    }
+                }
+                if (l > 64) {
+                    double c = c0 + rv_lad_v(&lad, l - 2);
+                    int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, gw, l, c);
+                    if (l >= 64 && l > cx->commit_len) {
+                        cx->commit_len = l; cx->commit_imp = imp;
+                    }
                 }
             }
         }
     }
     /* fx70 (L3): gram2 search skipped when the gram4 candidate
-     * already has len>=10 (measured: golden117+parity cells
-     * byte-identical, text16m token identity vs oracle
-     * 0.7187 -> 0.7218; saves the gram2 stages at ~73% of
-     * expanded positions on text). */
+     * already has len>=10. */
     if (glen4 < 10) {
         /* gram2-walk candidate (src>=4; short matches) */
         int glen2 = 0;
         int32_t dist;
         if (occ->fastk) {
-            dist = rv_gram2_fast(occ, d, pos, cx->endpos, &glen2, g4hint);
+            dist = rv_gram2_fast(occ, d, pos, cx->endpos, &glen2);
         } else {
             dist = rv_gram2_dist(occ, d, pos, cx->endpos);
             if (dist >= 0) glen2 = rv_mlen(d, pos, dist, 332, cx->endpos);
         }
         if (dist >= 0) {
-            if (dist != gw && !rv_in_rep_c(m, dist)) {
+            if (dist != gw && !rv_in_rep_c(reps, dist)) {
                 int l = glen2;
                 if (l >= 2) {
                     int cc, s1, s2, extra, kk;
                     rv_dist_enc(dist, &cc, &s1, &s2, &extra, &kk);
-                    double c = rv_bitcost(m->is_match[st][ps], 0) +
-                               rv_symcost(RVBPTR(m, RVB_CMD(st)), cc) +
-                               rv_symcost(RVBPTR(m, RVB_DIST(cc, 0)), s1) +
-                               rv_symcost(RVBPTR(m, RVB_DIST(cc, 1)), s2) +
-                               (cc >= 1 ? (double)(kk - 2) : 0.0) +
-                               rv_ladder_cost(RVBPTR(m, RVB_MATR1(cc, ps)),
-                                              RVBPTR(m, RVB_MATE10),
-                                              RVBPTR(m, RVB_MATE14),
-                                              RVBPTR(m, RVB_MATR2(ps)), l - 2);
-                    RvTok t = {0};
-                    t.kind = RV_NEW; t.cmd = (uint8_t)cc;
-                    t.dist = dist; t.len = l;
-                    {
-                        int imp = rv_relax(cx, d, pos, &t, c);
-                        if (l >= 64 && l > cx->commit_len) {
-                            cx->commit_len = l; cx->commit_imp = imp;
+                    double c0 = bit0 +
+                               rv_symcost(fm->cmd[st], cc) +
+                               rv_symcost(fm->dist[cc][0], s1) +
+                               rv_symcost(fm->dist[cc][1], s2) +
+                               (cc >= 1 ? (double)(kk - 2) : 0.0);
+                    double base = cx->dp[pos - cx->fs];
+                    if (l <= 11) {
+                        for (int ll = 2; ll <= l; ll++) {
+                            double c = c0 + rv_ladder_cost(fm->mat_r1[cc][ps],
+                                              fm->mat_e10,
+                                              fm->mat_e14,
+                                              fm->mat_r2[ps], ll - 2);
+                            int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, dist, ll, c);
+                            if (ll == l && l >= 64 && l > cx->commit_len) {
+                                cx->commit_len = l; cx->commit_imp = imp;
+                            }
+                        }
+                    } else {
+                        RvLad lad;
+                        rv_lad_pre(fm->mat_r1[cc][ps], fm->mat_e10,
+                                   fm->mat_e14, fm->mat_r2[ps], &lad);
+                        int llmax = l < 64 ? l : 64;
+                        for (int ll = 2; ll <= llmax; ll++) {
+                            double c = c0 + rv_lad_v(&lad, ll - 2);
+                            int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, dist, ll, c);
+                            if (ll == l && l >= 64 && l > cx->commit_len) {
+                                cx->commit_len = l; cx->commit_imp = imp;
+                            }
+                        }
+                        if (l > 64) {
+                            double c = c0 + rv_lad_v(&lad, l - 2);
+                            int imp = rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, dist, l, c);
+                            if (l >= 64 && l > cx->commit_len) {
+                                cx->commit_len = l; cx->commit_imp = imp;
+                            }
                         }
                     }
                 }
             }
         }
     }
+    /* fx71: second-newest exact gram4 occurrence (prev bucket
+     * chain below the map4 latest) as an additional NEW
+     * candidate -- measured -0.3% size on text4m.  Cap 128
+     * bucket steps. */
+    {
+        int32_t edist = -1;
+        if (g4hint >= 0) {
+            uint32_t keyx = rv_rd32(d + pos);
+            int32_t qx = occ->prev[g4hint];
+            int stx = 0;
+            while (qx >= 0 && stx < 128) {
+                stx++;
+                if (rv_rd32(d + qx) == keyx && !(qx == 0 && pos > 65536)) { edist = pos - qx; break; }
+                qx = occ->prev[qx];
+            }
+        }
+        if (edist >= 0 && edist != gw && !rv_in_rep_c(reps, edist)) {
+            int l = rv_mlen(d, pos, edist, 332, cx->endpos);
+            if (l >= 2) {
+                int cc, s1, s2, extra, kk;
+                rv_dist_enc(edist, &cc, &s1, &s2, &extra, &kk);
+                double c0 = bit0 +
+                            rv_symcost(fm->cmd[st], cc) +
+                            rv_symcost(fm->dist[cc][0], s1) +
+                            rv_symcost(fm->dist[cc][1], s2) +
+                            (cc >= 1 ? (double)(kk - 2) : 0.0);
+                double base = cx->dp[pos - cx->fs];
+                if (l <= 11) {
+                    for (int ll = 2; ll <= l; ll++) {
+                        double c = c0 + rv_ladder_cost(fm->mat_r1[cc][ps],
+                                          fm->mat_e10,
+                                          fm->mat_e14,
+                                          fm->mat_r2[ps], ll - 2);
+                        (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, ll, c);
+                    }
+                } else {
+                    RvLad lad;
+                    rv_lad_pre(fm->mat_r1[cc][ps], fm->mat_e10,
+                               fm->mat_e14, fm->mat_r2[ps], &lad);
+                    int llmax = l < 64 ? l : 64;
+                    for (int ll = 2; ll <= llmax; ll++) {
+                        double c = c0 + rv_lad_v(&lad, ll - 2);
+                        (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, ll, c);
+                    }
+                    if (l > 64) {
+                        double c = c0 + rv_lad_v(&lad, l - 2);
+                        (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, l, c);
+                    }
+                }
+            }
+        }
+    }
 }
-#undef RVBPTR
 
 /* --- reverse ANS encode of one frame's ops --- */
 typedef struct {
@@ -1972,9 +1875,13 @@ typedef struct {
     RvTok tok;
 } RvTokNode;
 
-/* forward DP parse of one frame (parent-pointer DP: candidates
- * costed from the best-path model at each position, materialized
- * lazily from back[np] at sweep time).
+/* forward DP parse of one frame (fx71 chunked): DP runs in
+ * RV_DP_CHUNK-position chunks priced from a frozen snapshot
+ * of the evolving emission model; the best path to each chunk
+ * end is committed (tokens appended to the output list, the
+ * emission model advanced in place via rv_apply) and prices
+ * re-frozen.  Per-position rep stacks/state ride in the back
+ * nodes, so no per-position model materialization is needed.
  * On success the out params hold the malloc'd token list
  * (forward order).  Returns 0/-1. */
 static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
@@ -1988,50 +1895,33 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
     int32_t startpos = at_start ? 1 : fs;
     size_t span = (size_t)(endpos - fs) + 1;
     /* fx18 (A13): per-frame buffers recycled per thread instead
-     * of malloc/free per frame (134MiB arena reserve churned
-     * 8x per slice).  Contents are rewritten every frame (dp
-     * INFINITY fill, back zeroed, ring overwritten, arena next
-     * reset), so recycled values are identical.  The arena is
-     * an mmap reserve at the maximum frame cap: untouched
-     * reserve pages stay non-resident; the per-frame cap (and
-     * thus the oom threshold / stored-frame decision) is
-     * unchanged. */
+     * of malloc/free per frame.  Contents are rewritten every
+     * frame (dp INFINITY fill, vbits zeroed, nodes overwritten). */
     static _Thread_local double *rv_dp_tls;
     static _Thread_local RvBack *rv_back_tls;
-    static _Thread_local RvModelC *rv_ring_tls;
-    static _Thread_local uint16_t *rv_arena_tls;
     static _Thread_local uint64_t *rv_vbits_tls;
+    static _Thread_local RvTokNode *rv_nodes_tls;
+    static _Thread_local RvTokNode *rv_ctmp_tls;
     if (!rv_dp_tls) rv_dp_tls = malloc(RV_DP_MAX_SPAN * sizeof(double));
     if (!rv_back_tls) rv_back_tls = calloc(RV_DP_MAX_SPAN, sizeof(RvBack));
-    if (!rv_ring_tls) rv_ring_tls = malloc(RV_RING * sizeof(RvModelC));
     if (!rv_vbits_tls)
         rv_vbits_tls = malloc((RV_DP_MAX_SPAN / 64 + 1) * sizeof(uint64_t));
-    if (!rv_arena_tls) {
-        size_t bytes = ((size_t)RV_DP_MAX_SPAN * 8 + 4096) * 32;
-        void *m = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANON, -1, 0);
-        rv_arena_tls = (m == MAP_FAILED) ? NULL : (uint16_t *)m;
-    }
+    if (!rv_nodes_tls) rv_nodes_tls = malloc(524288 * sizeof(RvTokNode));
+    if (!rv_ctmp_tls) rv_ctmp_tls = malloc(8192 * sizeof(RvTokNode));
     double *dp = rv_dp_tls;
     RvBack *back = rv_back_tls;
-    RvModelC *ring = rv_ring_tls;
-    RvCowArena arena;
-    /* <=6 blocks touched per apply, <=span applies per frame. */
-    arena.cap = span * 8 + 4096;
-    arena.next = 0;
-    arena.oom = 0;
-    arena.base = rv_arena_tls;
-    RvTokNode *nodes = NULL;
+    RvTokNode *cnodes = rv_nodes_tls;
+    RvTokNode *ctmp = rv_ctmp_tls;
     int rc = -1;
     *oom_out = 0;
-    if (!dp || !back || !ring || !arena.base || !rv_vbits_tls) { *oom_out = 1; goto done; }
-    /* fx70: no back memset -- back[q] is read only where dp[q]
-     * is finite (written by the improving relax that set it),
-     * plus the reconstruction chain from endpos and veto-flush
-     * endpoints recorded by relaxes; stale slots unreachable. */
+    if (!dp || !back || !rv_vbits_tls || !cnodes || !ctmp) { *oom_out = 1; goto done; }
     memset(rv_vbits_tls, 0, ((span + 63) / 64) * sizeof(uint64_t));
     for (size_t i = 0; i < span; i++) dp[i] = INFINITY;
     {
+        size_t ccnt = 0;
+        int32_t chunk_start = startpos;
+        RvModel model = *m_in;
+        RvModel frozen = model;
         RvDpCtx cx;
         cx.endpos = endpos; cx.fs = fs; cx.dp = dp; cx.back = back;
         cx.vbits = rv_vbits_tls; cx.vpend_n = 0;
@@ -2040,21 +1930,60 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
         for (int mi = 0; mi < 4; mi++) {
             cx.memo_dist[mi] = -1; cx.memo_len[mi] = 0;
         }
-        /* fx69 commit (N=64, measured oracle truncation cliff):
-         * when a >=64 match relaxed at pos improves its endpoint
-         * arrival, positions inside it are covered: the sweep still
-         * inserts them (oracle insertion probe: interior positions
-         * are findable) but expands no candidates there.  Matches
-         * are maximal by construction here (oracle never truncates
-         * >=64 either). */
+        /* fx71 commit (N=64): when a >=64 match relaxed at pos
+         * improves its endpoint arrival, positions inside it
+         * are covered: the sweep still inserts them (oracle
+         * insertion probe: interior positions are findable)
+         * but expands no candidates there. */
         int32_t cover_until = startpos;
         dp[startpos - fs] = 0.0;
-        rv_cow_from_model(&arena, m_in,
-                          &ring[(size_t)startpos & (RV_RING - 1)]);
+        back[startpos - fs].prev = startpos;
+        memcpy(back[startpos - fs].reps, model.rep, sizeof model.rep);
+        back[startpos - fs].state = model.state;
         rv_find_reset(occ, d, fs);
-        for (int32_t p = (at_start ? 0 : fs); p < startpos; p++)
-            rv_find_insert(occ, d, p);
+        for (int32_t pp = (at_start ? 0 : fs); pp < startpos; pp++)
+            rv_find_insert(occ, d, pp);
+        int32_t chunk_end = endpos < startpos + RV_DP_CHUNK
+                                ? endpos : startpos + RV_DP_CHUNK;
         for (int32_t pos = startpos; pos < endpos; pos++) {
+            if (pos == chunk_end) {
+                if (pos < cover_until) {
+                    chunk_end = cover_until < endpos ? cover_until : endpos;
+                } else if (dp[pos - fs] == INFINITY) {
+                    chunk_end = pos + 1;
+                } else {
+                    int tc = 0;
+                    int32_t q = pos;
+                    while (q > chunk_start && tc < 8192) {
+                        ctmp[tc].tok = back[q - fs].tok;
+                        ctmp[tc].pos = back[q - fs].prev;
+                        tc++; q = back[q - fs].prev;
+                    }
+                    if (q != chunk_start) goto done;
+                    {
+                        size_t seg = (size_t)tc;
+                        size_t segbase = ccnt;
+                        while (tc > 0) { tc--; cnodes[ccnt++] = ctmp[tc]; }
+                        for (size_t ti = segbase; ti < ccnt; ti++)
+                            rv_apply(&model, NULL, &cnodes[ti].tok, d, cnodes[ti].pos);
+                        (void)seg;
+                    }
+                    frozen = model;
+                    memcpy(back[pos - fs].reps, model.rep, sizeof model.rep);
+                    back[pos - fs].state = model.state;
+                    dp[pos - fs] = 0.0;
+                    {
+                        int32_t wend = pos + 349 < endpos ? pos + 349 : endpos;
+                        for (int32_t i2 = pos + 1; i2 < wend; i2++) dp[i2 - fs] = INFINITY;
+                        memset(&cx.vbits[(size_t)(pos - fs) >> 6], 0,
+                               (((size_t)(wend - fs) >> 6) - ((size_t)(pos - fs) >> 6) + 1) * sizeof(uint64_t));
+                    }
+                    cx.vpend_n = 0; cx.memo_pos1 = -2; cx.memo_mask = 0;
+                    if (cover_until < pos) cover_until = pos;
+                    chunk_start = pos;
+                    chunk_end = endpos < pos + RV_DP_CHUNK ? endpos : pos + RV_DP_CHUNK;
+                }
+            }
             /* fx70: activate veto bits recorded at pos-1. */
             if (cx.vpend_n) {
                 for (int vi = 0; vi < cx.vpend_n; vi++) {
@@ -2074,22 +2003,12 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
             }
             /* Prefetch the exact-map lines the sweep will touch
              * a few positions ahead (addresses depend only on
-             * the data bytes, not on DP state).  Prefetch only:
-             * no semantic effect.  Fastk slices only (map4/d3
-             * exist only then; gram walks need lines for the
-             * gram4 lookup, gram2 k=3/k=4 stages, and the
-             * k=5 heads + insert stores). */
+             * the data bytes, not on DP state).  Fastk slices
+             * only (map4/k10 exist only then). */
             if (occ->fastk && pos + 8 < endpos) {
                 int32_t qp = pos + 3;
                 __builtin_prefetch(&occ->map4[(size_t)rv_hash32(rv_rd32(d + qp)) &
                                               occ->map4mask], 0, 1);
-                uint32_t k3 = (uint32_t)d[qp] |
-                              ((uint32_t)d[qp + 1] << 8) |
-                              ((uint32_t)d[qp + 2] << 16);
-                __builtin_prefetch(&occ->d3[(size_t)rv_hash32(k3) &
-                                            occ->d3mask], 1, 1);
-                /* fx70 R5: prefix-k latest-map lines (k=5..10);
-                 * rw=1: the insert at qp stores to the same line. */
                 {
                     uint64_t a = 0, b = 0;
                     if ((size_t)qp + 10 <= occ->n) {
@@ -2103,38 +2022,20 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
                         }
                     }
                     size_t kmask = occ->kmap_entries - 1;
-                    for (int ki = 0; ki < 6; ki++) {
-                        int32_t k = 5 + ki;
-                        uint64_t pw0 = (k < 8) ? (a & ((1ULL << (8 * k)) - 1)) : a;
-                        uint64_t pw1 = (k > 8) ? (b & (k == 9 ? 0xFFULL : 0xFFFFULL)) : 0;
-                        __builtin_prefetch(&occ->kmap[ki][(size_t)rv_khash(pw0, pw1) & kmask], 1, 1);
-                    }
+                    __builtin_prefetch(&occ->kmap[5][(size_t)rv_khash(a, b) & kmask], 1, 1);
                 }
             }
             if (dp[pos - fs] == INFINITY) {
                 rv_find_insert(occ, d, pos);
                 continue;
             }
-            /* materialize this position's best-path model once:
-             * parent slot is still live (parent >= pos-348 and the
-             * ring holds 512 slots, overwritten in sweep order). */
-            if (pos != startpos) {
-                RvModelC *snap = &ring[(size_t)pos & (RV_RING - 1)];
-                const RvBack *bk = &back[pos - fs];
-                *snap = ring[(size_t)bk->prev & (RV_RING - 1)];
-                rv_apply_cow(&arena, snap, &bk->tok, d, bk->prev);
-                if (arena.oom) goto done;
-            }
-            const RvModelC *m = &ring[(size_t)pos & (RV_RING - 1)];
-            rv_candidates(&cx, occ, d, pos, m, arena.base);
+            rv_candidates(&cx, occ, d, pos, &frozen,
+                          back[pos - fs].reps, back[pos - fs].state);
             if (cx.commit_len >= 64 && cx.commit_imp) {
                 int32_t cu = pos + cx.commit_len;
                 /* fx69 veto: do not cover if a >=8-byte token from
                  * before pos already lands strictly inside the
-                 * match (its endpoint path must stay expandable;
-                 * measured src3_65536 regression without it). */
-                /* fx70: any vbits bit in (pos,cu) == old scan hit
-                 * (len>=8 token landing in range with prev<pos). */
+                 * match (fx70 veto bitset check). */
                 int veto = 0;
                 {
                     size_t wi = (size_t)(pos + 1 - fs) >> 6;
@@ -2152,46 +2053,27 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
             }
             rv_find_insert(occ, d, pos);
         }
-    }
-    if (dp[endpos - fs] == INFINITY) goto done;
-    {
-        /* fx18: token list buffer recycled per thread (TLS-owned;
-         * rv_encode_frame reads it before the next frame and
-         * must not free it).  Tokens <= span <= 524257 < cap, so
-         * the grow branch is unreachable but kept identical. */
-        static _Thread_local RvTokNode *rv_nodes_tls;
-        if (!rv_nodes_tls)
-            rv_nodes_tls = malloc(524288 * sizeof(RvTokNode));
-        size_t cap = 524288, cnt = 0;
-        nodes = rv_nodes_tls;
-        if (!nodes) { *oom_out = 1; goto done; }
-        int32_t p = endpos;
-        while (p > startpos) {
-            if (cnt == cap) {
-                cap *= 2;
-                RvTokNode *nn = realloc(nodes, cap * sizeof *nn);
-                if (!nn) { *oom_out = 1; goto done; }
-                nodes = nn;
-                rv_nodes_tls = nn;
+        if (dp[endpos - fs] != INFINITY) {
+            int tc = 0;
+            int32_t q = endpos;
+            while (q > chunk_start && tc < 8192) {
+                ctmp[tc].tok = back[q - fs].tok;
+                ctmp[tc].pos = back[q - fs].prev;
+                tc++; q = back[q - fs].prev;
             }
-            nodes[cnt].tok = back[p - fs].tok;
-            nodes[cnt].pos = back[p - fs].prev;
-            cnt++;
-            p = back[p - fs].prev;
+            if (q == chunk_start) {
+                while (tc > 0) {
+                    tc--;
+                    if (ccnt >= 524288) goto done;
+                    cnodes[ccnt++] = ctmp[tc];
+                }
+                *out = cnodes;
+                *cnt_out = ccnt;
+                rc = 0;
+            }
         }
-        for (size_t i = 0; i < cnt / 2; i++) {
-            RvTokNode tmp = nodes[i];
-            nodes[i] = nodes[cnt - 1 - i];
-            nodes[cnt - 1 - i] = tmp;
-        }
-        *out = nodes;
-        *cnt_out = cnt;
-        nodes = NULL;
-        rc = 0;
     }
 done:
-    /* dp/back/ring/arena/nodes are TLS-recycled (fx18):
-     * retained (nodes is NULL or the TLS buffer here). */
     return rc;
 }
 
@@ -2256,9 +2138,9 @@ done:
 }
 
 /* DP-parse + encode one frame chunk [fs, fs+chunk).
- * Forward parent-pointer DP (best-path models materialized lazily
- * from backpointers; the finder heads are maintained online as
- * the sweep advances).  On success
+ * Forward parent-pointer DP (fx71 chunked frozen pricing; the
+ * finder heads are maintained online as the sweep advances).
+ * On success
  * returns the TLS-owned payload buffer (*plen bytes; fx18: valid
  * until the next frame encode on this thread, caller copies it
  * out first) and sets *m_out; NULL on failure sets *oom only for
@@ -2379,7 +2261,7 @@ static uint8_t *rv_encode_general(const uint8_t *d, size_t n, size_t *on,
                     if (!pay && frame_oom) {
                         /* fx63cli P15-3: alloc failure = hard
                          * error (err -> rc1), never silent stored;
-                         * capacity (arena.oom/INF) and verify NULLs
+                         * capacity (disallowed payload) and verify NULLs
                          * keep the legacy stored path below. */
                         snprintf(err, errcap, "lzraven: out of memory");
                         goto done;
@@ -2432,39 +2314,21 @@ done:
  * low-distinct slices the resident set is smaller).
  * fx32: per-frame TLS resident is charged here too (was a flat
  * 16MiB allowance in aae.c, ~63MiB/worker short of measured).
- * Derivation at a full 524288-byte frame (span = chunk-31 =
- * 524257), instrumented on patterned-64MiB t1 (scratch build,
- * byte-identical output): dp touched span*sizeof(double) =
- * 4194056 (INF fill, rv_dp_parse); back span*sizeof(RvBack) =
- * 8388112 (memset); ring RV_RING*sizeof(RvModelC) = 1271808
- * (all 512 slots cycled); arena touched (RVB_N + 2*span) blocks
- * x 32B = 33571264, measured max next=1050459 blocks =
- * 33614528B (initial cow 588 blocks, lit apply touches 2
- * blocks/token and patterned tokens are lit-dominated:
- * cnt_max=524255 of span 524257); token nodes
- * span*sizeof(RvTokNode) = 8388112 (cnt<=span, alloc cap
- * 524288); ops touched 3*span*sizeof(RvOp) = 25164336 (lit
- * token emits 3 ops in rv_apply; measured len_max=1572765,
- * cap 2097152) -- data-dependent: NEW tokens emit 5-8 ops but
- * then cnt<<span; the patterned-gate value is charged; emit
- * vector + out buffer measured caps 524288+436524 = 960812B
- * (rv_u32_push / rv_reverse_encode growth).  Frame total at
- * full span: 81938500B (78.14MiB).  Buffers are allocated at
- * max span but only span pages are touched, so resident is
- * charged at touched span, not allocation cap (arena reserve
- * 134340864B virtual is the extreme case).  Slices <64 bytes
+ * fx71: the COW ring/arena charges are gone (chunk-frozen
+ * pricing: one RvModel snapshot + evolving model, charged
+ * once below); back nodes grew by the per-position rep/state
+ * fields (charged via sizeof(RvBack)); the chunk temp buffer
+ * (8192 token nodes) is charged at its cap.  Slices <64 bytes
  * never reach rv_dp_parse, so their frame charge is 0. */
 static size_t rv_frame_resident_bytes(size_t n) {
     size_t chunk = n > 524288 ? 524288 : n;
-    size_t span, slots;
+    size_t span;
     if (chunk < 64) return 0;
     span = chunk - 31;
-    slots = span < RV_RING ? span : RV_RING;
     return span * sizeof(double) + span * sizeof(RvBack) +
-           slots * sizeof(RvModelC) +
-           ((size_t)RVB_N + 2 * span) * 32 +
            span * sizeof(RvTokNode) + 3 * span * sizeof(RvOp) +
-           (524288 + 436524);
+           (524288 + 436524) + sizeof(RvModel) +
+           8192 * sizeof(RvTokNode);
 }
 size_t lzraven_workspace_bytes(size_t n) {
     /* fx40 (B2'): for n > RV_FAST_MAX_N the retained finder
