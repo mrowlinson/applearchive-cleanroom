@@ -59,7 +59,13 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 
 class FmtErr(Exception):
-    pass
+    # fx54 (r37io8 #5): padfail=True marks the padding-auth class
+    # (all segments validated, pad unsettled) so the
+    # decrypt sink applies the oracle emit rule; other failures use
+    # the quantum-floor rule.
+    def __init__(self, msg="", padfail=False):
+        super().__init__(msg)
+        self.padfail = padfail
 
 
 _comp_lib_obj = None
@@ -468,7 +474,7 @@ def _verify_signature(prof, blob, sig, sig_start, sig_end,
 
 
 def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
-                      prologue_end, range_off, range_size):
+                      prologue_end, range_off, range_size, emit=None):
     # fx16pw D10: root-header MAC is the unlock gate (oracle wrong-key
     # text); segment/cluster dec_ver failures below keep "HMAC mismatch".
     try:
@@ -488,16 +494,21 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
         raise FmtErr("Decryption")
     if range_size is not None and range_size < 0:
         range_size = None  # bed Q3: negative size = absent (C/oracle)
+    if range_off is not None or range_size is not None:
+        emit = None  # fx54: sink is the non-range path only
     shsz = 8 + CKSUM_SIZE[ckalg]
     if orig != 0 and len(blob) < prologue_end + shsz * segper + 32 + 32 * segper:
         raise FmtErr("Decryption failed")
-    if len(blob) < arc:
-        raise FmtErr("Decryption failed")
+    # fx54 (r37io8 #4/#5): the old len<arc pre-check is gone -- a
+    # truncated archive now fails at its actual read/pad point so
+    # the emit sink (and the BytesIO prefix) hold the validated
+    # prefix exactly like C/oracle. Truncated-pad after all
+    # segments is the padfail class (below), not a segfail.
     padkey = hkdf(32, kd.main, b"AEA_PAK")  # A-016B: interop const, NOTE-25 sanctioned
     if orig == 0:
-        if arc > prologue_end and not hmac.compare_digest(
-                hmac.digest(padkey, blob[prologue_end:arc], "sha256"), cmac):
-            raise FmtErr("padding auth failed")
+        if arc > prologue_end and (len(blob) < arc or not hmac.compare_digest(
+                hmac.digest(padkey, blob[prologue_end:arc], "sha256"), cmac)):
+            raise FmtErr("Decryption failed", padfail=True)
         return b""
     out = io.BytesIO()
     ci = 0
@@ -533,12 +544,18 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
                     raise FmtErr("segment size wrong")
                 if not hmac.compare_digest(cksum(ckalg, data), want_ck):
                     raise FmtErr("checksum wrong")
-                out.write(data)
+                if emit is not None:
+                    # fx54 (#4): verified segment -> dest sink now
+                    # (terminal segment held by the sink until the
+                    # padding verdict); BytesIO path unchanged.
+                    emit(data, plain_pos >= orig)
+                else:
+                    out.write(data)
             if plain_pos >= orig:
                 padstart = f.tell()
-                if arc > padstart and not hmac.compare_digest(
-                        hmac.digest(padkey, blob[padstart:arc], "sha256"), nmac):
-                    raise FmtErr("padding auth failed")
+                if arc > padstart and (len(blob) < arc or not hmac.compare_digest(
+                        hmac.digest(padkey, blob[padstart:arc], "sha256"), nmac)):
+                    raise FmtErr("Decryption failed", padfail=True)
                 if written_origin is None:
                     return b""
                 written = bytes(out.getbuffer())
@@ -553,7 +570,8 @@ def _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
 
 
 def decrypt_aea(blob, symkey=None, recip_priv=None, password=None, sign_pub=None,
-                range_off=None, range_size=None, pw_origin=PW_ORIGIN_ARGV):
+                range_off=None, range_size=None, pw_origin=PW_ORIGIN_ARGV,
+                emit=None):
     (f, hdr, prof, sstr, auth, sig_start, sig, sig_end, pub,
      salt, rmac, rdata, cmac, prologue_end) = _decrypt_prologue(blob)
     sender, recip, spub, symkey, salt = _resolve_symkey(
@@ -564,7 +582,7 @@ def decrypt_aea(blob, symkey=None, recip_priv=None, password=None, sign_pub=None
     _verify_signature(prof, blob, sig, sig_start, sig_end,
                       prologue_end, kd, spub)
     return _decrypt_clusters(blob, f, kd, auth, rmac, rdata, cmac,
-                             prologue_end, range_off, range_size)
+                             prologue_end, range_off, range_size, emit=emit)
 
 
 COMP_ENC = {"none": "-", "zlib": "z", "lzma": "x", "lz4": "4",
@@ -1145,44 +1163,28 @@ def _write_output(path, out, _direct=False):
         finally:
             os.close(fd)
         return
-    # Existing non-regular, non-link targets (/dev/null chrdev, fifo):
-    # cannot mkstemp beside them nor os.replace onto them. Write
-    # directly; `out` is already fully decrypted/validated, so
-    # corrupt-input cells to /dev/null still fail before this point.
+    # fx54 (r37io8 #2/#3): encrypt dest is ALWAYS temp+replace at
+    # mode 0600 (oracle-probed: symlink/hardlink/dangling dests are
+    # replaced without touching the target, FIFO dest replaced,
+    # /dev/null rc1 at mkstemp, DIRECTORY dest removed recursively
+    # then replaced -- trailing-slash dest rc1 intact). The old
+    # non-regular write-through + mode-preserve branches are gone.
     try:
         _st = os.lstat(path)
     except OSError:
         _st = None
-    if (_st is not None and not stat.S_ISREG(_st.st_mode)
-            and not stat.S_ISLNK(_st.st_mode)):
-        with open(path, "wb") as fh:
-            fh.write(out)
-        return
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".aead-out-", dir=d)
     _sigtemp.register(tmp)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(out)
-        # fx46 (B7'): mkstemp yields 0600; oracle/C preserve an
-        # existing dest's mode, else create 0666 & ~umask.
-        try:
-            _mode = None
-            if _st is not None:
-                try:
-                    _mode = stat.S_IMODE(os.stat(path).st_mode)
-                except OSError:
-                    _mode = stat.S_IMODE(_st.st_mode)
-            if _mode is None:
-                try:
-                    _um = os.umask(0)
-                    os.umask(_um)
-                except OSError:
-                    _um = 0o022
-                _mode = 0o666 & ~_um
-            os.chmod(tmp, _mode)
-        except OSError:
-            pass
+        os.chmod(tmp, 0o600)
+        if (_st is not None and stat.S_ISDIR(_st.st_mode)
+                and not path.endswith("/")
+                and os.path.basename(path) not in (".", "..", "")):
+            import shutil as _shutil
+            _shutil.rmtree(path)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -1325,19 +1327,134 @@ def _validate_decrypt_argv(a):
         raise FmtErr("Invalid profile: %s" % a.profile)
 
 
+class _DecSink:
+    # fx54 (r37io8 #4/#5): incremental decrypt emit sink mirroring
+    # the C quantum rule. Verified non-terminal segments enter a
+    # 256KiB accumulator flushed only in complete quanta, so a
+    # late segment/header failure leaves floor(validated/Q)*Q at
+    # the dest. The terminal segment is HELD until the padding
+    # verdict: success releases it; padfail releases it into the
+    # accumulator then flushes complete quanta only -- except a
+    # sub-64KiB original, whose padfail emit is the full plaintext
+    # (oracle probe: 65535 full, 65536 floored; C twins follow the
+    # same rule in dec_prefix_handoff / sdec_clusters).
+    _Q = 262144
+    _SMALL = 65536
+
+    def __init__(self, writefn, flushfn=None):
+        self._write = writefn
+        self._flushfn = flushfn
+        self.buf = bytearray()
+        self.hold = None
+        self.seen = 0
+
+    def __call__(self, data, terminal):
+        self.seen += len(data)
+        if terminal:
+            self.hold = bytes(data)
+            return
+        self.buf += data
+        self._flush_quanta()
+
+    def _flush_quanta(self):
+        while len(self.buf) >= self._Q:
+            self._write(bytes(self.buf[:self._Q]))
+            del self.buf[:self._Q]
+
+    def _done(self):
+        if self._flushfn is not None:
+            try:
+                self._flushfn()
+            except Exception:
+                pass
+
+    def success(self):
+        if self.hold is not None:
+            self.buf += self.hold
+            self.hold = None
+        if self.buf:
+            self._write(bytes(self.buf))
+            self.buf.clear()
+        self._done()
+
+    def padfail(self):
+        if self.hold is not None:
+            self.buf += self.hold
+            self.hold = None
+        if self.seen < self._SMALL:
+            if self.buf:
+                self._write(bytes(self.buf))
+                self.buf.clear()
+        else:
+            self._flush_quanta()
+            self.buf.clear()
+        self._done()
+
+    def abandon(self):
+        self.buf.clear()
+        self.hold = None
+        self._done()
+
+
 def _decrypt_cmd(a, blob):
     _validate_decrypt_argv(a)  # D3: syntax only; values unused below
+    # fx54 (r37io8 #1): decrypt in==out alias refused with input
+    # intact (stat follows links: same/./X/hardlink/symlink spellings
+    # all alias). Stanza "Decryption failed" = the C twin's text;
+    # documented divergence vs oracle (oracle truncates input rc1,
+    # ours rc1 intact). Fires before any dest truncation below;
+    # the input was only READ into RAM by _read_input.
+    if a.i is not None and a.o is not None:
+        try:
+            _si = os.stat(a.i)
+            _so = os.stat(a.o)
+        except OSError:
+            pass
+        else:
+            if _si.st_dev == _so.st_dev and _si.st_ino == _so.st_ino:
+                raise FmtErr("Decryption failed")
     # fx41 (r28 B3): oracle stream creation precedes cred loads --
     # every post-open dec failure (bad keyfile, pw gates, missing
     # cred, unlock) leaves a 0B -o. Stdin sniff rejects are created
     # in main's _read_input wrapper instead.
+    # fx54 (#4): non-range decrypts stream verified segments into
+    # the sink on an fd opened at this same fx41 point; range
+    # decrypts keep the whole-buffer path below (success bytes and
+    # 0B-on-failure behavior unchanged there).
+    _sink = None
+    _fd = None
+    _use_sink = a.range_offset is None and a.range_size is None
     if a.o is not None:
-        try:
-            _write_output(a.o, b"", _direct=True)
-        except (OSError, ValueError):
-            pass
-    symkey, pw, recip, spub, pw_origin = load_key_args(
-        a, "recipient_priv", "sign_pub", defer_sign=True)
+        if _use_sink:
+            try:
+                _fd = os.open(a.o, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
+            except (OSError, ValueError):
+                _fd = None
+            if _fd is not None:
+                def _sink_write(data, _fd=_fd):
+                    _mv = memoryview(data)
+                    _off = 0
+                    while _off < len(_mv):
+                        _n = os.write(_fd, _mv[_off:_off + 1048576])
+                        if _n <= 0:
+                            raise OSError("short write")
+                        _off += _n
+                _sink = _DecSink(_sink_write)
+        if _sink is None:
+            try:
+                _write_output(a.o, b"", _direct=True)
+            except (OSError, ValueError):
+                pass
+    elif _use_sink:
+        _sink = _DecSink(lambda d: sys.stdout.buffer.write(d),
+                         lambda: sys.stdout.buffer.flush())
+    try:
+        symkey, pw, recip, spub, pw_origin = load_key_args(
+            a, "recipient_priv", "sign_pub", defer_sign=True)
+    except BaseException:
+        if _fd is not None:
+            os.close(_fd)
+        raise
     if a.range_offset is not None and a.range_offset < 0:
         # bed Q3 (aeadc.c do_decrypt): bare 'Decryption' (no prefix/NL),
         # rc1, and an empty output file is created.
@@ -1347,6 +1464,34 @@ def _decrypt_cmd(a, blob):
             pass
         sys.stderr.write("Decryption")
         return 1
+    if _sink is not None:
+        try:
+            decrypt_aea(blob, symkey, recip, pw, spub,
+                        a.range_offset, a.range_size, pw_origin=pw_origin,
+                        emit=_sink)
+        except FmtErr as _e:
+            try:
+                if _e.padfail:
+                    _sink.padfail()
+                else:
+                    _sink.abandon()
+            except Exception:
+                pass
+            if _fd is not None:
+                os.close(_fd)
+            raise
+        except BaseException:
+            try:
+                _sink.abandon()
+            except Exception:
+                pass
+            if _fd is not None:
+                os.close(_fd)
+            raise
+        _sink.success()
+        if _fd is not None:
+            os.close(_fd)
+        return 0
     out = decrypt_aea(blob, symkey, recip, pw, spub,
                       a.range_offset, a.range_size, pw_origin=pw_origin)
     _write_output(a.o, out, _direct=True)

@@ -508,6 +508,35 @@ for _b8 in "1330340 1310720 31004c9e34db2a996bc71122f56724a54830c2af6e2b13b2d28e
   else echo "SKIP b8-trunc-$_b8off-ora-t1 (no oracle $AEA) [excluded from PASS/FAIL totals]"; fi
 done
 
+# fx54 (r37io8 #1): decrypt in==out alias REFUSED rc1 with input
+# byte-intact (stat-based guard; oracle instead truncates the input
+# to 0B rc1 -- documented divergence, ours preserves the input).
+# Spellings same/./X/hardlink/symlink x impls C+PY (PY via AEAD_PY
+# writer2-venv fallback like aea-battery; SKIP-clean when absent).
+AEAD_PY_FX54=${AEAD_PY:-}
+[ -n "$AEAD_PY_FX54" ] || { [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python ] && AEAD_PY_FX54=/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python; }
+alias_dec() { # $1=tag $2=impl(c|py) $3=spell $4=ctfile
+  _tag=$1; _impl=$2; _spell=$3; _ctf=$4
+  _d="$WORK/fx54-$_impl-$_spell"; mkdir -p "$_d"
+  cp "$_ctf" "$_d/X.aea"; cp "$_d/X.aea" "$_d/X.sent"
+  _ino0=$(stat -f %i "$_d/X.aea")
+  case "$_spell" in
+    same) _src="$_d/X.aea"; _dst="$_d/X.aea";;
+    dot) _src="$_d/./X.aea"; _dst="$_d/X.aea";;
+    hard) ln "$_d/X.aea" "$_d/Y.aea"; _src="$_d/X.aea"; _dst="$_d/Y.aea";;
+    sym) ln -s "$_d/X.aea" "$_d/Y.aea"; _src="$_d/X.aea"; _dst="$_d/Y.aea";;
+  esac
+  if [ "$_impl" = c ]; then _out=$("$CLI" aeadc decrypt --key "$WORK/key32.bin" -i "$_src" -o "$_dst" 2>&1); else _out=$("$AEAD_PY_FX54" "$REPO/proto/aead.py" decrypt --key "$WORK/key32.bin" -i "$_src" -o "$_dst" 2>&1); fi
+  _rc=$?
+  _ino1=$(stat -f %i "$_d/X.aea")
+  if [ $_rc -eq 1 ] && printf '%s' "$_out" | grep -qF -e "aead: Decryption failed" && cmp -s "$_d/X.aea" "$_d/X.sent" && [ "$_ino1" = "$_ino0" ]; then ok "$_tag"; else bad "$_tag(rc=$_rc out=$_out ino=$_ino0/$_ino1)"; fi
+}
+for _spell in same dot hard sym; do alias_dec "fx54-dec-alias-c-$_spell" c "$_spell" "$WORK/p1-c.aea"; done
+alias_dec "fx54-dec-alias-c-big-same" c same "$WORK/b8.aea"
+if [ -n "$AEAD_PY_FX54" ] && [ -x "$AEAD_PY_FX54" ]; then
+  for _spell in same dot hard sym; do alias_dec "fx54-dec-alias-py-$_spell" py "$_spell" "$WORK/p1-c.aea"; done
+else echo "SKIP fx54-dec-alias-py-* (no AEAD_PY venv) [excluded from PASS/FAIL totals]"; fi
+
 echo "== leg7 full tests/test_aea_enc.sh via aeadc-shim (system python3 only)"
 SHIM=$(cd "$HERE" && pwd)/aeadc-shim.sh
 if AEAD_PY="$SHIM" CLI="$CLI" sh "$HERE/test_aea_enc.sh" > "$WORK/aea-enc.log" 2>&1; then ok aea-enc-suite; else bad aea-enc-suite; fi
