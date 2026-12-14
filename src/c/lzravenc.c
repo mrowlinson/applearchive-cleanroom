@@ -1542,6 +1542,10 @@ struct RvLadCache {
     RvLad rep[4];
     uint32_t rep_gen[4];
     uint32_t next_gen;
+    double repRS[4][16];
+    uint32_t repRS_gen[4];
+    double cmdrep[14][4][2];
+    uint32_t cmdrep_gen[14];
 };
 static _Thread_local RvLadCache rv_ladcache_tls;
 static inline const RvLad *rv_lad_mat(RvDpCtx *cx, const RvModel *fm, int cc, int ps, int vmax) {
@@ -1558,6 +1562,23 @@ static inline const RvLad *rv_lad_rep(RvDpCtx *cx, const RvModel *fm, int ps) {
         cx->ladcache->rep_gen[ps] = cx->lad_gen;
     }
     return &cx->ladcache->rep[ps];
+}
+static inline const double *rv_repRS(RvDpCtx *cx, const RvModel *fm, int ps) {
+    if (cx->ladcache->repRS_gen[ps] != cx->lad_gen) {
+        for (int si = 0; si < 16; si++) cx->ladcache->repRS[ps][si] = rv_symcost(fm->rep_short[ps], si);
+        cx->ladcache->repRS_gen[ps] = cx->lad_gen;
+    }
+    return cx->ladcache->repRS[ps];
+}
+static inline double rv_cmdrep(RvDpCtx *cx, const RvModel *fm, int st, int idx, int lng) {
+    if (cx->ladcache->cmdrep_gen[st] != cx->lad_gen) {
+        for (int i = 0; i < 4; i++) {
+            cx->ladcache->cmdrep[st][i][0] = rv_symcost(fm->cmd[st], 8 + i);
+            cx->ladcache->cmdrep[st][i][1] = rv_symcost(fm->cmd[st], 12 + i);
+        }
+        cx->ladcache->cmdrep_gen[st] = cx->lad_gen;
+    }
+    return cx->ladcache->cmdrep[st][idx][lng];
 }
 /* rv_relax specialized for match tokens of a given length with
  * the dp[pos] base hoisted by the caller (fx71 all-lengths
@@ -1762,7 +1783,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
     }
     /* rep matches: every length 2..min(len,64) plus len itself. */
     {
-        double repRS[16];
+        const double *repRS;
         const RvLad *repLad;
         int rep_rs_ready = 0, rep_lad_ready = 0;
         int use_memo = (cx->memo_pos1 == pos - 1);
@@ -1793,21 +1814,22 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
             memo_mask |= (1 << idx);
             if (l < 2) continue;
             {
-                double cshort = bit0 + rv_symcost(fm->cmd[st], 8 + idx);
-                double clong = bit0 + rv_symcost(fm->cmd[st], 12 + idx);
-                if (!rep_rs_ready) {
-                    for (int si = 0; si < 16; si++)
-                        repRS[si] = rv_symcost(fm->rep_short[ps], si);
-                    rep_rs_ready = 1;
-                }
+                double cshort = bit0 + rv_cmdrep(cx, fm, st, idx, 0);
+                double clong = bit0 + rv_cmdrep(cx, fm, st, idx, 1);
+                if (!rep_rs_ready) { repRS = rv_repRS(cx, fm, ps); rep_rs_ready = 1; }
                 if (l > 17 && !rep_lad_ready) { repLad = rv_lad_rep(cx, fm, ps); rep_lad_ready = 1; }
                 double base = cx->dp[pos - cx->fs];
                 int llmax = l < 64 ? l : 64;
-                for (int ll = 2; ll <= llmax; ll++) {
-                    double c; uint8_t cmd;
-                    if (ll <= 17) { cmd = (uint8_t)(8 + idx); c = cshort + repRS[ll - 2]; }
-                    else { cmd = (uint8_t)(12 + idx); c = clong + rv_lad_v(repLad, ll - 18); }
-                    int imp = rv_relax_len(cx, pos, base, reps, st, RV_REP, cmd, (uint8_t)idx, dist, ll, c);
+                /* fx77 segment split: short lengths (direct repRS)
+                 * then long lengths (ladder); same relax order. */
+                int llshort = llmax < 17 ? llmax : 17;
+                for (int ll = 2; ll <= llshort; ll++) {
+                    double c = cshort + repRS[ll - 2];
+                    (void)rv_relax_len(cx, pos, base, reps, st, RV_REP, (uint8_t)(8 + idx), (uint8_t)idx, dist, ll, c);
+                }
+                for (int ll = llshort + 1; ll <= llmax; ll++) {
+                    double c = clong + rv_lad_v(repLad, ll - 18);
+                    int imp = rv_relax_len(cx, pos, base, reps, st, RV_REP, (uint8_t)(12 + idx), (uint8_t)idx, dist, ll, c);
                     if (ll == l && l >= 64 && l > cx->commit_len) {
                         cx->commit_len = l; cx->commit_imp = imp;
                     }
@@ -2317,8 +2339,9 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
              * only (map4/k10 exist only then). */
             if (occ->fastk && pos + 8 < endpos) {
                 int32_t qp = pos + 3;
-                __builtin_prefetch(&occ->map4[(size_t)rv_hash32(rv_rd32(d + qp)) &
-                                              occ->map4mask], 0, 1);
+                { uint32_t h32qp = rv_hash32(rv_rd32(d + qp));
+                  __builtin_prefetch(&occ->map4[(size_t)h32qp & occ->map4mask], 0, 1);
+                  __builtin_prefetch(&occ->heads[h32qp & RV_HEADMASK], 1, 1); }
                 {
                     uint64_t a = 0, b = 0;
                     if ((size_t)qp + 10 <= occ->n) {
