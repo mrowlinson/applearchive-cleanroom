@@ -1782,7 +1782,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
     }
     /* fx70 (L3): gram2 search skipped when the gram4 candidate
      * already has len>=10. */
-    if (glen4 < 0) {
+    if (glen4 < 8) {
         /* gram2-walk candidate (src>=4; short matches) */
         int glen2 = 0;
         int32_t dist;
