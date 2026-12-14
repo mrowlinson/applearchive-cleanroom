@@ -148,9 +148,10 @@ if [ -f "$WORK/pat1m.got.aar" ]; then
     echo "GAP-DOCUMENTED pat1m-aar: impl rc0 default-block, oracle roundtrip ok (C12)"; GAP=$((GAP+1))
   else echo "FAIL pat1m-aar: oracle roundtrip bytes differ"; FAIL=1; fi
 fi
-echo "== frame-split boundary cells (fx36 F4: patterned py --raw encode -> oracle/C decode sha roundtrip) =="
-# 1MiB exact + 4MiB+1 cross py frame-split boundaries (512KiB frames:
-# 1MiB=2 frames, 4MiB+1=9 frames). Oracle-present guarded like neighbors
+echo "== frame-split boundary cells (fx36 F4 + fx43 F4: patterned py --raw encode -> oracle/C decode sha roundtrip) =="
+# 0B + 1MiB/2MiB/4MiB exact + 4MiB+1 cross py frame-split boundaries
+# (512KiB frames: 0B=0 payload, 1MiB=2, 2MiB=4, 4MiB=8, 4MiB+1=9 frames).
+# Oracle-present guarded like neighbors
 # (CT probe above + per-cell -x check -> FAIL, never skip).
 # C decode harness built under $WORK (compression_decode_buffer, same API
 # as src/c/aad.c decode path); no cc/link -> C leg GAP-DOCUMENTED only,
@@ -196,10 +197,20 @@ FBOUND() { # tag size : patterned input, py raw encode, frame-valid, oracle+C de
   [ "$(sz "$WORK/$t.bin")" -eq "$n" ] || { echo "FAIL $t input-size"; FAIL=1; return; }
   python3 "$LZ" --raw "$WORK/$t.bin" "$WORK/$t.got.rav" 2>"$WORK/$t.err" || { echo "FAIL $t impl rc: $(head -1 "$WORK/$t.err")"; FAIL=1; return; }
   python3 "$ROOT/src/ravframe.py" "$WORK/$t.got.rav" "$n" >/dev/null 2>&1 || { echo "FAIL $t frame-invalid"; FAIL=1; return; }
-  "$CT" -decode -a lzraven -i "$WORK/$t.got.rav" -o "$WORK/$t.dec-ora.bin" 2>/dev/null || { echo "FAIL $t oracle decode rc"; FAIL=1; return; }
-  if cmp -s "$WORK/$t.bin" "$WORK/$t.dec-ora.bin" && [ "$(sha "$WORK/$t.bin")" = "$(sha "$WORK/$t.dec-ora.bin")" ]; then
-    echo "PASS lz-fbound-$t-oracle"
-  else echo "FAIL $t oracle roundtrip sha/cmp"; FAIL=1; fi
+  if [ "$n" -eq 0 ]; then
+    # fx43 F4 0B: CT -decode rejects even CT's own empty frame (malloc rc1,
+    # probed py==CT bytes 12B). Oracle leg = CT-encode byte+sha parity
+    # (as lz-z0 pin); roundtrip to input proven by C decode leg below.
+    "$CT" -encode -a lzraven -i "$WORK/$t.bin" -o "$WORK/$t.ora.rav" 2>/dev/null || { echo "FAIL $t oracle encode rc"; FAIL=1; return; }
+    if cmp -s "$WORK/$t.got.rav" "$WORK/$t.ora.rav" && [ "$(sha "$WORK/$t.got.rav")" = "$(sha "$WORK/$t.ora.rav")" ]; then
+      echo "PASS lz-fbound-$t-oracle"
+    else echo "FAIL $t oracle encode-parity sha/cmp (0B)"; FAIL=1; fi
+  else
+    "$CT" -decode -a lzraven -i "$WORK/$t.got.rav" -o "$WORK/$t.dec-ora.bin" 2>/dev/null || { echo "FAIL $t oracle decode rc"; FAIL=1; return; }
+    if cmp -s "$WORK/$t.bin" "$WORK/$t.dec-ora.bin" && [ "$(sha "$WORK/$t.bin")" = "$(sha "$WORK/$t.dec-ora.bin")" ]; then
+      echo "PASS lz-fbound-$t-oracle"
+    else echo "FAIL $t oracle roundtrip sha/cmp"; FAIL=1; fi
+  fi
   if [ -n "$CDEC" ]; then
     "$CDEC" "$WORK/$t.got.rav" "$WORK/$t.dec-c.bin" "$n" 2>/dev/null || { echo "FAIL $t C decode rc"; FAIL=1; return; }
     if cmp -s "$WORK/$t.bin" "$WORK/$t.dec-c.bin" && [ "$(sha "$WORK/$t.bin")" = "$(sha "$WORK/$t.dec-c.bin")" ]; then
@@ -207,7 +218,10 @@ FBOUND() { # tag size : patterned input, py raw encode, frame-valid, oracle+C de
     else echo "FAIL $t C roundtrip sha/cmp"; FAIL=1; fi
   fi
 }
+FBOUND fb0 0
 FBOUND fb1m 1048576
+FBOUND fb2m 2097152
+FBOUND fb4m 4194304
 FBOUND fb4m1 4194305
 [ -n "${RECORD:-}" ] && { mv "$PINS.new" "$PINS" || { echo "FAIL RECORD mv $PINS" >&2; exit 1; }; } && echo "RECORDED $PINS" # RECORD-mv fail-checked
 echo "== $WORK (gaps-documented=$GAP) =="
