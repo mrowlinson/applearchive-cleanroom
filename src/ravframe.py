@@ -211,4 +211,10 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    import signal as _fx42sig
+    if hasattr(_fx42sig, "SIGXFSZ"):
+        try:
+            _fx42sig.signal(_fx42sig.SIGXFSZ, _fx42sig.SIG_DFL)
+        except (ValueError, OSError):
+            pass
     sys.exit(main(sys.argv[1:]))

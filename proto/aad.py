@@ -7,8 +7,10 @@ Codec backends (prototype-only): stored/raw direct; zlib+xz stdlib
 buffer API (C decode_block mirror). Validated vs oracle, never vs OSS.
 """
 import ctypes
+import errno
 import lzma
 import os
+import signal
 import stat
 import struct
 import sys
@@ -625,6 +627,33 @@ def print_hdr(done, code):
         done[0] = True
 
 
+_WSTANZA_BUDGET = 8115
+
+
+def _write_fail_stanza(hdr, e):
+    # fx42 (r27 A1/A6): oracle write-fail modal stanza (header
+    # 0xc302a81b + "<strerror>: write/flush buf/write failed -1"),
+    # budget-capped like src/aad.c write_fail_stanza (cost = line
+    # bytes incl newline + 2; hdr[1] tracks used; stop-all when a
+    # line does not fit). Trailer still counts every failure.
+    if len(hdr) < 2:
+        hdr.append(0)
+    was = hdr[0]
+    print_hdr(hdr, 0xc302a81b)
+    if hdr[0] and not was:
+        hdr[1] += 20  # "Error 0xc302a81b\n" cost (18+2)
+    for line in ("%s: write\n" % os.strerror(e if e else errno.EIO),
+                 "flush buf\n", "write failed -1\n"):
+        if hdr[1] > _WSTANZA_BUDGET:
+            return
+        cost = len(line) + 2
+        if hdr[1] + cost > _WSTANZA_BUDGET:
+            hdr[1] = _WSTANZA_BUDGET + 1
+            return
+        hdr[1] += cost
+        sys.stderr.write(line)
+
+
 def eisdir_err(done, path):
     s = path.rstrip("/") or "/"
     b = os.path.basename(s) or s
@@ -866,26 +895,27 @@ def _write_file(target, data, seen=None, root=None):
     (inode absent from the seen registry) is unlinked too —
     oracle unlink+create probed nlink==1 and >1 — while an
     archive-created occupant writes through (A5-6). The open
-    itself uses O_NOFOLLOW. -> 0 ok, 1 is-directory, 2 OSError
-    (open/unlink/parent), 3 write/flush OSError (fx37 A8c-py:
-    oracle modal-continues past a write failure, partial stays)."""
+    itself uses O_NOFOLLOW. -> (0,0) ok, (1,0) is-directory,
+    (2,0) OSError (open/unlink/parent), (3,errno) write/flush
+    OSError (fx37 A8c-py: oracle modal-continues past a write
+    failure, partial stays; fx42: errno feeds the modal stanza)."""
     try:
         pfd, base = _open_parent_fd(target, root)
     except OSError:
-        return 2
+        return (2, 0)
     if not base:
         os.close(pfd)
-        return 2
+        return (2, 0)
     try:
         try:
             st = os.lstat(base, dir_fd=pfd)
         except FileNotFoundError:
             st = None
         except OSError:
-            return 2
+            return (2, 0)
         if st is not None:
             if stat.S_ISDIR(st.st_mode):
-                return 1
+                return (1, 0)
             _break = (stat.S_ISLNK(st.st_mode)
                       or stat.S_ISFIFO(st.st_mode))
             if stat.S_ISREG(st.st_mode):
@@ -897,22 +927,22 @@ def _write_file(target, data, seen=None, root=None):
                 try:
                     os.unlink(base, dir_fd=pfd)
                 except OSError:
-                    return 2
+                    return (2, 0)
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
         try:
             fd = os.open(base, flags, 0o666, dir_fd=pfd)
         except IsADirectoryError:
-            return 1
+            return (1, 0)
         except OSError:
-            return 2
+            return (2, 0)
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
         except IsADirectoryError:
-            return 1
-        except OSError:
-            return 3
-        return 0
+            return (1, 0)
+        except OSError as _e:
+            return (3, _e.errno or 0)
+        return (0, 0)
     finally:
         os.close(pfd)
 
@@ -1292,7 +1322,7 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                 failed += 1
                 scount += 1
                 return (1, failed, scount, aborted, shortstop)
-            _ws = _write_file(target, wbytes, seen, rootb)
+            _ws, _we = _write_file(target, wbytes, seen, rootb)
             if _ws == 1:
                 eis.append(target)
                 failed += 1
@@ -1353,7 +1383,7 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         failed += 1
         return (False, failed, scount, aborted)
     else:
-        _ws = _write_file(target, blobs[b"DAT"], seen, rootb)
+        _ws, _we = _write_file(target, blobs[b"DAT"], seen, rootb)
         if _ws == 1:
             eis.append(target)
             failed += 1
@@ -1368,6 +1398,9 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
             # fx37 A8c-py: write/flush failure modal-continues
             # (oracle): count it, keep the partial, later items
             # (incl. H) still process; trailer via scount, rc1.
+            # fx42 (r27 A1/A6): emit the oracle write-fail stanza
+            # (budget-capped, C mirror) instead of trailer-only.
+            _write_fail_stanza(hdr, _we)
             failed += 1
             scount += 1
             return (False, failed, scount, aborted)
@@ -1649,7 +1682,7 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
     htargets = _extract_htargets(items)
     failed = 0
     scount = 0
-    hdr = [False]
+    hdr = [False, 0]  # [0]=header printed, [1]=fx42 stanza budget used
     aborted = False
     shortstop = False
 
@@ -1732,4 +1765,13 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # fx42 (r27 A1): CPython starts with SIGXFSZ ignored; reset to
+    # SIG_DFL so an over-limit write dies by signal like oracle/C
+    # in the default disposition (parent-ignored case diverges:
+    # py dies where C/oracle modal-continue — accepted tradeoff).
+    if hasattr(signal, "SIGXFSZ"):
+        try:
+            signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+        except (ValueError, OSError):
+            pass
     sys.exit(main(sys.argv[1:]))

@@ -398,5 +398,11 @@ def write_pbz4(inner, f, blocksize=DEFAULT_BLOCK):
 
 
 if __name__ == "__main__":
+    import signal as _fx42sig
+    if hasattr(_fx42sig, "SIGXFSZ"):
+        try:
+            _fx42sig.signal(_fx42sig.SIGXFSZ, _fx42sig.SIG_DFL)
+        except (ValueError, OSError):
+            pass
     from rawenc import script_main
     script_main(wrap_pbz4, stream_wrap=write_pbz4)
