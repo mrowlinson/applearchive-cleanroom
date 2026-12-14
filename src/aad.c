@@ -2528,6 +2528,13 @@ static int mkdirs_root(const char *path, PCache *cache) {
     size_t i, n = strlen(path);
     if (n >= sizeof tmp) return -1;
     memcpy(tmp, path, n + 1);
+    /* fx44 (r30fs6 A4'): a dest ending in "/." or "/.." takes a
+     * single mkdir(dest) (oracle): no parent creation, so a
+     * missing intermediate fails and creates nothing. */
+    if ((n >= 2 && tmp[n - 2] == '/' && tmp[n - 1] == '.') ||
+        (n >= 3 && tmp[n - 3] == '/' && tmp[n - 2] == '.' &&
+         tmp[n - 1] == '.'))
+        return mkone_root(tmp, n, cache, NULL);
     for (i = 1; i < n; i++) {
         if (tmp[i] == '/') {
             tmp[i] = 0;
@@ -3277,6 +3284,29 @@ static int h_src_parent_link(const char *src, size_t rootlen,
     return 0;
 }
 
+/* fx44 (r30fs6 A2'): oracle header code per H-LNK safe_join
+ * reject class (V1-V5 matrix; body text stays ours): leading '/'
+ * or an interior '//' segment -> 0x83053c00, a '..' segment ->
+ * 0x83055800 ('//' wins over '..'), anything else keeps the
+ * pre-existing 0xc8104800. Rel truncates at the first NUL. */
+static uint32_t h_lnk_code(const unsigned char *raw, size_t len) {
+    size_t eff = 0, i = 0;
+    int dbl = 0, dd = 0;
+    while (eff < len && raw[eff]) eff++;
+    if (eff && raw[0] == '/') return 0x83053c00;
+    while (i < eff) {
+        size_t j = i, seg;
+        while (j < eff && raw[j] != '/') j++;
+        seg = j - i;
+        if (seg == 0 && i > 0 && j < eff) dbl = 1;
+        if (seg == 2 && raw[i] == '.' && raw[i + 1] == '.') dd = 1;
+        i = j + 1;
+    }
+    if (dbl) return 0x83053c00;
+    if (dd) return 0x83055800;
+    return 0xc8104800;
+}
+
 static void extract_hpass(const Item *items, const Hln *hlns,
                                 size_t nhlns, const char *root,
                                 size_t rootlen, char *parena, Repl *repl,
@@ -3292,7 +3322,7 @@ static void extract_hpass(const Item *items, const Hln *hlns,
             (void)parena;
             char src[4096];
             if (safe_join(root, rootlen, l->raw, l->rawlen, src, sizeof src)) {
-                print_hdr(hdr, 0xc8104800);
+                print_hdr(hdr, h_lnk_code(l->raw, l->rawlen));
                 fprintf(stderr, "invalid path: %.*s\ninvalid 'H' LNK\n",
                         (int)l->rawlen, l->raw);
                 (*fails)++; hfailed = 1; continue;
@@ -3379,11 +3409,28 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                     (*fails)++; hfailed = 1; continue;
                 }
             }
-            unlink(hpath);
-            if (link(src, hpath)) {
-                print_hdr(hdr, 0xc8104800);
-                fprintf(stderr, "aad: link %s\n", hpath);
-                (*fails)++; hfailed = 1; continue;
+            { /* fx44 (r30fs6 A3'): link via parent dirfds pinned by
+               * the fx39 O_NOFOLLOW walk (rootlen split) + basenames,
+               * so a parent component swapped after validation fails
+               * the walk instead of being re-resolved out of the
+               * jail at link time (was full-path link(src,hpath)). */
+                char sbase[4096], hbase[4096];
+                int sfd = f_parent_fd(src, sbase, sizeof sbase, rootlen);
+                int hfd = sfd >= 0 ? f_parent_fd(hpath, hbase,
+                                                 sizeof hbase, rootlen)
+                                   : -1;
+                int lrc = -1;
+                if (sfd >= 0 && hfd >= 0) {
+                    (void)unlinkat(hfd, hbase, 0);
+                    lrc = linkat(sfd, sbase, hfd, hbase, 0);
+                }
+                if (hfd >= 0) close(hfd);
+                if (sfd >= 0) close(sfd);
+                if (lrc) {
+                    print_hdr(hdr, 0xc8104800);
+                    fprintf(stderr, "aad: link %s\n", hpath);
+                    (*fails)++; hfailed = 1; continue;
+                }
             }
             char hb[4096];
             snprintf(hb, sizeof hb, "%s", hpath);
@@ -3468,7 +3515,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
         int ror = mkdirs_root(root, &cache);
         repl->n = 0;
         if (ror) {
-            FAIL("mkdir %s\n", root);
+            /* fx44 (r30fs6 A4'/A5'): oracle root-mkdir failure is
+             * bare "extract failed" (no newline), rc1 via fails. */
+            fprintf(stderr, "extract failed");
+            *gfails_p = 1;
             free(repl->s); free(repl->ln); free(repl); free(nroot);
             free(cache.arena); free(cache.off); free(cache.plen);
             free(cache.htab);

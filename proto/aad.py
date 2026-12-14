@@ -383,6 +383,22 @@ def _get(entries, key):
     return None, None
 
 
+def _lit_abs(p):
+    """fx44 (r30fs6 A6'): kernel-faithful absolute form of a dest
+    path: join cwd physically (os.getcwd()) and drop ''/'.'
+    components, but keep '..' verbatim — never normpath-collapse
+    symdir/.. lexically (kernel resolves symdir->target, then ..).
+    Mirrors C literal dest (aad.c extract root normalization).
+    All boundary/prefix comparisons must use this one form."""
+    p = os.fsdecode(p)
+    if not p:
+        return os.getcwd()
+    if not os.path.isabs(p):
+        p = os.path.join(os.getcwd(), p)
+    parts = [c for c in p.split(os.sep) if c not in ("", ".")]
+    return os.sep + os.sep.join(parts) if parts else os.sep
+
+
 def safe_join(root, rel):
     # C safe_join contract (aad.c) + fx4 clusters E+D: truncate rel
     # at the first NUL before segment processing (oracle strlen
@@ -396,7 +412,7 @@ def safe_join(root, rel):
     if not rel or rel[:1] == b"/" or rel.endswith(b"/"):
         raise FmtErr("path traversal")
     parts = rel.split(b"/")
-    out = os.path.abspath(root)
+    out = _lit_abs(root)
     for _idx, part in enumerate(parts):
         if part == b"":
             raise FmtErr("path traversal")
@@ -407,7 +423,7 @@ def safe_join(root, rel):
         if part == b"..":
             raise FmtErr("path traversal")
         out = os.path.join(out, part.decode("utf-8", "surrogateescape"))
-    base = os.path.abspath(root)
+    base = _lit_abs(root)
     prefix = base if base.endswith(os.sep) else base + os.sep
     if out != base and not out.startswith(prefix):
         raise FmtErr("path escape")
@@ -663,6 +679,13 @@ def eisdir_err(done, path):
           % (b, a, a), file=sys.stderr)
 
 
+class _RootFailed(Exception):
+    """fx44 (r30fs6 A4'/A5'): extraction-root creation failed the
+    oracle way — bare "extract failed" already written to stderr
+    by extract(); main() maps this to rc1 with no further output
+    (midchain included, matching the C cli.c pre-check)."""
+
+
 class _BlockedParent(Exception):
     """fx4 cluster A: a non-dir parent component strictly below the
     extraction root. The occupant is left untouched (never
@@ -678,7 +701,7 @@ def _mkparents(path, repl, boundary=None, block_below=False):
     With boundary (the extraction root): the climb stops at the
     boundary and a non-dir occupant strictly above it is refused
     (OSError) instead of replaced — never destroy outside root."""
-    bnd = os.path.abspath(boundary) if boundary is not None else None
+    bnd = _lit_abs(boundary) if boundary is not None else None
     prefs = []
     cur = path
     while cur and cur != "/" and cur != ".":
@@ -710,6 +733,21 @@ def _mkparents(path, repl, boundary=None, block_below=False):
             if prefix not in repl:
                 repl.append(prefix)
             raise _BlockedParent(prefix)
+        if bnd is not None and stat.S_ISLNK(st.st_mode) and \
+                prefix != bnd and \
+                not prefix.startswith(bnd + os.sep):
+            # fx44 (r30fs6 A6'): an at/above-root symlink component
+            # of the dest (incl. symdir in symdir/../sub, resolved
+            # by the kernel at each use) follows to a dir and is
+            # kept — C mkone_root mirror. Dangling/to-file falls
+            # through to the above-root refusal below. Below-root
+            # symlinks never reach here (block_below raised first).
+            try:
+                _stt = os.stat(prefix)
+            except OSError:
+                _stt = None
+            if _stt is not None and stat.S_ISDIR(_stt.st_mode):
+                continue
         if bnd is not None and prefix != bnd and \
                 not prefix.startswith(bnd + os.sep):
             raise OSError("refusing to replace non-directory above "
@@ -726,6 +764,13 @@ def _mkparents(path, repl, boundary=None, block_below=False):
                               "extraction root: %s" % prefix)
             if stat.S_ISDIR(_stt.st_mode):
                 continue
+            raise OSError("refusing to replace non-directory at "
+                          "extraction root: %s" % prefix)
+        if bnd is not None and prefix == bnd:
+            # fx44 (r30fs6 A5'): a non-dir occupant AT the root
+            # (regular file/fifo/...) is refused, never replaced
+            # (oracle rc1 "extract failed", occupant kept; was
+            # unlink+mkdir here). Dir/link-to-dir continued above.
             raise OSError("refusing to replace non-directory at "
                           "extraction root: %s" % prefix)
         os.unlink(prefix)
@@ -845,8 +890,8 @@ def _open_parent_fd(path, root=None):
     above the root FOLLOW symlinks; O_NOFOLLOW only below root
     (C rootlen-split mirror). root=None: NOFOLLOW everywhere."""
     if root is not None:
-        ap = os.path.abspath(path)
-        bnd = os.path.abspath(root)
+        ap = _lit_abs(path)
+        bnd = _lit_abs(root)
         parent, base = os.path.split(ap)
         if not parent:
             parent = "."
@@ -1521,7 +1566,7 @@ def _h_src_parent_link(src, root, seen):
     or on-disk lstat symlink, planted or created). Final component
     excluded; at/above-root dest prefix never invalid (C mirror:
     h_src_parent_link src/aad.c)."""
-    bnd = os.path.abspath(root)
+    bnd = _lit_abs(root)
     prefs = []
     cur = os.path.dirname(src)
     _bp = bnd if bnd.endswith(os.sep) else bnd + os.sep
@@ -1542,6 +1587,24 @@ def _h_src_parent_link(src, root, seen):
     return False
 
 
+def _h_lnk_code(lnk):
+    """fx44 (r30fs6 A2'): oracle header per H-LNK safe_join reject
+    class (V1-V5 matrix; body text stays ours): leading '/' or an
+    interior '//' segment -> 0x83053c00, a '..' segment ->
+    0x83055800 ('//' wins over '..'), else 0xc8104800. C mirror:
+    h_lnk_code src/aad.c. Rel truncates at the first NUL."""
+    raw = bytes(lnk).split(b"\x00")[0]
+    if raw[:1] == b"/":
+        return 0x83053c00
+    parts = raw.split(b"/")
+    for _i, _p in enumerate(parts):
+        if _p == b"" and 0 < _i < len(parts) - 1:
+            return 0x83053c00
+    if b".." in parts:
+        return 0x83055800
+    return 0xc8104800
+
+
 def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
     # H pass (runs even on abort; trailer iff failure)
     hfailed = False
@@ -1549,7 +1612,7 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
         try:
             src = safe_join(root, lnk)
         except FmtErr:
-            print_hdr(hdr, 0xc8104800)
+            print_hdr(hdr, _h_lnk_code(lnk))
             print("invalid path: %s\ninvalid 'H' LNK" % _show(lnk),
                   file=sys.stderr)
             failed += 1
@@ -1623,9 +1686,27 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
             hfailed = True
             continue
         try:
-            if os.path.lexists(target):
-                os.remove(target)
-            os.link(src, target)
+            # fx44 (r30fs6 A3'): link via parent dirfds pinned by
+            # the O_NOFOLLOW walk (_open_parent_fd, rootlen split)
+            # + basenames, so a parent swapped after validation
+            # fails ELOOP here instead of being re-resolved out of
+            # the jail at link time (was full-path os.link).
+            _sfd, _sbase = _open_parent_fd(src, root)
+            try:
+                _dfd, _dbase = _open_parent_fd(target, root)
+            except BaseException:
+                os.close(_sfd)
+                raise
+            try:
+                try:
+                    os.remove(_dbase, dir_fd=_dfd)
+                except FileNotFoundError:
+                    pass
+                os.link(_sbase, _dbase, src_dir_fd=_sfd,
+                        dst_dir_fd=_dfd, follow_symlinks=False)
+            finally:
+                os.close(_sfd)
+                os.close(_dfd)
         except OSError:
             print_hdr(hdr, 0xc8104800)
             print("link failed: %s" % rel, file=sys.stderr)
@@ -1663,11 +1744,32 @@ def _extract_dirs_meta(dirs, shortidx, hdr, failed, root=None):
 def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
             shortpresent=False, whole=0, shortend=0, inner=b""):
     _stderr_raw()
-    _root_abs = os.path.abspath(root)
+    _root_abs = _lit_abs(root)
+    _stripped = os.fsdecode(root).rstrip("/") or "/"
     try:
-        _mkparents(_root_abs, [], _root_abs)  # scratch repl: root never taints
-    except FileNotFoundError:
-        os.makedirs(_root_abs, exist_ok=True)
+        if _stripped.endswith("/.") or _stripped.endswith("/.."):
+            # fx44 (r30fs6 A4'): dest ending "/." or "/.." takes a
+            # single mkdir(literal dest), no parent creation: a
+            # missing intermediate fails and creates nothing;
+            # pre-existing dir (or symlink-to-dir) proceeds.
+            try:
+                os.mkdir(_stripped, 0o755)
+            except FileExistsError:
+                if not stat.S_ISDIR(os.stat(_stripped).st_mode):
+                    raise OSError("refusing non-directory at "
+                                  "extraction root: %s" % _stripped)
+        else:
+            try:
+                # scratch repl: root never taints
+                _mkparents(_root_abs, [], _root_abs)
+            except FileNotFoundError:
+                os.makedirs(_root_abs, exist_ok=True)
+    except OSError:
+        # fx44 (r30fs6 A4'/A5'): oracle root-creation failure is
+        # bare "extract failed" rc1, nothing created (was the
+        # "refusing to replace..." OSError text via main).
+        sys.stderr.write("extract failed")
+        raise _RootFailed
     files = []
     dirs = []
     scols = []
@@ -1756,6 +1858,8 @@ def main(argv):
                                  shortavail)
         return extract(items, argv[1], fcls, fsub, shortidx, False, present,
                        len(inner), shortend, inner)
+    except _RootFailed:
+        return 1
     except FmtErr as e:
         print("%s" % e, file=sys.stderr)
         return 1

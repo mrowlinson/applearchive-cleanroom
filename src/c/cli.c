@@ -769,7 +769,7 @@ static int cmd_aar_encode(int argc, char **argv) {
 static int cmd_aar_decode(int argc, char **argv) {
     Opt opts[1] = {{"--threads", NULL}};
     const int nflags = CLI_ARRAYLEN(opts);
-    char err[1024], m[MSG_BUF];
+    char err[1024];
     char **pos = NULL;
     int npos = 0, r;
     const char *src, *dst, *thr;
@@ -817,13 +817,41 @@ static int cmd_aar_decode(int argc, char **argv) {
             return die_msg("aar-decode: out of memory");
         }
         /* A8#12: mkdir only after the argv build + OOM check pass, so a
-         * failed run leaves no created OUTDIR behind. */
-        if (mkdir_p(dst) != 0) {
-            snprintf(m, sizeof m, "cannot mkdir: %s", dst);
-            free(a.v);
-            if (sr == 0)
-                spool_release();
-            return die_msg(m);
+         * failed run leaves no created OUTDIR behind.
+         * fx44 (r30fs6 A4'/A5'): a dest ending in "/." or "/.." takes a
+         * single mkdir(dest) (oracle: no parent creation, missing
+         * intermediate creates nothing); any root-mkdir failure here
+         * is oracle-class rc1 bare "extract failed" (was rc2
+         * "cannot mkdir: %s" via die_msg) on dangling/loop/to-file
+         * and other degenerate dests alike. */
+        {
+            size_t dlen = strlen(dst);
+            int dotend, mrc;
+            char dbuf[CLI_PATHBUF];
+            while (dlen > 1 && dst[dlen - 1] == '/')
+                dlen--;
+            dotend = (dlen >= 2 && dst[dlen - 2] == '/' &&
+                      dst[dlen - 1] == '.') ||
+                     (dlen >= 3 && dst[dlen - 3] == '/' &&
+                      dst[dlen - 2] == '.' && dst[dlen - 1] == '.');
+            if (dotend) {
+                if (dlen >= sizeof dbuf) {
+                    mrc = -1;
+                } else {
+                    memcpy(dbuf, dst, dlen);
+                    dbuf[dlen] = '\0';
+                    mrc = mkdir_component(dbuf);
+                }
+            } else {
+                mrc = mkdir_p(dst);
+            }
+            if (mrc != 0) {
+                fprintf(stderr, "extract failed");
+                free(a.v);
+                if (sr == 0)
+                    spool_release();
+                return 1;
+            }
         }
         {
             int rc = aad_main(a.n - 1, a.v);
