@@ -1315,8 +1315,11 @@ static int32_t rv_gram2_fast(const RvOcc *occ, const uint8_t *d,
 /* max DP span: frame chunk <= 524288, span = chunk-31. */
 #define RV_DP_MAX_SPAN 524257u
 /* fx71: DP chunk (oracle P0 chunk bound 0x1000 positions):
- * prices are frozen per chunk from the evolving emission
- * model; the best path to each chunk end is committed. */
+ * prices are frozen per chunk; at each chunk end the frozen
+ * snapshot is refreshed from the model along the best path
+ * to that point (DP continues unreset, fx71 no-commit form:
+ * measured text4m -1352B / canonical-struct4m -3860B vs the
+ * committing form at equal speed). */
 #define RV_DP_CHUNK 4096
 typedef struct {
     int32_t prev;
@@ -1918,10 +1921,10 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
     memset(rv_vbits_tls, 0, ((span + 63) / 64) * sizeof(uint64_t));
     for (size_t i = 0; i < span; i++) dp[i] = INFINITY;
     {
-        size_t ccnt = 0;
         int32_t chunk_start = startpos;
         RvModel model = *m_in;
         RvModel frozen = model;
+        RvModel snap = *m_in; /* best-path model at chunk_start */
         RvDpCtx cx;
         cx.endpos = endpos; cx.fs = fs; cx.dp = dp; cx.back = back;
         cx.vbits = rv_vbits_tls; cx.vpend_n = 0;
@@ -1947,11 +1950,16 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
                                 ? endpos : startpos + RV_DP_CHUNK;
         for (int32_t pos = startpos; pos < endpos; pos++) {
             if (pos == chunk_end) {
-                if (pos < cover_until) {
-                    chunk_end = cover_until < endpos ? cover_until : endpos;
-                } else if (dp[pos - fs] == INFINITY) {
+                if (dp[pos - fs] == INFINITY) {
                     chunk_end = pos + 1;
                 } else {
+                    /* Refresh frozen prices from the best-path
+                     * model at pos: walk the segment back-chain
+                     * and apply its tokens (from chunk_start) to
+                     * the snapshot taken at chunk_start.  A front
+                     * token crossing chunk_start is skipped for
+                     * refresh purposes only (pricing snapshot;
+                     * validity unaffected).  No DP reset. */
                     int tc = 0;
                     int32_t q = pos;
                     while (q > chunk_start && tc < 8192) {
@@ -1959,27 +1967,15 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
                         ctmp[tc].pos = back[q - fs].prev;
                         tc++; q = back[q - fs].prev;
                     }
-                    if (q != chunk_start) goto done;
-                    {
-                        size_t seg = (size_t)tc;
-                        size_t segbase = ccnt;
-                        while (tc > 0) { tc--; cnodes[ccnt++] = ctmp[tc]; }
-                        for (size_t ti = segbase; ti < ccnt; ti++)
-                            rv_apply(&model, NULL, &cnodes[ti].tok, d, cnodes[ti].pos);
-                        (void)seg;
+                    if (tc < 8192) {
+                        RvModel tmp = snap;
+                        for (int ti = tc - 1; ti >= 0; ti--) {
+                            if (ctmp[ti].pos >= chunk_start)
+                                rv_apply(&tmp, NULL, &ctmp[ti].tok, d, ctmp[ti].pos);
+                        }
+                        snap = tmp;
+                        frozen = tmp;
                     }
-                    frozen = model;
-                    memcpy(back[pos - fs].reps, model.rep, sizeof model.rep);
-                    back[pos - fs].state = model.state;
-                    dp[pos - fs] = 0.0;
-                    {
-                        int32_t wend = pos + 349 < endpos ? pos + 349 : endpos;
-                        for (int32_t i2 = pos + 1; i2 < wend; i2++) dp[i2 - fs] = INFINITY;
-                        memset(&cx.vbits[(size_t)(pos - fs) >> 6], 0,
-                               (((size_t)(wend - fs) >> 6) - ((size_t)(pos - fs) >> 6) + 1) * sizeof(uint64_t));
-                    }
-                    cx.vpend_n = 0; cx.memo_pos1 = -2; cx.memo_mask = 0;
-                    if (cover_until < pos) cover_until = pos;
                     chunk_start = pos;
                     chunk_end = endpos < pos + RV_DP_CHUNK ? endpos : pos + RV_DP_CHUNK;
                 }
@@ -2054,21 +2050,24 @@ static int rv_dp_parse(const uint8_t *d, RvOcc *occ, int32_t fs,
             rv_find_insert(occ, d, pos);
         }
         if (dp[endpos - fs] != INFINITY) {
-            int tc = 0;
+            /* Two-pass collect of the whole-frame best path
+             * (count, then fill cnodes back-to-front). */
+            size_t cnt = 0;
             int32_t q = endpos;
-            while (q > chunk_start && tc < 8192) {
-                ctmp[tc].tok = back[q - fs].tok;
-                ctmp[tc].pos = back[q - fs].prev;
-                tc++; q = back[q - fs].prev;
+            while (q > startpos && cnt <= 524288) {
+                cnt++; q = back[q - fs].prev;
             }
-            if (q == chunk_start) {
-                while (tc > 0) {
-                    tc--;
-                    if (ccnt >= 524288) goto done;
-                    cnodes[ccnt++] = ctmp[tc];
+            if (q == startpos && cnt <= 524288) {
+                size_t idx = cnt;
+                q = endpos;
+                while (q > startpos) {
+                    idx--;
+                    cnodes[idx].tok = back[q - fs].tok;
+                    cnodes[idx].pos = back[q - fs].prev;
+                    q = back[q - fs].prev;
                 }
                 *out = cnodes;
-                *cnt_out = ccnt;
+                *cnt_out = cnt;
                 rc = 0;
             }
         }
