@@ -60,6 +60,25 @@ if hasattr(signal, "SIGPIPE"):
         pass
 
 
+def _stdout_write(s):
+    # fx58 (r11B B2/r11C #2): fd 1 closed at startup makes
+    # sys.stdout None; C printf ignores the failure (rc0 silent,
+    # probed: probe/usage/list/id stdout-closed cells). Only
+    # AttributeError (None) is swallowed -- OSError (e.g.
+    # BrokenPipeError) keeps its existing handling/SIGPIPE path.
+    try:
+        sys.stdout.write(s)
+    except AttributeError:
+        pass
+
+
+def _stdout_flush():
+    try:
+        sys.stdout.flush()
+    except AttributeError:
+        pass
+
+
 def _die(msg, code=2):
     sys.stderr.write("aae-cli: %s\n" % msg)
     return code
@@ -94,7 +113,7 @@ def cmd_probe(argv):
         "aead_py=%s" % os.environ.get("AEAD_PY", _AEAD_PY_DEFAULT),
         "python=%s" % sys.version.split()[0],
     ]
-    sys.stdout.write("\n".join(out) + "\n")
+    _stdout_write("\n".join(out) + "\n")
     return 0
 
 
@@ -192,9 +211,9 @@ def cmd_aar_list(argv):
         for entries, _blobs in items:
             for key, _st, val in entries:
                 if key == b"PAT":
-                    sys.stdout.write(val.decode("utf-8", "surrogateescape") + "\n")
+                    _stdout_write(val.decode("utf-8", "surrogateescape") + "\n")
                     break
-        sys.stdout.flush()
+        _stdout_flush()
     except BrokenPipeError:
         # fx50 belt-and-braces: the SIGPIPE SIG_DFL reset at top
         # makes the write/flush syscall itself die by signal
@@ -495,8 +514,8 @@ _CMDS = {
 
 def main(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
-        sys.stdout.write("usage: aae-cli %s\n" % "|".join(_CMDS))
-        sys.stdout.write("impl-only backends (no oracle): encode=src/encode.py "
+        _stdout_write("usage: aae-cli %s\n" % "|".join(_CMDS))
+        _stdout_write("impl-only backends (no oracle): encode=src/encode.py "
                          "decode=C aad list=proto/aad decrypt/id=proto/aead\n")
         return 0 if argv else 2
     fn = _CMDS.get(argv[0])

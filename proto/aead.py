@@ -1148,7 +1148,15 @@ def _write_output(path, out, _direct=False):
     # ever exists to orphan). Encrypt caller keeps the legacy
     # temp+replace below (oracle enc renames too, fx49 Step0 probe).
     if path is None:
-        sys.stdout.buffer.write(out)
+        # fx58 (r11B B2/r11C #2): fd 1 closed at startup makes
+        # sys.stdout None; map to the C "cannot write stdout"
+        # OSError shape instead of an AttributeError traceback.
+        # Decrypt stdout callers translate this to the write-fail
+        # stanza (C twin); encrypt prints it verbatim via main.
+        try:
+            sys.stdout.buffer.write(out)
+        except (AttributeError, OSError, ValueError):
+            raise OSError("cannot write stdout") from None
         return
     if _direct:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
@@ -1195,6 +1203,68 @@ def _write_output(path, out, _direct=False):
     finally:
         # after unlink/replace: a signal here unlinks a gone path
         _sigtemp.unregister(tmp)
+
+
+# fx58 (r11C #2): C DEC_WFAIL_STANZA twin (aeadc.c fx46) -- decrypt
+# stdout write failures (closed fd 1) report this exact 5-line
+# stanza rc1, never a traceback.
+_DEC_WFAIL_STANZA = ("Decryption failed\nAuthentication failed\n"
+                     "Error 0xba00a000\nbyte stream write error\n"
+                     "Stream processing cancelled")
+
+
+def _stdout_sink_write(data):
+    try:
+        sys.stdout.buffer.write(data)
+    except (AttributeError, OSError, ValueError):
+        raise FmtErr(_DEC_WFAIL_STANZA) from None
+
+
+def _stdout_sink_flush():
+    try:
+        sys.stdout.buffer.flush()
+    except (AttributeError, OSError, ValueError):
+        raise FmtErr(_DEC_WFAIL_STANZA) from None
+
+
+def _fd_path_fd(p):
+    # fx58 (r11A F1/F2, r11B B3, r11C #1): map an fd-path INPUT
+    # spelling to its fd number, mirroring aeadc.c fd_path_fd().
+    # Segments split on '/', empty and "." dropped (duplicate
+    # slashes and /./ collapse, /dev/fd/00 -> 0); dev/stdin -> 0,
+    # dev/fd/<digits> -> N, proc/self/fd/<digits> -> N. Failing
+    # that, realpath() is matched the same way (user symlink to
+    # /dev/stdin, relative spellings). Returns None on no match;
+    # oversized digit strings are no-match (fstat stays in int
+    # range, no OverflowError from the guard).
+    if not p:
+        return None
+    cands = [p]
+    try:
+        cands.append(os.path.realpath(p))
+    except (OSError, ValueError, RuntimeError):
+        pass
+    for cand in cands:
+        if not cand.startswith("/"):
+            continue
+        segs = [s for s in cand.split("/") if s not in ("", ".")]
+        if segs == ["dev", "stdin"]:
+            return 0
+        dig = None
+        if len(segs) == 3 and segs[0] == "dev" and segs[1] == "fd":
+            dig = segs[2]
+        elif (len(segs) == 4 and segs[0] == "proc"
+              and segs[1] == "self" and segs[2] == "fd"):
+            dig = segs[3]
+        if dig is None or not dig or len(dig) > 10:
+            continue
+        if not all("0" <= ch <= "9" for ch in dig):
+            continue
+        v = int(dig)
+        if v > 2147483647:
+            continue
+        return v
+    return None
 
 
 def _stdin_buffer():
@@ -1417,18 +1487,24 @@ def _decrypt_cmd(a, blob):
     if a.o is not None:
         try:
             _so = os.stat(a.o)
-            if a.i is not None and a.i not in ("/dev/stdin", "/dev/fd/0",
-                                              "/proc/self/fd/0"):
+            _ffd = _fd_path_fd(a.i) if a.i is not None else 0
+            if _ffd is None:
                 _si = os.stat(a.i)
                 _stdin_alias = False
             else:
-                # fx56 (r39io9 #1) + fx57 (r40final #1): stdin alias
-                # (absent -i, or /dev/stdin|/dev/fd/0 spelling whose
-                # stat() reports the devfs dev) -- fstat(0) regular
-                # file with the dest's inode (stat follows links).
-                _si = os.fstat(0)
+                # fx56 (r39io9 #1) + fx57 (r40final #1) + fx58 (r11):
+                # fd-path input (absent -i, /dev/stdin, any
+                # /dev/fd/<digits>, alternate spellings/symlinks
+                # via _fd_path_fd) -- stat() reports the devfs dev,
+                # so fstat(N) instead; regular-file gate below.
+                # fx58 closed-fd safety (r11B B1): fstat on a closed
+                # fd raises OSError EBADF, caught by the except
+                # below -> guard skipped, failure surfaces
+                # downstream at open/read exactly as in C (never a
+                # traceback, never a false refuse).
+                _si = os.fstat(_ffd)
                 _stdin_alias = True
-        except OSError:
+        except (OSError, OverflowError, ValueError):
             pass
         else:
             if (_si.st_dev == _so.st_dev and _si.st_ino == _so.st_ino
@@ -1468,8 +1544,9 @@ def _decrypt_cmd(a, blob):
             except (OSError, ValueError):
                 pass
     elif _use_sink:
-        _sink = _DecSink(lambda d: sys.stdout.buffer.write(d),
-                         lambda: sys.stdout.buffer.flush())
+        # fx58 (r11C #2): closed fd 1 -> sys.stdout None; the
+        # helpers raise FmtErr(stanza) instead of AttributeError.
+        _sink = _DecSink(_stdout_sink_write, _stdout_sink_flush)
     try:
         symkey, pw, recip, spub, pw_origin = load_key_args(
             a, "recipient_priv", "sign_pub", defer_sign=True)
@@ -1516,7 +1593,15 @@ def _decrypt_cmd(a, blob):
         return 0
     out = decrypt_aea(blob, symkey, recip, pw, spub,
                       a.range_offset, a.range_size, pw_origin=pw_origin)
-    _write_output(a.o, out, _direct=True)
+    try:
+        _write_output(a.o, out, _direct=True)
+    except OSError:
+        # fx58 (r11C #2): stdout-dest write failure (closed fd 1)
+        # gets the C write-fail stanza; file-dest errors keep
+        # their existing OSError shape unchanged.
+        if a.o is None:
+            raise FmtErr(_DEC_WFAIL_STANZA) from None
+        raise
     return 0
 
 
@@ -1575,7 +1660,13 @@ def main(argv):
     try:
         if a.cmd == "id":
             blob, _data = _read_input(a)
-            sys.stdout.write(archive_id(blob).hex() + "\n")
+            try:
+                sys.stdout.write(archive_id(blob).hex() + "\n")
+            except (AttributeError, OSError, ValueError):
+                # fx58 (r11B B2/r11C #2): closed fd 1 -> sys.stdout
+                # None; C/oracle ignore the failed printf-like
+                # write and exit 0 silently (probed).
+                pass
             return 0
         # fx41 (r28 B3): decrypt CLI syntax validates BEFORE any
         # stdin sniff/read (oracle/C precedence: out-of-range
