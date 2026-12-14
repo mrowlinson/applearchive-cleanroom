@@ -32,6 +32,11 @@ static int fails = 0;
  * writes outside those scopes still name the global. */
 static int *const gfails_p = &fails;
 #define FAIL(...) do { fprintf(stderr, "aad: " __VA_ARGS__); *gfails_p = 1; } while (0)
+/* fx61 (P04#1): legacy rerun after a streaming failure suppresses
+ * the internal aad: open abort line (oracle rc1, same tree, no
+ * open line); counts/abort semantics unchanged. */
+static int g_rerun_quiet_open = 0;
+#define FAIL_OPEN(t) do { if (!g_rerun_quiet_open) fprintf(stderr, "aad: open %s\n", (t)); *gfails_p = 1; } while (0)
 #define CHUNK 262144ULL
 #define BLOB_THRESH CHUNK
 #define BSIZE_MAX 0x8000000ULL
@@ -1369,8 +1374,12 @@ static int apply_xattr_only(const char *target, const Item *it, int islink,
         struct stat st;
         int isregdir, r;
         if (fd < 0) return errno == EACCES ? -2 : -1;
+        /* fx61 (P18-1/P02#2): FIFO included so xattr goes through
+         * the pinned fd (O_RDONLY|O_NONBLOCK|O_NOFOLLOW) instead
+         * of falling through to the by-name blob apply. */
         isregdir = !fstat(fd, &st) &&
-                   (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode));
+                   (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) ||
+                    S_ISFIFO(st.st_mode));
         r = isregdir ? apply_xattr_blob_fd(fd, xb, xl) : 0;
         close(fd);
         if (isregdir) return r == 0 ? 0 : -1;
@@ -1380,24 +1389,6 @@ static int apply_xattr_only(const char *target, const Item *it, int islink,
 }
 
 /* mode/owner/times step. Best-effort: never fails the run. */
-static void apply_uidgid(const char *target, int islink,
-                         const Entry *eu, const Entry *eg) {
-    /* A1-17: track presence separately from value: (uint64)-1 was
-     * both the absent sentinel and a storable archive value, and
-     * the (uid_t) cast wrapped values >2^32-1 (2^32 -> uid 0).
-     * Absent or out-of-range ids pass (uid_t)-1 (no change). */
-    uid_t uid = eu && eu->num <= 0xFFFFFFFFull ? (uid_t)eu->num
-                                               : (uid_t)-1;
-    gid_t gid = eg && eg->num <= 0xFFFFFFFFull ? (gid_t)eg->num
-                                               : (gid_t)-1;
-    if (eu || eg) {
-        if (islink)
-            lchown(target, uid, gid);
-        else
-            chown(target, uid, gid); /* EPERM-tolerant */
-    }
-}
-
 static void apply_time_key(const char *target, const Entry *e, int islink,
                            int use_pair) {
     struct timespec ts;
@@ -1479,16 +1470,41 @@ static int apply_rest(const char *target, const Item *it, int islink,
         close(fd);
         return 0;
     }
-    /* links: every op below is a NOFOLLOW form (lchown,
-     * FSOPT_NOFOLLOW setattrlist) — never follows. */
-    apply_uidgid(target, 1, e_uid, e_gid);
-    /* fx55 (r38fs9 #7): symlink lstat mode = archive MOD exactly
-     * (oracle probed 0644/0777 under umask 077); symlink() alone
-     * yields 0777 & ~umask. lchmod is the NOFOLLOW form. */
-    if (e_mod && (e_mod->st == '1' || e_mod->st == '2' ||
-                  e_mod->st == '4' || e_mod->st == '8'))
-        (void)lchmod(target, (mode_t)(e_mod->num & 07777));
-    apply_time_key(target, e_mtm, islink, 1);
+    /* fx61 (P18-2): symlink meta via pinned parent dirfd +
+     * basename NOFOLLOW forms (fchownat/fchmodat/utimensat), so a
+     * parent component swapped after phase 1 cannot redirect meta
+     * onto a victim outside the jail (was by-name on the full
+     * path). Oracle applies symlink MOD/MTM/uid/gid exactly
+     * (probed 0644/0600 + mtime + own ids); fchmodat NOFOLLOW on
+     * macOS sets the link mode itself. CTM has no fd form for
+     * symlinks (cannot open one): kept FSOPT_NOFOLLOW by-name. */
+    {
+        char base[4096];
+        int pfd = f_parent_fd(target, base, sizeof base, rootlen);
+        if (pfd >= 0) {
+            if (e_uid || e_gid) {
+                uid_t uid = e_uid && e_uid->num <= 0xFFFFFFFFull
+                    ? (uid_t)e_uid->num : (uid_t)-1;
+                gid_t gid = e_gid && e_gid->num <= 0xFFFFFFFFull
+                    ? (gid_t)e_gid->num : (gid_t)-1;
+                (void)fchownat(pfd, base, uid, gid,
+                               AT_SYMLINK_NOFOLLOW);
+            }
+            if (e_mod && (e_mod->st == '1' || e_mod->st == '2' ||
+                          e_mod->st == '4' || e_mod->st == '8'))
+                (void)fchmodat(pfd, base, (mode_t)(e_mod->num & 07777),
+                               AT_SYMLINK_NOFOLLOW);
+            if (e_mtm && (e_mtm->rawlen == 8 || e_mtm->rawlen == 12)) {
+                struct timespec ts;
+                struct timespec both[2];
+                ts_from_raw(e_mtm->raw, e_mtm->rawlen, &ts);
+                both[0] = ts;
+                both[1] = ts;
+                (void)utimensat(pfd, base, both, AT_SYMLINK_NOFOLLOW);
+            }
+            close(pfd);
+        }
+    }
     apply_time_key(target, e_ctm, islink, 0);
     return 0;
 }
@@ -3020,6 +3036,52 @@ static int ensure_parent(char *target, Repl *repl, PCache *cache,
     return r;
 }
 
+/* fx61 (P02#2 deep-path oracle rule, probed): oracle creates
+ * parents by absolute path and refuses (modal 0x8305b000,
+ * continue) once an absolute parent prefix reaches 1024 chars
+ * (1023 extracts, 1024 refuses; final component/target length
+ * alone does not refuse F). Parents are created only while the
+ * absolute prefix stays <1024, matching the oracle tree. */
+static size_t fx61_cwd_len(void) {
+    static size_t n = 0;
+    char cwd[4096];
+    if (!n && getcwd(cwd, sizeof cwd)) n = strlen(cwd);
+    return n;
+}
+static size_t abs_len_of(const char *path, size_t len) {
+    if (len && path[0] == '/') return len;
+    {
+        size_t c = fx61_cwd_len();
+        return c ? c + 1 + len : len;
+    }
+}
+static int ensure_parent_deep(char *target, Repl *repl, PCache *cache,
+                              size_t rootlen, int *is_deep) {
+    const char *sl = strrchr(target, '/');
+    size_t plen, ok = 0, i;
+    *is_deep = 0;
+    if (!sl || sl == target)
+        return ensure_parent(target, repl, cache, rootlen);
+    plen = (size_t)(sl - target);
+    if (abs_len_of(target, plen) < 1024)
+        return ensure_parent(target, repl, cache, rootlen);
+    *is_deep = 1;
+    if (abs_len_of(target, rootlen) < 1024) ok = rootlen;
+    for (i = 1; i <= plen; i++) {
+        if (target[i] == '/' || i == plen) {
+            if (abs_len_of(target, i) < 1024) ok = i;
+        }
+    }
+    if (!ok) return 0; /* even the root prefix is >=1024: create none */
+    {
+        char dummy[8192];
+        if (ok + 2 >= sizeof dummy) return 0;
+        memcpy(dummy, target, ok);
+        memcpy(dummy + ok, "/x", 3);
+        return ensure_parent(dummy, repl, cache, rootlen);
+    }
+}
+
 /* A2-16: modal-check arguments as one named struct (was 16
  * positional params; the check_htarget/islink flag pair inverts
  * per kind — F/short-F (1,0), D (0,0), L/P (0,1) — now spelled
@@ -3468,6 +3530,15 @@ static void abs_path_of(const char *path, char *buf, size_t cap) {
             snprintf(buf, cap, "%s", path);
     }
 }
+/* fx61: oracle stderr lines cap at 1023 chars (deep/band PAT
+ * lines truncate the PAT to fit); helper for fx61 emissions. */
+static void pat_line(const char *pfx, const unsigned char *raw,
+                     size_t rawlen) {
+    size_t pl = strlen(pfx);
+    size_t allow = pl < 1023 ? 1023 - pl : 0;
+    size_t n = rawlen < allow ? rawlen : allow;
+    fprintf(stderr, "%s%.*s\n", pfx, (int)n, raw);
+}
 /* type-changing (or L->L/P->P) duplicate: keep first, count 1,
  * oracle stanza for the attempted new kind; prev 'P' -> F is the
  * deterministic-modal deliberate divergence (oracle hangs in a
@@ -3624,11 +3695,23 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                 (*fails)++; hfailed = 1; continue;
             }
             { /* fx4: blocked parent (2) falls through to the
-               * under_replaced PATH-side modal check below */
-                int er = ensure_parent(hpath, repl, cache, rootlen);
+               * under_replaced PATH-side modal check below.
+               * fx61: deep-parent (abs >=1024) oracle modal
+               * 0x8305b000 invalid 'H' PAT, no sfail. */
+                int hdeep = 0;
+                int er = ensure_parent_deep(hpath, repl, cache,
+                                            rootlen, &hdeep);
                 if (er < 0) {
                     print_hdr(hdr, 0xc8104800);
                     fprintf(stderr, "aad: mkdir for link\n");
+                    (*fails)++; hfailed = 1; continue;
+                }
+                if (hdeep && !er) {
+                    const Entry *hp = items[hlns[i].idx].e_pat;
+                    print_hdr(hdr, 0x8305b000);
+                    pat_line("a parent of path is not a "
+                             "directory: ", hp->raw, hp->rawlen);
+                    fprintf(stderr, "invalid 'H' PAT\n");
                     (*fails)++; hfailed = 1; continue;
                 }
             }
@@ -3674,6 +3757,22 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                     fprintf(stderr, "File exists: link %s ->%s\n", ab, as);
                     (*fails)++; hfailed = 1; continue;
                 }
+            }
+            if (abs_len_of(hpath, strlen(hpath)) >= 1024 ||
+                abs_len_of(src, strlen(src)) >= 1024) {
+                /* fx61 H band: oracle by-name link() fails
+                 * ENAMETOOLONG at abs >=1024 (parent <1024). */
+                char ab[8192], as[8192];
+                abs_path_of(hpath, ab, sizeof ab);
+                abs_path_of(src, as, sizeof as);
+                print_hdr(hdr, 0xc810243f);
+                {
+                    char line[1024];
+                    snprintf(line, sizeof line, "%s: link %s ->%s",
+                             strerror(ENAMETOOLONG), ab, as);
+                    fprintf(stderr, "%s\n", line);
+                }
+                (*fails)++; hfailed = 1; continue;
             }
             { /* fx44 (r30fs6 A3'): link via parent dirfds pinned by
                * the fx39 O_NOFOLLOW walk (rootlen split) + basenames,
@@ -3727,12 +3826,29 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                         }
                     }
                 }
-                if (hfd >= 0) close(hfd);
-                if (sfd >= 0) close(sfd);
-                if (lrc) {
-                    print_hdr(hdr, 0xc8104800);
-                    fprintf(stderr, "aad: link %s\n", hpath);
-                    (*fails)++; hfailed = 1; continue;
+                {
+                    int le = errno;
+                    if (hfd >= 0) close(hfd);
+                    if (sfd >= 0) close(sfd);
+                    if (lrc) {
+                        /* fx61 (P03#1): oracle H-link failure
+                         * stanza (was aad: link <hpath>): header
+                         * 0xc8102402 + "<strerror>: link <abs
+                         * hpath> -><abs src>"; trailer kept. */
+                        char ab[8192], as[8192];
+                        abs_path_of(hpath, ab, sizeof ab);
+                        abs_path_of(src, as, sizeof as);
+                        print_hdr(hdr, 0xc8102402);
+                        {
+                            char line[1024];
+                            snprintf(line, sizeof line,
+                                     "%s: link %s ->%s",
+                                     strerror(le ? le : ENOENT),
+                                     ab, as);
+                            fprintf(stderr, "%s\n", line);
+                        }
+                        (*fails)++; hfailed = 1; continue;
+                    }
                 }
             }
             char hb[4096];
@@ -4054,7 +4170,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
                             * below-gate A-028-EMPTY (n6c) which falls
                             * through. Midchain want-0: EMPTY (cxA/E/F,
                             * tr6-class via A-028). */
-                if (ensure_parent(target, repl, &cache, rootlen) < 0) {
+                int sdeep = 0;
+                if (ensure_parent_deep(target, repl, &cache, rootlen, &sdeep) < 0) {
                     FAIL("mkdir %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
@@ -4067,6 +4184,12 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         .pa_len = &pa_len, .pa_cap = &pa_cap,
                         .fails = &fails, .sfails = &sfails }))
                     break; /* short rest skipped (H-target: silent) */
+                if (sdeep) {
+                    print_hdr(&hdr, 0x8305b000);
+                    pat_line("a parent of path is not a directory: ", p->raw, p->rawlen);
+                    pat_line("invalid path: ", p->raw, p->rawlen);
+                    fails++; sfails++; break;
+                }
                 /* A2-22 + fx24fs2 A7: same occupant rule as the
                  * normal F path (symlink/fifo unlink, planted REG
                  * break, archive-created write-through). */
@@ -4074,7 +4197,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     struct stat sst;
                     int shave = !lstat(target, &sst);
                     if (f_break_occupant(target, &sst, shave, &seen, rootlen)) {
-                        FAIL("open %s\n", target);
+                        FAIL_OPEN(target);
                         fails++; hdr = 1; aborted = 1; break;
                     }
                 }
@@ -4089,7 +4212,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         neis++;
                         fails++; sfails++; break;
                     }
-                    FAIL("open %s\n", target);
+                    FAIL_OPEN(target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
                 /* fx42 audit: short-twin fwrite/fclose arms keep the
@@ -4129,7 +4252,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
             }
         }
         if (t->num == 'D') {
-            if (ensure_parent(target, repl, &cache, rootlen) < 0) {
+            int ddeep = 0;
+            if (ensure_parent_deep(target, repl, &cache, rootlen, &ddeep) < 0) {
                 /* fx24fs2 A13-2/D6: oracle modal-continues past a
                  * D whose parent mkdir fails (0x8305b000 triple,
                  * siblings still extract). Non-ASCII PAT mirrors
@@ -4167,6 +4291,20 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     .pa_cap = &pa_cap, .fails = &fails,
                     .sfails = &sfails }))
                 continue;
+            if (ddeep) {
+                print_hdr(&hdr, 0x8305b000);
+                pat_line("a parent of path is not a directory: ", p->raw, p->rawlen);
+                pat_line("invalid path: ", p->raw, p->rawlen);
+                pat_line("creating fs object: ", p->raw, p->rawlen);
+                fails++; sfails++; continue;
+            }
+            if (abs_len_of(target, tlen) >= 1024) {
+                /* fx61 band: oracle by-name mkdir fails ENAMETOOLONG
+                 * at target abs >=1024 (parent <1024): dup_fail D. */
+                dup_fail(&hdr, &fails, &sfails, 'D', 0, p->raw,
+                         p->rawlen, target);
+                continue;
+            }
             /* A2-23 + fx4 cluster B: mkone_dir replaces a non-dir
              * occupant with a real dir but does NOT taint repl, so
              * children extract rc0 (oracle E12/E12b); D MOD via
@@ -4191,7 +4329,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
                           &fails, &hdr, &aborted))
                 break;
         } else if (t->num == 'F') {
-            if (ensure_parent(target, repl, &cache, rootlen) < 0) {
+            int fdeep = 0;
+            if (ensure_parent_deep(target, repl, &cache, rootlen, &fdeep) < 0) {
                 FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
@@ -4211,6 +4350,14 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 if (mc == 1 && hpre && !hlc_byraw(hpre))
                     hlc_bad_mark(bads, &nbads, hpre);
                 if (mc) continue;
+                if (fdeep) {
+                    print_hdr(&hdr, 0x8305b000);
+                    pat_line("a parent of path is not a directory: ", p->raw, p->rawlen);
+                    pat_line("invalid path: ", p->raw, p->rawlen);
+                    if (hpre && !hlc_byraw(hpre))
+                        hlc_bad_mark(bads, &nbads, hpre);
+                    fails++; sfails++; continue;
+                }
             }
             const Entry *h = it->e_hlc;
             const char *first = NULL;
@@ -4236,16 +4383,16 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 int donor_ok = sfd >= 0 && dfd >= 0 &&
                     !fstatat(sfd, fbase, &dst, AT_SYMLINK_NOFOLLOW) &&
                     S_ISREG(dst.st_mode);
+                const char *drel = first, *trel = target;
+                if (!strncmp(first, root, rootlen)) {
+                    drel = first + rootlen;
+                    if (*drel == '/') drel++;
+                }
+                if (!strncmp(target, root, rootlen)) {
+                    trel = target + rootlen;
+                    if (*trel == '/') trel++;
+                }
                 if (!donor_ok) {
-                    const char *drel = first, *trel = target;
-                    if (!strncmp(first, root, rootlen)) {
-                        drel = first + rootlen;
-                        if (*drel == '/') drel++;
-                    }
-                    if (!strncmp(target, root, rootlen)) {
-                        trel = target + rootlen;
-                        if (*trel == '/') trel++;
-                    }
                     print_hdr(&hdr, 0xc8113000);
                     fprintf(stderr, "donor is not a regular "
                             "file: %s\nbad donor for: %s\n",
@@ -4255,14 +4402,44 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     fails++; closefail = 1;
                 } else {
                     int lrc;
+                    int le = 0;
                     (void)unlinkat(dfd, tbase, 0);
                     lrc = linkat(sfd, fbase, dfd, tbase, 0);
+                    le = errno;
+                    if (!lrc) {
+                        /* fx61 (P19-2): post-link inode verify
+                         * (mirror H-path fx53): plant must be
+                         * the rechecked donor inode. */
+                        struct stat ist;
+                        if (fstatat(dfd, tbase, &ist,
+                                    AT_SYMLINK_NOFOLLOW) ||
+                            ist.st_ino != dst.st_ino ||
+                            ist.st_dev != dst.st_dev) {
+                            (void)unlinkat(dfd, tbase, 0);
+                            print_hdr(&hdr, 0xc8113000);
+                            fprintf(stderr, "donor is not a "
+                                    "regular file: %s\nbad donor "
+                                    "for: %s\n", drel, trel);
+                            fails++; closefail = 1;
+                        }
+                    } else {
+                        /* fx61 (P19-1): oracle cohort link-fail
+                         * stanza 0xc811d002 + strerror, modal
+                         * continue (was aad: link abort). */
+                        print_hdr(&hdr, 0xc811d002);
+                        {
+                            char line[1024];
+                            snprintf(line, sizeof line,
+                                     "%s: failed to create hard "
+                                     "link: %.*s",
+                                     strerror(le ? le : ENOENT),
+                                     (int)p->rawlen, p->raw);
+                            fprintf(stderr, "%s\n", line);
+                        }
+                        fails++; closefail = 1;
+                    }
                     close(dfd);
                     close(sfd);
-                    if (lrc) {
-                        FAIL("link %s\n", target);
-                        fails++; hdr = 1; aborted = 1; break;
-                    }
                 }
             } else if (h && !hlc_byraw(h) &&
                        hlc_bad_find(bads, nbads, h)) {
@@ -4314,7 +4491,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                      * occupant break (never block, never write
                      * through a planted shared inode). Streaming
                      * rename below breaks planted occupants itself. */
-                    FAIL("open %s\n", target);
+                    FAIL_OPEN(target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
                 int tpfd = -1;
@@ -4329,7 +4506,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     int tr;
                     tpfd = f_parent_fd(target, tmpbase, sizeof tmpbase, rootlen);
                     if (tpfd < 0) {
-                        FAIL("open %s\n", target);
+                        FAIL_OPEN(target);
                         fails++; hdr = 1; aborted = 1; break;
                     }
                     for (tr = 0; tr < 100; tr++) {
@@ -4342,7 +4519,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     }
                     if (tfd < 0) {
                         close(tpfd);
-                        FAIL("open %s\n", target);
+                        FAIL_OPEN(target);
                         fails++; hdr = 1; aborted = 1; break;
                     }
                     {
@@ -4365,7 +4542,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                             (void)unlinkat(tpfd, tmpname, 0);
                             close(tpfd);
                             tpfd = -1;
-                            FAIL("open %s\n", target);
+                            FAIL_OPEN(target);
                             fails++; hdr = 1; aborted = 1;
                         }
                     }
@@ -4376,7 +4553,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         close(tfd);
                         (void)unlinkat(tpfd, tmpname, 0);
                         close(tpfd);
-                        FAIL("open %s\n", target);
+                        FAIL_OPEN(target);
                         fails++; hdr = 1; aborted = 1; break;
                     }
                 } else {
@@ -4394,7 +4571,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                             hlc_bad_mark(bads, &nbads, h); /* fx55 F6 */
                         fails++; sfails++; continue;
                     }
-                    FAIL("open %s\n", target);
+                    FAIL_OPEN(target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
                 int wfail = 0, werr = 0, wdec = 0;
@@ -4435,6 +4612,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     }
                     write_fail_stanza(&hdr, &wused, werr);
                     fails++; sfails++;
+                    if (h && !hlc_byraw(h))
+                        hlc_bad_mark(bads, &nbads, h); /* fx61 F6 */
                     closefail = 1;
                 } else if (use_tmp) {
                     if (fclose(f) != 0) {
@@ -4447,6 +4626,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         close(tpfd);
                         write_fail_stanza(&hdr, &wused, e);
                         fails++; sfails++;
+                        if (h && !hlc_byraw(h))
+                            hlc_bad_mark(bads, &nbads, h); /* fx61 F6 */
                         closefail = 1;
                     } else if (renameat(tpfd, tmpname, tpfd, tmpbase) != 0) {
                         (void)unlinkat(tpfd, tmpname, 0);
@@ -4471,6 +4652,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         int e = errno;
                         write_fail_stanza(&hdr, &wused, e);
                         fails++; sfails++;
+                        if (h && !hlc_byraw(h))
+                            hlc_bad_mark(bads, &nbads, h); /* fx61 F6 */
                         closefail = 1;
                     }
                 }
@@ -4508,9 +4691,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
             }
         } else if (t->num == 'L') {
             const Entry *l = it->e_lnk;
+            int ldeep = 0;
             if (lnk_or_abort(it, p, &fails, &hdr, &aborted))
                 break;
-            if (ensure_parent(target, repl, &cache, rootlen) < 0) {
+            if (ensure_parent_deep(target, repl, &cache, rootlen, &ldeep) < 0) {
                 FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
@@ -4523,6 +4707,19 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     .pa_cap = &pa_cap, .fails = &fails,
                     .sfails = &sfails }))
                 continue;
+            if (ldeep) {
+                print_hdr(&hdr, 0x8305b000);
+                pat_line("a parent of path is not a directory: ", p->raw, p->rawlen);
+                pat_line("invalid path: ", p->raw, p->rawlen);
+                pat_line("creating fs object: ", p->raw, p->rawlen);
+                fails++; sfails++; continue;
+            }
+            if (abs_len_of(target, tlen) >= 1024) {
+                print_hdr(&hdr, 0xc805003f);
+                pat_line("File name too long: symlink ", p->raw, p->rawlen);
+                pat_line("creating fs object: ", p->raw, p->rawlen);
+                fails++; sfails++; continue;
+            }
             char lbuf[4096];
             if (l->rawlen >= sizeof lbuf) {
                 FAIL("link target too long\n");
@@ -4564,7 +4761,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 nhlns++;
             }
         } else if (t->num == 'P') {
-            if (ensure_parent(target, repl, &cache, rootlen) < 0) {
+            int pdeep = 0;
+            if (ensure_parent_deep(target, repl, &cache, rootlen, &pdeep) < 0) {
                 FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
@@ -4578,6 +4776,22 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     .pa_cap = &pa_cap, .fails = &fails,
                     .sfails = &sfails }))
                 continue;
+            if (pdeep) {
+                print_hdr(&hdr, 0x8305b000);
+                pat_line("a parent of path is not a directory: ", p->raw, p->rawlen);
+                pat_line("invalid path: ", p->raw, p->rawlen);
+                pat_line("creating fs object: ", p->raw, p->rawlen);
+                fails++; sfails++; continue;
+            }
+            if (abs_len_of(target, tlen) >= 1024) {
+                /* fx61 band: oracle by-name mkfifo fails
+                 * ENAMETOOLONG at target abs >=1024: modal-continue
+                 * (was aad: mkfifo abort). */
+                print_hdr(&hdr, 0xc8051c3f);
+                pat_line("File name too long: mkfifo ", p->raw, p->rawlen);
+                pat_line("creating fs object: ", p->raw, p->rawlen);
+                fails++; sfails++; continue;
+            }
             /* A2-27: record reserved before creation (see L). */
             if (oom_abort(rec_put(&files[nfiles], &parena, &pa_len,
                                   &pa_cap,
@@ -4925,6 +5139,7 @@ static void src_free(Src *s) {
     s->cache_idx = -1;
 }
 
+static int legacy_from_fd(int fd, const char *path, const char *root);
 static int try_streaming(const char *path, const char *root) {
     int fd = open(path, O_RDONLY);
     struct stat st;
@@ -4934,15 +5149,68 @@ static int try_streaming(const char *path, const char *root) {
     size_t nitems = 0, filesz;
     PathSet snap;
     FILE *cap = NULL;
-    int saved = -1, erc, bad;
+    int saved = -1, erc, bad, spooled = 0;
     if (fd < 0)
         return -1;
     memset(&s, 0, sizeof s);
     s.fd = fd;
     s.cache_idx = -1;
     memset(&snap, 0, sizeof snap);
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
+    if (fstat(fd, &st) != 0)
         goto fallback;
+    if (!S_ISREG(st.st_mode)) {
+        /* fx61 (P04#3): non-seekable FIFO input: spool to an
+         * anonymous tmpfile and run the identical pread/streaming
+         * logic on the seekable spool (oracle extracts from a
+         * FIFO writer rc0; was fstat fallback -> read_file fseek
+         * ESPIPE abort + writer SIGPIPE). Below streaming
+         * thresholds the spool is consumed by the legacy path
+         * (fallback label) instead of reopening the FIFO. */
+        FILE *tf;
+        int tfd, nfd, bad2 = 0;
+        char buf[65536];
+        if (!S_ISFIFO(st.st_mode))
+            goto fallback;
+        tf = tmpfile();
+        if (!tf)
+            goto fallback;
+        tfd = fileno(tf);
+        for (;;) {
+            ssize_t n = read(fd, buf, sizeof buf);
+            ssize_t off = 0;
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                bad2 = 1; break;
+            }
+            if (!n) break;
+            while (off < n) {
+                ssize_t w = write(tfd, buf + off, (size_t)(n - off));
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    bad2 = 1; break;
+                }
+                off += w;
+            }
+            if (bad2) break;
+        }
+        if (bad2) { fclose(tf); goto fallback; }
+        nfd = dup(tfd);
+        fclose(tf);
+        if (nfd < 0) goto fallback;
+        close(fd);
+        fd = nfd;
+        s.fd = fd;
+        spooled = 1;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+            goto fallback; /* spooled fallback still safe */
+        if (st.st_size <= 0) {
+            int rc = legacy_from_fd(fd, path, root);
+            close(fd);
+            return rc;
+        }
+    } else if (st.st_size <= 0) {
+        goto fallback;
+    }
     filesz = (size_t)st.st_size;
     {
         unsigned char pre[12];
@@ -5045,12 +5313,18 @@ static int try_streaming(const char *path, const char *root) {
         cap_restore(saved);
         fclose(cap);
         fails = 0;
+        g_rerun_quiet_open = 1; /* fx61 P04#1: quiet open on rerun */
         if (snap.n)
             qsort(snap.v, snap.n, sizeof *snap.v, cmp_strp);
         (void)clean_walk(root, &snap);
         ps_free(&snap);
         free_stream_items(items, nitems, arena);
         src_free(&s);
+        if (spooled) {
+            int rc = legacy_from_fd(fd, path, root);
+            close(fd);
+            return rc;
+        }
         close(fd);
         return -1;
     }
@@ -5065,6 +5339,11 @@ fallback_items:
     free_stream_items(items, nitems, arena);
 fallback:
     src_free(&s);
+    if (spooled) {
+        int rc = legacy_from_fd(fd, path, root);
+        close(fd);
+        return rc;
+    }
     close(fd);
     return -1;
 }
@@ -5077,6 +5356,98 @@ static int present_gate(size_t shortidx, unsigned long long whole,
     return shortidx != (size_t)-1 && whole >= 2 * CHUNK &&
            (unsigned long long)shortavail >=
                (gate2 > 0 ? gate2 - 1 : 0) * GATE_UNIT;
+}
+
+/* fx61: legacy whole-archive tail shared by aad_main (file path)
+ * and the FIFO-spool path (try_streaming, spool fd). Identical
+ * parse_chain/parse_inner/midchain/clean semantics to aad_main. */
+static int legacy_extract_buf(Buf *file, const char *root) {
+    Buf inner = { NULL, 0, 0 };
+    Item *items = NULL;
+    Entry *earena = NULL;
+    size_t nitems = 0, shortidx = (size_t)-1, shortavail = 0, shortend = 0;
+    MidFail mf;
+    memset(&mf, 0, sizeof mf);
+    size_t nblocks = 1;
+    int rc = 1;
+    int cr = 0, fcls = 0, fsub = 0;
+    cr = parse_chain(file, &inner, &mf, &nblocks);
+    if (cr < 0) goto out;
+    if (parse_inner(&inner, &items, &nitems, &fcls, &fsub, &shortidx,
+                    &shortavail, &shortend, &earena))
+        goto out;
+    if (cr > 0) {
+        int present = present_gate(shortidx, mf.whole, mf.kcut,
+                                   shortavail);
+        if (extract(items, nitems, root, fcls, fsub, shortidx, 1,
+                    present, mf.whole, shortend, NULL) < 0)
+            goto out;
+        emit_midblob(&mf);
+        if (mf.whole >= 2 * CHUNK && mf.kcut != 1)
+            fprintf(stderr, "reading payload\nreading payload\n");
+        fprintf(stderr, "1 entries failed to extract\n");
+        fails = 1;
+        goto out;
+    }
+    {
+        int present = present_gate(shortidx,
+                                   (unsigned long long)inner.len,
+                                   (unsigned long long)nblocks,
+                                   shortavail);
+        if (extract(items, nitems, root, fcls, fsub, shortidx, 0,
+                    present, (unsigned long long)inner.len, shortend,
+                    NULL))
+            goto out;
+    }
+    rc = 0;
+out:
+    if (!inner.borrowed) free(inner.data);
+    free(earena);
+    free(items);
+    return fails ? 1 : rc;
+}
+
+static int legacy_from_fd(int fd, const char *path, const char *root) {
+    Buf file = { NULL, 0, 0 };
+    size_t cap = 0;
+    int rc;
+    if (lseek(fd, 0, SEEK_SET) < 0) {
+        FAIL("size %s\n", path);
+        return 1;
+    }
+    for (;;) {
+        ssize_t n;
+        if (file.len == cap) {
+            size_t nc = cap ? cap * 2 : 65536;
+            unsigned char *d = (unsigned char *)realloc(file.data, nc);
+            if (!d) {
+                free(file.data);
+                FAIL("out of memory\n");
+                return 1;
+            }
+            file.data = d;
+            cap = nc;
+        }
+        n = read(fd, file.data + file.len, cap - file.len);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            free(file.data);
+            FAIL("size %s\n", path);
+            return 1;
+        }
+        if (!n) break;
+        file.len += (size_t)n;
+    }
+    if (!file.data) {
+        file.data = (unsigned char *)malloc(1);
+        if (!file.data) {
+            FAIL("out of memory\n");
+            return 1;
+        }
+    }
+    rc = legacy_extract_buf(&file, root);
+    free(file.data);
+    return rc;
 }
 
 /* B4-30: TU prototype (cli.c carries its own declaration for the
