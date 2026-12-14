@@ -1119,6 +1119,7 @@ static void rv_find_insert(RvOcc *occ, const uint8_t *d, int32_t pos) {
                 if (rv74_s16_anchor(h16)) {
                     size_t bk = (size_t)(h16 >> 2) & (rv74_s16_buckets(occ) - 1);
                     uint32_t *e2 = &occ->kmap[0][bk << 1];
+                    e2[1] = e2[0];
                     e2[0] = (occ->map_epoch << 24) | ((uint32_t)(pos + 1) & 0xFFFFFFu);
                 }
             }
@@ -1851,14 +1852,14 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
     }
     /* fx74 M2: sampled exact16 probe (anchors only), 2-way,
      * back-extend <=15B, inject at p-b. */
-    if (occ->fastk && occ->kmap[0] && glen4 < 18 && (size_t)pos + 16 <= occ->n) {
+    if (occ->fastk && occ->kmap[0] && glen4 < 16 && (size_t)pos + 16 <= occ->n) {
         uint64_t a16, b16;
         memcpy(&a16, d + pos, 8);
         memcpy(&b16, d + pos + 8, 8);
         uint32_t h16 = rv_khash(a16, b16);
         if (rv74_s16_anchor(h16)) {
             size_t bk = (size_t)(h16 >> 2) & (rv74_s16_buckets(occ) - 1);
-            for (int way = 0; way < 1; way++) {
+            for (int way = 0; way < 2; way++) {
                 uint32_t e16 = occ->kmap[0][(bk << 1) + (size_t)way];
                 if ((e16 >> 24) != occ->map_epoch) continue;
                 int32_t q16 = (int32_t)(e16 & 0xFFFFFFu) - 1;
@@ -1870,7 +1871,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                 int32_t dist16 = pos - q16;
                 int flen = rv_mlen_k(d, pos, dist16, 332, cx->endpos, 16);
                 int32_t bb = 0;
-                while (bb + 8 <= 127 && pos - bb - 8 >= cx->fs && q16 - bb - 8 >= 0) {
+                while (bb + 8 <= 63 && pos - bb - 8 >= cx->fs && q16 - bb - 8 >= 0) {
                     uint64_t wa, wb;
                     memcpy(&wa, d + pos - bb - 8, 8);
                     memcpy(&wb, d + q16 - bb - 8, 8);
@@ -1879,7 +1880,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                     bb += 7 - ((63 - __builtin_clzll(x)) >> 3);
                     break;
                 }
-                while (bb < 127 && pos - bb - 1 >= cx->fs && q16 - bb - 1 >= 0 &&
+                while (bb < 63 && pos - bb - 1 >= cx->fs && q16 - bb - 1 >= 0 &&
                        d[pos - bb - 1] == d[q16 - bb - 1]) bb++;
                 int32_t p2 = pos - bb;
                 int total = bb + flen;
@@ -1930,11 +1931,11 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
      * bucket steps. */
     {
         int32_t edist = -1;
-        if (g4hint >= 0) {
+        if (g4hint >= 0 && glen4 < 16) {
             uint32_t keyx = rv_rd32(d + pos);
             int32_t qx = occ->prev[g4hint];
             int stx = 0;
-            while (qx >= 0 && stx < 0) {
+            while (qx >= 0 && stx < 1) {
                 stx++;
                 if (rv_rd32(d + qx) == keyx && !(qx == 0 && pos > 65536)) { edist = pos - qx; break; }
                 qx = occ->prev[qx];
@@ -1965,10 +1966,7 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                     rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10,
                                fm->mat_e14, fm->mat_r2[ps], &lad, (l > 64 ? l - 2 : (l < 64 ? l : 64) - 2));
                     int llmax = l < 64 ? l : 64;
-                    for (int ll = 2; ll <= llmax; ll++) {
-                        double c = c0 + rv_lad_v(&lad, ll - 2);
-                        (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, ll, c);
-                    }
+                    { double c = c0 + rv_lad_v(&lad, llmax - 2); (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, llmax, c); }
                     if (l > 64) {
                         double c = c0 + rv_lad_v(&lad, l - 2);
                         (void)rv_relax_len(cx, pos, base, reps, st, RV_NEW, (uint8_t)cc, 0, edist, l, c);
