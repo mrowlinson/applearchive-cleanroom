@@ -7,6 +7,10 @@
 # FUZZ_BURST_SECS (1..10, default 5), FUZZ_SEED (default 1, fixed),
 # FUZZ_PY. AEAD_PY must point at the venv python (lz4+cryptography)
 # or the py replay legs fail closed RED (C12).
+# fx27 gates: harness runs wrapped in run_timed.py (hang => rc124 FAIL
+# line; wrapper bound = files*per-input(20)+30 [+burst secs], driver
+# per-input SIGALRM is the inner bound); every leg asserts iters>0 and
+# cov>0 parsed from its SMOKE/DONE line (zero-seed SMOKE-ok REDs, r22 C16).
 # Exit 0 = all gated legs green; 1 = a gated leg failed; 2 = harness error.
 # NOTE: seed-dir words are split on spaces below; keep OUTDIR/repo paths
 # space-free (true for the usual NVME workspace layout).
@@ -50,24 +54,38 @@ seed_dirs() { # harness name -> space-separated corpus dirs
 }
 
 san_hits() { grep -cE "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error" "$1" 2>/dev/null || true; }
+num_from() { grep -oE "$2" "$1" 2>/dev/null | tail -n 1 | cut -d= -f2; } # file pattern -> last N or empty
+TIMED="$ROOT/tests/fuzz/run_timed.py"
+PI=${FUZZ_PER_INPUT_SECS:-20}
+case "$PI" in ''|*[!0-9]*) PI=20 ;; esac
+[ "$PI" -ge 1 ] || PI=20
 
 run_harness() { # name seconds leg(smoke|burst)
   _name=$1; _secs=$2; _leg=$3
   _log="$LOGS/$_name-$_leg.log"
-  _args=""
+  _args=""; _nfiles=0
   for _d in $(seed_dirs "$_name"); do
-    for _f in "$_d"/*; do _args="$_args $_f"; done
+    for _f in "$_d"/*; do _args="$_args $_f"; [ -f "$_f" ] && _nfiles=$((_nfiles+1)); done
   done
   mkdir -p "$BIN/$_name-saved"
-  "$BIN/$_name" "$_secs" "$BIN/$_name-cur" "$BIN/$_name-saved" $_args >"$_log" 2>&1
+  _bound=$((_nfiles*PI+30))
+  [ "$_leg" = burst ] && _bound=$((_bound + _secs))
+  "$PY" "$TIMED" "$_bound" -- "$BIN/$_name" "$_secs" "$BIN/$_name-cur" "$BIN/$_name-saved" $_args >"$_log" 2>&1
   _rc=$?
   _san=$(san_hits "$_log")
   if [ "$_leg" = smoke ]; then _want="SMOKE ok"; else _want="DONE"; fi
+  _line=$(grep -E "SMOKE ok|DONE" "$_log" 2>/dev/null | tail -n 1)
+  _iters=$(num_from "$_log" 'iters=[0-9]+')
+  _cov=$(num_from "$_log" 'cov=[0-9]+')
+  _why=""; [ "$_rc" -eq 124 ] && _why=" timeout bound=${_bound}s"
   if [ "$_rc" -ne 0 ] || ! grep -q "$_want" "$_log" || [ "$_san" != "0" ]; then
-    echo "FAIL $_name-$_leg rc=$_rc sanitizer_hits=$_san (see $_log)"
+    echo "FAIL $_name-$_leg rc=$_rc sanitizer_hits=$_san$_why (see $_log)"
+    FAIL=1
+  elif [ -z "$_iters" ] || [ "$_iters" -eq 0 ] || [ -z "$_cov" ] || [ "$_cov" -eq 0 ]; then
+    echo "FAIL $_name-$_leg zero-seed-floor iters=${_iters:-missing} cov=${_cov:-missing} (see $_log)"
     FAIL=1
   else
-    echo "PASS $_name-$_leg $(grep -E "SMOKE ok|DONE" "$_log" | tail -n 1)"
+    echo "PASS $_name-$_leg $_line"
   fi
 }
 
@@ -76,10 +94,14 @@ for h in $HARNESSES; do run_harness "$h" 0 smoke; done
 for h in $HARNESSES; do run_harness "$h" "$SECS" burst; done
 
 echo "== MAC-valid AEA leg (fuzz_aea_mac, crash-gated; fx20)"
-if FUZZ_BIN_ABS="$BIN" OUTDIR_ABS="$OUTDIR" FUZZ_BURST_SECS="$SECS" sh "$ROOT/tests/fuzz/run-mac.sh"; then
+_nmac=0
+for _f in "$CORPUS"/aea-mac/*.aea; do [ -f "$_f" ] && _nmac=$((_nmac+1)); done
+_mbound=$((_nmac*PI*2 + SECS + 60))
+if FUZZ_BIN_ABS="$BIN" OUTDIR_ABS="$OUTDIR" FUZZ_BURST_SECS="$SECS" "$PY" "$TIMED" "$_mbound" -- sh "$ROOT/tests/fuzz/run-mac.sh"; then
   echo "PASS fuzz_aea_mac-leg"
 else
-  echo "FAIL fuzz_aea_mac-leg rc=$? (see $BIN/logs/fuzz_aea_mac-*.log)"
+  _mrc=$?
+  echo "FAIL fuzz_aea_mac-leg rc=$_mrc (see $BIN/logs/fuzz_aea_mac-*.log)"
   FAIL=1
 fi
 
