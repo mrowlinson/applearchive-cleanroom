@@ -712,71 +712,122 @@ def _mkparents(path, repl, boundary=None, block_below=False):
         if nxt == cur:
             break
         cur = nxt
-    for prefix in reversed(prefs):
-        try:
-            st = os.lstat(prefix)
-        except FileNotFoundError:
-            try:
-                os.mkdir(prefix, 0o755)
-                continue
-            except FileExistsError:
-                st = os.lstat(prefix)
-                if stat.S_ISDIR(st.st_mode):
+    if not prefs:
+        return
+    # fx48 (r33fs7 F2'): dirfd-chained walk — every stat/mkdir/
+    # unlink below is relative to the pinned parent fd (the old
+    # full-prefix-string loop re-resolved each parent component
+    # per call, so a component swapped to a symlink between the
+    # lstat and the mkdir could create dirs outside the jail).
+    # Branch outcomes (modal/refusal/repl) are the former loop's,
+    # verbatim; descend opens follow only for at/above-root
+    # link-to-dir keeps, NOFOLLOW for real dirs (ELOOP-races fail
+    # closed as OSError). C mirror: mkdirs_parent src/aad.c.
+    _anchor = os.sep if os.path.isabs(prefs[-1]) else "."
+    _fd = os.open(_anchor,
+                  os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+
+    def _descend(seg, follow):
+        nonlocal _fd
+        _nfd = os.open(seg, os.O_RDONLY
+                       | getattr(os, "O_DIRECTORY", 0)
+                       | (0 if follow else
+                          getattr(os, "O_NOFOLLOW", 0)), dir_fd=_fd)
+        os.close(_fd)
+        _fd = _nfd
+
+    try:
+        _fpar = os.path.dirname(prefs[-1])
+        if _fpar and _fpar != _anchor:
+            for _comp in _fpar.split(os.sep):
+                if _comp in ("", "."):
                     continue
-                # race loser with non-dir occupant: fall through to
-                # the same modal replace as the steady-state path.
-        else:
-            if stat.S_ISDIR(st.st_mode):
+                _descend(_comp, True)
+        _prev = None
+        for prefix in reversed(prefs):
+            if _prev is None:
+                seg = os.path.basename(prefix) or prefix
+            else:
+                seg = prefix[len(_prev):].lstrip(os.sep)
+            _prev = prefix
+            if seg == "":
                 continue
-        if bnd is not None and block_below and prefix != bnd and \
-                prefix.startswith(bnd + os.sep):
+            _done = False
+            try:
+                st = os.stat(seg, dir_fd=_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(seg, 0o755, dir_fd=_fd)
+                    _done = True
+                except FileExistsError:
+                    st = os.stat(seg, dir_fd=_fd,
+                                 follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode):
+                        _done = True
+                    # race loser non-dir: fall through to the same
+                    # modal replace as the steady-state path.
+            else:
+                if stat.S_ISDIR(st.st_mode):
+                    _done = True
+            if _done:
+                _descend(seg, False)
+                continue
+            if bnd is not None and block_below and prefix != bnd and \
+                    prefix.startswith(bnd + os.sep):
+                if prefix not in repl:
+                    repl.append(prefix)
+                raise _BlockedParent(prefix)
+            if bnd is not None and stat.S_ISLNK(st.st_mode) and \
+                    prefix != bnd and \
+                    not prefix.startswith(bnd + os.sep):
+                # fx44 (r30fs6 A6'): an at/above-root symlink
+                # component of the dest (incl. symdir in
+                # symdir/../sub) follows to a dir and is kept —
+                # C mkone_root mirror. Dangling/to-file falls
+                # through to the above-root refusal below.
+                # Below-root symlinks never reach here
+                # (block_below raised first).
+                try:
+                    _stt = os.stat(seg, dir_fd=_fd)
+                except OSError:
+                    _stt = None
+                if _stt is not None and stat.S_ISDIR(_stt.st_mode):
+                    _descend(seg, True)
+                    continue
+            if bnd is not None and prefix != bnd and \
+                    not prefix.startswith(bnd + os.sep):
+                raise OSError("refusing to replace non-directory "
+                              "above extraction root: %s" % prefix)
+            if bnd is not None and prefix == bnd and \
+                    stat.S_ISLNK(st.st_mode):
+                # fx39 (r27fs5 A2): the dest root itself may be a
+                # user symlink-to-dir: follow+keep, never unlink
+                # (C mkone_root mirror). Dangling/to-non-dir refuses.
+                try:
+                    _stt = os.stat(seg, dir_fd=_fd)
+                except OSError:
+                    raise OSError("refusing to replace "
+                                  "non-directory at extraction "
+                                  "root: %s" % prefix)
+                if stat.S_ISDIR(_stt.st_mode):
+                    _descend(seg, True)
+                    continue
+                raise OSError("refusing to replace non-directory "
+                              "at extraction root: %s" % prefix)
+            if bnd is not None and prefix == bnd:
+                # fx44 (r30fs6 A5'): a non-dir occupant AT the
+                # root is refused, never replaced (oracle rc1
+                # "extract failed", occupant kept). Dir/link-to-dir
+                # continued above.
+                raise OSError("refusing to replace non-directory "
+                              "at extraction root: %s" % prefix)
+            os.unlink(seg, dir_fd=_fd)
+            os.mkdir(seg, 0o755, dir_fd=_fd)
             if prefix not in repl:
                 repl.append(prefix)
-            raise _BlockedParent(prefix)
-        if bnd is not None and stat.S_ISLNK(st.st_mode) and \
-                prefix != bnd and \
-                not prefix.startswith(bnd + os.sep):
-            # fx44 (r30fs6 A6'): an at/above-root symlink component
-            # of the dest (incl. symdir in symdir/../sub, resolved
-            # by the kernel at each use) follows to a dir and is
-            # kept — C mkone_root mirror. Dangling/to-file falls
-            # through to the above-root refusal below. Below-root
-            # symlinks never reach here (block_below raised first).
-            try:
-                _stt = os.stat(prefix)
-            except OSError:
-                _stt = None
-            if _stt is not None and stat.S_ISDIR(_stt.st_mode):
-                continue
-        if bnd is not None and prefix != bnd and \
-                not prefix.startswith(bnd + os.sep):
-            raise OSError("refusing to replace non-directory above "
-                          "extraction root: %s" % prefix)
-        if bnd is not None and prefix == bnd and \
-                stat.S_ISLNK(st.st_mode):
-            # fx39 (r27fs5 A2): the dest root itself may be a user
-            # symlink-to-dir: follow+keep, never unlink (C mkone_root
-            # mirror). Dangling / symlink-to-non-dir refuses.
-            try:
-                _stt = os.stat(prefix)
-            except OSError:
-                raise OSError("refusing to replace non-directory at "
-                              "extraction root: %s" % prefix)
-            if stat.S_ISDIR(_stt.st_mode):
-                continue
-            raise OSError("refusing to replace non-directory at "
-                          "extraction root: %s" % prefix)
-        if bnd is not None and prefix == bnd:
-            # fx44 (r30fs6 A5'): a non-dir occupant AT the root
-            # (regular file/fifo/...) is refused, never replaced
-            # (oracle rc1 "extract failed", occupant kept; was
-            # unlink+mkdir here). Dir/link-to-dir continued above.
-            raise OSError("refusing to replace non-directory at "
-                          "extraction root: %s" % prefix)
-        os.unlink(prefix)
-        os.mkdir(prefix, 0o755)
-        if prefix not in repl:
-            repl.append(prefix)
+            _descend(seg, False)
+    finally:
+        os.close(_fd)
 
 
 def _try_mkparents(path, repl, boundary=None):
@@ -1408,15 +1459,53 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         return (False, failed, scount, aborted)
     _, hlc = _get(entries, b"HLC")
     if hlc is not None and hlc in hlc_first:
+        # fx48 (r33fs7 F1'/r35gates7 D4): cohort link via pinned
+        # parent dirfds + basenames + donor REG recheck at link
+        # time (oracle 0xc8113000 modal stanza, continue, no
+        # trailer) — was full-path os.link, which followed a
+        # donor swapped for a symlink out of the jail. C mirror:
+        # src/aad.c cohort site.
+        _donor = hlc_first[hlc]
+        _sfd = _dfd = None
+        _donor_ok = False
         try:
-            if os.path.lexists(target):
-                os.remove(target)
-            os.link(hlc_first[hlc], target)
+            _sfd, _sbase = _open_parent_fd(_donor, rootb)
+            _dfd, _dbase = _open_parent_fd(target, rootb)
+            _dst = os.stat(_sbase, dir_fd=_sfd, follow_symlinks=False)
+            _donor_ok = stat.S_ISREG(_dst.st_mode)
+        except OSError:
+            _donor_ok = False
+        if not _donor_ok:
+            if _sfd is not None:
+                os.close(_sfd)
+            if _dfd is not None:
+                os.close(_dfd)
+            _base = _lit_abs(rootb) if rootb is not None else None
+            _drel = (os.path.relpath(_donor, _base)
+                     if _base is not None else _donor)
+            _trel = (os.path.relpath(target, _base)
+                     if _base is not None else _show(pat))
+            print_hdr(hdr, 0xc8113000)
+            print("donor is not a regular file: %s\n"
+                  "bad donor for: %s" % (_drel, _trel), file=sys.stderr)
+            failed += 1
+            return (False, failed, scount, aborted)
+        try:
+            try:
+                os.remove(_dbase, dir_fd=_dfd)
+            except FileNotFoundError:
+                pass
+            os.link(_sbase, _dbase, src_dir_fd=_sfd, dst_dir_fd=_dfd,
+                    follow_symlinks=False)
         except OSError:
             aborted = abort("link failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
+            os.close(_sfd)
+            os.close(_dfd)
             return (True, failed, scount, aborted)
+        os.close(_sfd)
+        os.close(_dfd)
     elif not any(kk == b"DAT" for kk, st, v in entries):
         fsts.append(entries)
         failed += 1
