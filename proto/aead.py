@@ -364,7 +364,10 @@ def _decrypt_prologue(blob):
     if prof not in KEY_SIZE:
         raise FmtErr("bad profile")
     if prof == 5 and sstr not in SCRYPT_N:
-        raise FmtErr("bad scrypt strength")
+        # fx23pw2 Fix2 (r20pw defect3): invalid hardness surfaces at
+        # unlock with the oracle text (Failed to unlock container /
+        # 0xde0d0000 Invalid hardness parameter).
+        raise FmtErr("Failed to unlock container")
     (auth_sz,) = struct.unpack("<I", hdr[8:12])
     auth = f.read(auth_sz)
     if len(auth) < auth_sz:
@@ -1127,7 +1130,34 @@ def _read_input(a):
         with open(a.i, "rb") as fh:
             return fh.read(), None
     if a.i is None:  # absent = stdin (oracle); "-" = literal file
-        content = sys.stdin.buffer.read()
+        stream = sys.stdin.buffer
+        if a.cmd == "decrypt":
+            # fx23pw2 Fix1 (r20pw defect1): bounded 12B prologue sniff
+            # before read-all -- oracle decides the header class at
+            # 12B without EOF (held-open drip probes; auth cap exact
+            # 67108864). Invalid magic/profile/auth reject fast with
+            # the finite-path texts; valid magic (incl. sstr, oracle
+            # decides at full prologue) keeps prefix + existing
+            # read-all path. <12B at EOF keeps finite semantics.
+            prefix = b""
+            read1 = getattr(stream, "read1", stream.read)
+            while len(prefix) < 12:
+                chunk = read1(12 - len(prefix))
+                if not chunk:
+                    break
+                prefix += chunk
+            if len(prefix) == 12:
+                prof12 = prefix[4] | (prefix[5] << 8) | (prefix[6] << 16)
+                (auth_sz,) = struct.unpack("<I", prefix[8:12])
+                if prefix[:4] != b"AEA1":
+                    raise FmtErr("bad magic")
+                if prof12 > 5:
+                    raise FmtErr("bad profile")
+                if auth_sz > 67108864:
+                    raise FmtErr("truncated prologue")
+            content = prefix + stream.read()
+            return content, content
+        content = stream.read()
         return content, content
     with open(a.i, "rb") as fh:
         content = fh.read()

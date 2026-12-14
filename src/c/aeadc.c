@@ -2064,8 +2064,12 @@ static int scrypt_derive(const char *pw, const uint8_t salt[32],
                          uint8_t kdsalt[32]) {
     /* A5-09: SCRYPT_N[] has 4 entries; sstr>3 was an OOB read.
      * Callers validate first (dec_hdr_parse/enc paths) -- this is
-     * the helper's own contract guard (library-direct callers). */
-    if (sstr > 3) return fail("bad scrypt strength");
+     * the helper's own contract guard (library-direct callers).
+     * fx23pw2 Fix2 (r20pw defect3): invalid hardness surfaces at
+     * unlock with the oracle text (Failed to unlock container /
+     * 0xde0d0000 Invalid hardness parameter), not the internal
+     * bad-scrypt-strength label kept here only as this comment. */
+    if (sstr > 3) return fail("Failed to unlock container");
     uint8_t ext[64];
     hkdf(salt, 32, (uint8_t *)"AEA_SCRYPT", 10, NULL, 0, ext, 64);
     memcpy(kdsalt, ext + 32, 32);
@@ -2300,7 +2304,9 @@ static int dec_hdr_parse(const uint8_t *blob, size_t blen, cur *c_out,
     int prof = hdr[4] | (hdr[5] << 8) | (hdr[6] << 16);
     int sstr = hdr[7];
     if (prof > 5) return fail("bad profile");
-    if (prof == 5 && sstr > 3) return fail("bad scrypt strength");
+    /* fx23pw2 Fix2: sstr>3 is the oracle Invalid-hardness unlock
+     * failure (headline Failed to unlock container, r20pw F5). */
+    if (prof == 5 && sstr > 3) return fail("Failed to unlock container");
     uint32_t auth_sz = get32le(hdr + 8);
     if (cread(&c, auth_sz, &auth)) return fail("truncated prologue");
     size_t sig_start = c.pos;
@@ -4659,8 +4665,10 @@ static FILE *open_stdin_reg(void) {
     return fopen("/dev/fd/0", "rb");
 }
 /* 0: RAM buffer (<=AEAD_RAM_THRESH); 1: spool FILE* rewound (sp set);
- * -1: allocation or spool failure (caller prints cannot read stdin). */
-static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp) {
+ * -1: allocation or spool failure (caller prints cannot read stdin);
+ * -3: fx23pw2 decrypt sniff reject (fail() already set with the class
+ * text the finite path would emit; caller must not overwrite it). */
+static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp, int dec_sniff) {
     *buf = NULL; *sp = NULL; *len = 0;
     /* A6-31: doubling probe (64KiB -> AEAD_RAM_THRESH+1) instead of
      * always allocating AEAD_RAM_THRESH+1 up front. */
@@ -4668,6 +4676,33 @@ static int stdin_acquire(uint8_t **buf, size_t *len, FILE **sp) {
     uint8_t *probe = malloc(cap);
     if (!probe) return -1;
     size_t got = 0;
+    if (dec_sniff) {
+        /* fx23pw2 Fix1 (r20pw defect1): oracle decrypt decides the
+         * 12B header class without EOF (held-open drip probes:
+         * garbage exits at fed=12, 11B waits; bad profile and
+         * auth_sz>64MiB likewise exit at 12, cap exact 67108864).
+         * Sniff those 12B into the probe buffer first -- rejected
+         * classes fail fast with the finite-path texts (bad
+         * magic/profile/truncated prologue, fx17-A8 id precedent);
+         * valid magic (incl. sstr, oracle decides at full prologue)
+         * falls through with the bytes kept in probe, existing
+         * RAM/spool path unchanged. <12B at EOF keeps finite
+         * semantics (RAM path -> bad magic downstream). */
+        while (got < 12) {
+            size_t r = fread(probe + got, 1, 12 - got, stdin);
+            if (r == 0) break;
+            got += r;
+        }
+        if (got == 12) {
+            uint32_t asz = get32le(probe + 8);
+            int prof12 = probe[4] | (probe[5] << 8) | (probe[6] << 16);
+            const char *rej = NULL;
+            if (memcmp(probe, "AEA1", 4)) rej = "bad magic";
+            else if (prof12 > 5) rej = "bad profile";
+            else if (asz > (64u << 20)) rej = "truncated prologue";
+            if (rej) { free(probe); fail("%s", rej); return -3; }
+        }
+    }
     int over = 0;
     for (;;) {
         if (got == cap) {
@@ -5596,7 +5631,8 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
     int hdr_byte7 = hdr[7];
     if (prof > 5) { fail("bad profile"); return -1; }
     if (prof == 5 && hdr_byte7 > 3) {
-        fail("bad scrypt strength"); return -1;
+        /* fx23pw2 Fix2 twin: oracle Invalid-hardness unlock text. */
+        fail("Failed to unlock container"); return -1;
     }
     uint32_t auth_sz = get32le(hdr + 8);
     /* A7-05: bound claimed prologue size by known file length before
@@ -6250,7 +6286,8 @@ static int senc_stdout(FILE *inf, const char *inname, const aead_enc_opt *o) {
 }
 
 static int acquire_input(const char *in, const char *outp, FILE **inf,
-                         uint8_t **blob, size_t *bl, const char **inname) {
+                         uint8_t **blob, size_t *bl, const char **inname,
+                         int dec_sniff) {
     *inf = NULL; *blob = NULL; *bl = 0; *inname = in;
     if (!in) {
         /* A7-06: stdin streaming FILE* bypasses the stream_eligible
@@ -6272,7 +6309,8 @@ static int acquire_input(const char *in, const char *outp, FILE **inf,
                 if (!*blob) { fail("cannot read stdin"); return 1; }
             }
         } else {
-            int arc2 = stdin_acquire(blob, bl, inf);
+            int arc2 = stdin_acquire(blob, bl, inf, dec_sniff);
+            if (arc2 == -3) return 1; /* sniff reject: fail() preset */
             if (arc2 < 0) { fail("cannot read stdin"); return 1; }
             if (arc2 == 1) {
                 *inname = "stdin";
@@ -6418,7 +6456,7 @@ static int do_decrypt(int argc, char **argv) {
         load_password_stdin(&pwstdin_buf, &pwstdin_len)) {
         fprintf(stderr, "aead: %s\n", aead_err); return 1;
     }
-    if (acquire_input(in, outp, &inf, &blob, &bl, &inname)) { free(pwstdin_buf); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
+    if (acquire_input(in, outp, &inf, &blob, &bl, &inname, 1)) { free(pwstdin_buf); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
     /* Decrypt streams whenever the input is seekable/spooled
      * (inf set, via acquire_input); otherwise the whole-buffer
      * path below runs on the acquired blob. */
@@ -6620,7 +6658,7 @@ static int do_encrypt(int argc, char **argv) {
     /* fx16pw D2: pw-stdin consumed before archive-stdin acquire. */
     if (pwfile && !strcmp(pwfile, "-") &&
         load_password_stdin(&pwbuf, &pwlen)) goto efin;
-    if (acquire_input(in, outp, &inf, &data, &dl, &inname)) goto efin;
+    if (acquire_input(in, outp, &inf, &data, &dl, &inname, 0)) goto efin;
     aead_enc_opt o; memset(&o, 0, sizeof o);
     o.profile = (int)profl;
     char comp = '?';
