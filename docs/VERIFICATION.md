@@ -677,3 +677,127 @@ Residuals (accepted ceilings, each measured):
 
 Rounds 1-11 converged: no new likely-real defect class
 beyond the divergences and residuals above.
+
+## Full Opus code review pass (2026-12-10)
+
+24 packetized reviews (P01-P24; P16 clean, no defects).
+Adjudication probes r41-r45, counts per lane as reported
+(cross-lane duplicates dir_of/cap_n counted in each probing lane):
+
+- r41mem defects=3 worst=P14cap_n (cond. alloc-fail; 48MiB×3 heap write):
+  P08#1 dir_of PROVEN, P14#1 cap_n PROVEN-cond, P02#1 PF_CAP PROVEN;
+  P01#1 NOT-PROVEN (guarded, 8 craft cells ASan-clean).
+- r42aad defects=4 worst=P04#3-fifo-input: P03#1 stanza, P02#2 deep-P,
+  P04#1 rerun-abort, P04#3 fifo-input PROVEN; P02#3, P04#2 CLEARED.
+- r43crypto defects=9 proven (8 behavioral + 1 static wipes partially
+  disproven) worst=p09-dual-B>P-corrupt-pad-accepted-rc0; cleared:
+  lzma-concat parity, zlib-overshoot C==py, signd-trailer + kd.main
+  wipes retained in binary.
+- r44cli defects=10 worst=cap_n_memset_overflow_64MiB (includes D9
+  dir_of, D10 cap_n ASan cells; P13#2 div-by-per VOID).
+- r45py defects=30 worst=dir_of-bare-name-heap-overflow
+  (P15-3 OOM->stored silent, P17-1 port uninit flags, P18-P24 py
+  divergences; P15-1 REFUTED, P15-2 STATIC, PRE-1/2/3 ASan proven).
+
+Fix lanes fx60-fx67 (territory + headline fix + gate):
+
+- fx60mem src/c/aeadc.c + src/c/lzravenc.c: dir_of bare-name malloc(2)
+  (n=1 no-slash) + cap_n=0 in rv_occ_free_fastk; ASan rc0 x4 +
+  PRE-2 harness rc0 (pre rc134), test_lzraven_c gaps0, c-battery 1128.
+- fx61aad src/aad.c + proto/aad.py: H-link stanza 0xc8102402, deep-parent
+  oracle rule (parentabs<1024), FIFO-xattr fd-arm, FIFO-input spool,
+  symlink fd-meta, py root="/" boundary, cohort stanza + verify,
+  short _ws3 split, F6 donor write-fail marking; c-battery 1128,
+  c-vs-proto 150/150.
+- fx62crypto src/c/aeadc.c + proto/aead.py: oracle hex/b64 stop-rule
+  key parsers, PEM first-block, lzma trailing-junk ignore, negative
+  padding = Padme, volatile secret wipes (230 strb-wzr retained),
+  P09 dual-stdin absolute offsets, py osz/segsz bounds, overshoot
+  rule, argv/numeral strictness, zero-len+pad64k enc fix;
+  make test 167 + SELFTEST 97/97, aea-battery 213/213, py units 14/14.
+- fx63cli src/c/cli.c + src/c/aae.c (+src/c/lzravenc.c OOM plumbing):
+  spool SIG_IGN honor, unc=0 list reject, badpath gated break,
+  mid-header trunc + no-TYP stanzas, unicode int() whitespace set,
+  readdir errno reset, bitmap cancel fail_min gate, lzraven OOM
+  hard error; test_cli C 146/146, c-battery 1128.
+- fx64pyenc src/rawenc.py src/encode.py src/aae-cli src/lzmaenc.py
+  src/rb2.py src/ravframe.py: oracle in-place OUT write-through
+  (symlink/hardlink/dev-stdout, 0666&~umask), XAT via dat_kind
+  A/B/C, DAT short-read raise, spool cleanup independence,
+  ravframe exact chain, ASCII numerals + alg-first precedence,
+  Mach-O LC_LOAD_DYLIB lzma pin; test_cli py 105/105, aea-battery
+  213, smoke/ravframe/lzma/lzraven/pbze/lz4 GREEN.
+- fx65resid src/c/aae.c: C XAT writer DAT-tier A/B/C (70000B blob
+  XATB rc0, oracle roundtrip exact); bpbig + absent-padding probed;
+  test_cli C 146/146, c-battery 1128.
+- fx66pad src/c/aeadc.c + proto/aead.py: absent --padding =
+  profile-default (P0 none, P1-P5 Padme) + explicit adaptive = Padme
+  all profiles; absent==adaptive==19456 @100B p1 alg-none, cross-dec
+  36/36, aea-battery 213, c-battery 1128.
+- fx67padme src/c/aeadc.c + proto/aead.py: true Padme granule
+  (E=floorlog2 x, S=floorlog2 E+1, g=2^(E-S)) + dash/`padme` tokens
+  = profile-default; P1 size matrix oracle==C==py @0..4M + 2
+  discriminators, make test 168+55, aea-battery 213, c-battery 1128.
+
+Behavior-change pins updated:
+
+- fx62: C selftest kv-b64 vector minus-pad form -> canonical '='
+  form (selftest count stays 97; oracle rejects minus-pad).
+- fx66 x3 files: tests/test_aead_c.sh err-adapad -> positive
+  adapad + abspad cells; tests/test_aea_enc.sh errcell adapad
+  deleted -> adapad-p1 + abspad-p1; tests/test_aead_units.py
+  adaptive-reject -> "bogus" FmtErr + adaptive/absent roundtrips.
+- fx67: none (no pin encoded old granule, P0-dash Padme, or
+  padme-token reject; suites green unmodified).
+
+Documented residuals (verbatim-class, not fixed):
+
+- fx61 F6 nodat-donor: oracle rc0 links donor from a later member's
+  DAT (deferred-donor synthesis); C/py rc1 `invalid entry final
+  state 0: donor` — deferred, pre-existing fx55-documented residual.
+  Symlink CTM: no fd form for symlinks on macOS; FSOPT_NOFOLLOW
+  by-name kept in both impls — parent-swap window for birthtime only.
+- fx63/fx65 bpbig: above-soft late hard failure — oracle emits a
+  k*262144-decoded-bytes prefix + decoder stanza rc1 (3404 items at
+  the bpbig cell; nondeterministic at scale, e.g. {6808:9, 10213:1}
+  over 10 reps) from its istream-refill pipeline race; ours keeps
+  the gated-break full prefix + badpath stanza (fx63 brief-literal;
+  fx65 probed, SKIP per brief allowance).
+- fx62/67 bogus padding tokens: bogus/xyz/+16/` adaptive`/NONE/4x
+  class — oracle-default-accept rc0 profile-default not mimicked;
+  ours rc1. Dash class (-16/-1/-0/-x) matches oracle on all profiles
+  since fx67.
+- Spool missing-release: cli.c returns without spool_release are
+  latent-dead, atexit-covered (spool_atexit_cb; r44 80-point
+  calloc-fail sweep leftovers=[] at every N).
+- P15-2 TLS static no-effect: lzravenc TLS buffers never freed
+  (no pthread_key_create/munmap in file); one-shot CLI joins workers
+  per stream, no shipped growth shown (STATIC per r45).
+
+Final union gate (fx68gate, master b929d0730, scratch OUTDIR,
+AEAD_PY=writer2 venv, LZFSE_DYLIB=tools/lzfse dylib; verbatim):
+
+- make test: `== 168 passed, fail=0` / AEADC-GREEN;
+  leg7 `TOTAL PASS=50 FAIL=0` / ENC-GREEN; direct
+  `TOTAL PASS=55 FAIL=0` / ENC-GREEN;
+  `LZRAVEN-PARITY-GREEN stream126 MATCH=114 BAD=12 corpus37 MATCH=20 BAD=17 (all as pinned)`
+- tests/c-battery.sh: CBATTERY-GREEN (1128 PASS)
+- tests/aea-battery.sh: PASS=213 FAIL=0
+- tests/test_cli.sh C mode: `== cells=146/146 fail=0 knowndiff=0 ==`
+  / CLI-BATTERY-GREEN
+- tests/test_cli.sh py mode: `== cells=105/105 fail=0 knowndiff=11 ==`
+  / CLI-BATTERY-GREEN knowndiff=11 (A22-3 labeled, not bare GREEN)
+- c-vs-proto: PROTO: 150/150 agree 0 divergence
+- tests/test_lzraven_c.sh: LZRAVEN-C-GREEN gaps-documented=0
+  (A24-33 labeled; exit contract FAIL-only)
+- tests/test_lzraven.sh: LZRAVEN-GREEN gaps-documented=8
+  (A24-29: labeled, header never-claimed-clean; exit contract FAIL-only preserved)
+- tests/test_lzraven_parity.sh: LZRAVEN-PARITY-GREEN stream126
+  MATCH=114 BAD=12 corpus37 MATCH=20 BAD=17 (all as pinned)
+- tests/fuzz-smoke (make fuzz-smoke): FUZZ-SMOKE-GREEN incl.
+  `REPLAY ok (all rows match pinned EXPECTED tables)` (asserted
+  replay) and MAC-valid leg
+  `PASS fuzz_aea_mac-smoke SMOKE ok iters=39 cov=204 pool=39 MACSTATS accept=13 postmac=23 macrej=3 other=0 covfloor=150 postmacfloor=15`
+- tests/smoke.sh: SMOKE-GREEN
+- make -C src/c verify-tables: `verify-tables: generated files match regen`
+  + `verify-tables: rgramc_tab.c literals match ../rgram.py` (rc0)
