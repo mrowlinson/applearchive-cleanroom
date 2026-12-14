@@ -86,7 +86,14 @@ lzraventab.h: ../rgram.py gen_lzraventab.py
 # regenerate via rgram_gen.py; name sets + bytes must match committed,
 # and the shared table literals are pinned against ../rgram.py.
 # Never slows the default build.
-verify-tables: ../rgram.py gen_lzraventab.py lzraventab.h rgramc.c rgramc_tab.c rgramc_tab.h rgram_gen.py $(wildcard rgramc_shard*.c)
+# No generated-file prereqs (C15): those file targets regen in-tree
+# (mv into src) when inputs are newer, which fails on a read-only
+# src clone before this recipe runs. The recipe already regens into
+# $TMPDIR scratch and compares read-only vs the committed files, so
+# verify needs only the (rule-less) generator inputs as prereqs.
+# Generated-file targets stay deps of the build targets only
+# (rgramc / $(BUILDDIR)/rgramc), preserving touch-regen for builds.
+verify-tables: ../rgram.py gen_lzraventab.py rgram_gen.py
 	tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/aa-vt.XXXXXX"); \
 	regen=$$(mktemp -d "$${TMPDIR:-/tmp}/aa-vt.XXXXXX"); \
 	python3 gen_lzraventab.py > "$$tmp/lzraventab.h" || \
