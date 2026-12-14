@@ -479,13 +479,13 @@ def apply_xattr_blob(target, blob, islink, fd=None):
         raise FmtErr("xattr trailing bytes")
 
 
-def apply_xattr_only(target, entries, blobs, islink):
+def apply_xattr_only(target, entries, blobs, islink, root=None):
     xat = blobs.get(b"XAT")
     if xat:
         if not islink and len(os.fsencode(target)) >= 1024:
             # fx24fs2: fd retry (regular files only, else legacy).
             try:
-                pfd, base = _open_parent_fd(target)
+                pfd, base = _open_parent_fd(target, root)
             except OSError:
                 pfd = None
             if pfd is not None:
@@ -535,7 +535,7 @@ def _set_crtime(target, raw, islink):
         pass
 
 
-def apply_rest(target, entries, blobs, islink):
+def apply_rest(target, entries, blobs, islink, root=None):
     mod = _uintval(entries, b"MOD")
     # uid/gid truncated to uid_t/gid_t (C cast); 0xFFFFFFFF is the
     # no-change sentinel. Only the caller's own uid/gid are applied:
@@ -552,7 +552,7 @@ def apply_rest(target, entries, blobs, islink):
         # fx24fs2: fd-relative meta for >=PATH_MAX regular files
         # (C mirror; CTM skipped, legacy failures are silent too).
         try:
-            pfd, base = _open_parent_fd(target)
+            pfd, base = _open_parent_fd(target, root)
             try:
                 fd = os.open(base, os.O_RDONLY | os.O_NONBLOCK
                              | getattr(os, "O_NOFOLLOW", 0), dir_fd=pfd)
@@ -685,6 +685,20 @@ def _mkparents(path, repl, boundary=None, block_below=False):
                 not prefix.startswith(bnd + os.sep):
             raise OSError("refusing to replace non-directory above "
                           "extraction root: %s" % prefix)
+        if bnd is not None and prefix == bnd and \
+                stat.S_ISLNK(st.st_mode):
+            # fx39 (r27fs5 A2): the dest root itself may be a user
+            # symlink-to-dir: follow+keep, never unlink (C mkone_root
+            # mirror). Dangling / symlink-to-non-dir refuses.
+            try:
+                _stt = os.stat(prefix)
+            except OSError:
+                raise OSError("refusing to replace non-directory at "
+                              "extraction root: %s" % prefix)
+            if stat.S_ISDIR(_stt.st_mode):
+                continue
+            raise OSError("refusing to replace non-directory at "
+                          "extraction root: %s" % prefix)
         os.unlink(prefix)
         os.mkdir(prefix, 0o755)
         if prefix not in repl:
@@ -790,14 +804,42 @@ def _under_repl_cfail(pat, target, repl, islink, cfails, htargets=None):
     return 2
 
 
-def _open_parent_fd(path):
+def _open_parent_fd(path, root=None):
     """fx24fs2: (fd, base) for path's parent via component walk with
     dir_fd chaining (long-path safe; caller closes fd). Raises
     OSError. C mirror: f_parent_fd src/aad.c.
     fx33dirfd (r24fs4 A3racer): component opens carry O_NOFOLLOW
     (initial sep|"." anchor exempt) so a symlink swapped into a
     parent component after the path checks fails ELOOP here
-    instead of being followed out of the jail."""
+    instead of being followed out of the jail.
+    fx39 (r27fs5 A2): with root (the user dest), components at/
+    above the root FOLLOW symlinks; O_NOFOLLOW only below root
+    (C rootlen-split mirror). root=None: NOFOLLOW everywhere."""
+    if root is not None:
+        ap = os.path.abspath(path)
+        bnd = os.path.abspath(root)
+        parent, base = os.path.split(ap)
+        if not parent:
+            parent = "."
+        fd = os.open(os.sep if os.path.isabs(parent) else ".",
+                     os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        cum = os.sep if os.path.isabs(parent) else "."
+        try:
+            for comp in parent.split(os.sep):
+                if comp in ("", "."):
+                    continue
+                cum = os.path.join(cum, comp)
+                _follow = cum == bnd or bnd.startswith(cum + os.sep)
+                nfd = os.open(comp, os.O_RDONLY
+                              | getattr(os, "O_DIRECTORY", 0)
+                              | (0 if _follow else
+                                 getattr(os, "O_NOFOLLOW", 0)), dir_fd=fd)
+                os.close(fd)
+                fd = nfd
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd, base
     parent, base = os.path.split(path)
     if not parent:
         parent = "."
@@ -817,7 +859,7 @@ def _open_parent_fd(path):
     return fd, base
 
 
-def _write_file(target, data, seen=None):
+def _write_file(target, data, seen=None, root=None):
     """Create/truncate target with data, parent-dirfd relative
     (fx24fs2 long paths). Symlink/fifo occupants are unlinked
     first (never written through); a planted regular occupant
@@ -828,7 +870,7 @@ def _write_file(target, data, seen=None):
     (open/unlink/parent), 3 write/flush OSError (fx37 A8c-py:
     oracle modal-continues past a write failure, partial stays)."""
     try:
-        pfd, base = _open_parent_fd(target)
+        pfd, base = _open_parent_fd(target, root)
     except OSError:
         return 2
     if not base:
@@ -1250,7 +1292,7 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                 failed += 1
                 scount += 1
                 return (1, failed, scount, aborted, shortstop)
-            _ws = _write_file(target, wbytes, seen)
+            _ws = _write_file(target, wbytes, seen, rootb)
             if _ws == 1:
                 eis.append(target)
                 failed += 1
@@ -1311,7 +1353,7 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         failed += 1
         return (False, failed, scount, aborted)
     else:
-        _ws = _write_file(target, blobs[b"DAT"], seen)
+        _ws = _write_file(target, blobs[b"DAT"], seen, rootb)
         if _ws == 1:
             eis.append(target)
             failed += 1
@@ -1395,14 +1437,14 @@ def _extract_parsefail(fcls, aborted, midchain, fsub, hdr, failed,
     return failed, scount
 
 
-def _extract_files_meta(files, shortidx, hdr, failed, scount):
+def _extract_files_meta(files, shortidx, hdr, failed, scount, root=None):
     # phase 2: files meta, strict reverse
     for target, entries, blobs, islink, kk in reversed(files):
         if kk == shortidx:
-            apply_rest(target, entries, blobs, islink)
+            apply_rest(target, entries, blobs, islink, root)
             continue
         try:
-            apply_xattr_only(target, entries, blobs, islink)
+            apply_xattr_only(target, entries, blobs, islink, root)
         except FmtErr:
             _, pat = _get(entries, b"PAT")
             print_hdr(hdr, 0xe8012000)
@@ -1412,7 +1454,7 @@ def _extract_files_meta(files, shortidx, hdr, failed, scount):
             failed += 1
             scount += 1
         else:
-            apply_rest(target, entries, blobs, islink)
+            apply_rest(target, entries, blobs, islink, root)
     return failed, scount
 
 
@@ -1440,6 +1482,33 @@ def _extract_flush_fsts(fsts, hdr):
               file=sys.stderr)
 
 
+def _h_src_parent_link(src, root, seen):
+    """fx39 (r27fs5 A3): True iff a strict parent component of src
+    below the dest root is a symlink (archive-created 'L' registry
+    or on-disk lstat symlink, planted or created). Final component
+    excluded; at/above-root dest prefix never invalid (C mirror:
+    h_src_parent_link src/aad.c)."""
+    bnd = os.path.abspath(root)
+    prefs = []
+    cur = os.path.dirname(src)
+    _bp = bnd if bnd.endswith(os.sep) else bnd + os.sep
+    while cur and cur != bnd and cur.startswith(_bp):
+        prefs.append(cur)
+        cur = os.path.dirname(cur)
+    for prefix in reversed(prefs):
+        if seen is not None and seen.get(prefix) == "L":
+            return True
+        if _seen_ino_get(seen, prefix) == "L":
+            return True
+        try:
+            st = os.lstat(prefix)
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            return True
+    return False
+
+
 def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
     # H pass (runs even on abort; trailer iff failure)
     hfailed = False
@@ -1450,6 +1519,13 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
             print_hdr(hdr, 0xc8104800)
             print("invalid path: %s\ninvalid 'H' LNK" % _show(lnk),
                   file=sys.stderr)
+            failed += 1
+            hfailed = True
+            continue
+        if _h_src_parent_link(src, root, seen):
+            print_hdr(hdr, 0x83058800)
+            print("a parent of path is not a directory: %s\n"
+                  "invalid 'H' LNK" % _show(lnk), file=sys.stderr)
             failed += 1
             hfailed = True
             continue
@@ -1529,15 +1605,15 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
     return failed, scount
 
 
-def _extract_dirs_meta(dirs, shortidx, hdr, failed):
+def _extract_dirs_meta(dirs, shortidx, hdr, failed, root=None):
     dirfail = False
     # phase 3: dirs meta, reverse (children-first); root=outdir in place
     for target, entries, blobs, kk in reversed(dirs):
         if kk == shortidx:
-            apply_rest(target, entries, blobs, False)
+            apply_rest(target, entries, blobs, False, root)
             continue
         try:
-            apply_xattr_only(target, entries, blobs, False)
+            apply_xattr_only(target, entries, blobs, False, root)
         except FmtErr:
             print_hdr(hdr, 0xe8012000)
             print("invalid XAT blob\ninvalid XAT blob", file=sys.stderr)
@@ -1545,7 +1621,7 @@ def _extract_dirs_meta(dirs, shortidx, hdr, failed):
             failed += 1
             dirfail = True
         else:
-            apply_rest(target, entries, blobs, False)
+            apply_rest(target, entries, blobs, False, root)
     if dirfail:
         print("process dirs", file=sys.stderr)
     return failed
@@ -1588,13 +1664,13 @@ def extract(items, root, fcls=0, fsub=0, shortidx=-1, midchain=False,
     # M1 tails: emitted in main (midchain path only), never here:
     # modal x2 unless short-whole or kcut1 (TIP2e).
     failed, scount = _extract_files_meta(files, shortidx, hdr,
-                                         failed, scount)
+                                         failed, scount, root)
     _extract_flush_scols(scols, hdr)
     _extract_flush_eis(eis, hdr)
     _extract_flush_fsts(fsts, hdr)
     failed, scount = _extract_hlinks(hlinks, root, repl, hdr,
                                       failed, scount, seen=seen)
-    failed = _extract_dirs_meta(dirs, shortidx, hdr, failed)
+    failed = _extract_dirs_meta(dirs, shortidx, hdr, failed, root)
     # fx15fs A9-4: warnings once, comma-joined, only with no
     # Error header (C mirror); suppressed on abort/midchain.
     if getattr(seen, "nwarn", 0) and not hdr[0] and not aborted \
