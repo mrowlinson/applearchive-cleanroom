@@ -499,8 +499,7 @@ static void rv_dist_enc(int32_t d, int *c, int *s1, int *s2,
         return;
     }
     int t = d - 1;
-    int B = 0;
-    for (int x = t; x; x >>= 1) B++;
+    int B = 32 - __builtin_clz((unsigned)t);
     int k = B - 5;
     int H = t >> (k + 2);
     *c = k / 4;
@@ -1466,6 +1465,15 @@ static void rv_lad_pre(const uint16_t *r1, const uint16_t *e10,
         o->r2[i] = rv_symcost(r2, i);
     }
 }
+static void rv_lad_pre2(const uint16_t *r1, const uint16_t *e10,
+                        const uint16_t *e14, const uint16_t *r2, RvLad *o, int vmax) {
+    int r1n = vmax <= 9 ? vmax + 1 : vmax <= 25 ? 11 : vmax <= 41 ? 12 : vmax <= 57 ? 13 : vmax <= 73 ? 14 : vmax <= 329 ? 15 : 16;
+    for (int i = 0; i < r1n; i++) o->r1[i] = rv_symcost(r1, i);
+    if (vmax >= 10) { int n = vmax - 10 < 15 ? vmax - 10 : 15; for (int i = 0; i <= n; i++) o->e10[i] = rv_symcost(e10, i); }
+    if (vmax >= 74) { int n = (vmax - 74) >> 4; if (n > 15) n = 15; for (int i = 0; i <= n; i++) o->e14[i] = rv_symcost(e14, i); }
+    if (vmax >= 41) { for (int i = 0; i < 16; i++) o->r2[i] = rv_symcost(r2, i); }
+    else if (vmax >= 26) { for (int i = 0; i <= vmax - 26; i++) o->r2[i] = rv_symcost(r2, i); }
+}
 static inline double rv_lad_v(const RvLad *o, int v) {
     if (v <= 9) return o->r1[v];
     if (v <= 25) return o->r1[10] + o->e10[v - 10];
@@ -1758,8 +1766,8 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                 }
             } else {
                 RvLad lad;
-                rv_lad_pre(fm->mat_r1[cc][ps], fm->mat_e10,
-                           fm->mat_e14, fm->mat_r2[ps], &lad);
+                rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10,
+                           fm->mat_e14, fm->mat_r2[ps], &lad, (l > 64 ? l - 2 : (l < 64 ? l : 64) - 2));
                 int llmax = l < 64 ? l : 64;
                 for (int ll = 2; ll <= llmax; ll++) {
                     double c = c0 + rv_lad_v(&lad, ll - 2);
@@ -1818,8 +1826,8 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                         }
                     } else {
                         RvLad lad;
-                        rv_lad_pre(fm->mat_r1[cc][ps], fm->mat_e10,
-                                   fm->mat_e14, fm->mat_r2[ps], &lad);
+                        rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10,
+                                   fm->mat_e14, fm->mat_r2[ps], &lad, (l > 64 ? l - 2 : (l < 64 ? l : 64) - 2));
                         int llmax = l < 64 ? l : 64;
                         for (int ll = 2; ll <= llmax; ll++) {
                             double c = c0 + rv_lad_v(&lad, ll - 2);
@@ -1862,6 +1870,15 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                 int32_t dist16 = pos - q16;
                 int flen = rv_mlen_k(d, pos, dist16, 332, cx->endpos, 16);
                 int32_t bb = 0;
+                while (bb + 8 <= 127 && pos - bb - 8 >= cx->fs && q16 - bb - 8 >= 0) {
+                    uint64_t wa, wb;
+                    memcpy(&wa, d + pos - bb - 8, 8);
+                    memcpy(&wb, d + q16 - bb - 8, 8);
+                    uint64_t x = wa ^ wb;
+                    if (!x) { bb += 8; continue; }
+                    bb += 7 - ((63 - __builtin_clzll(x)) >> 3);
+                    break;
+                }
                 while (bb < 127 && pos - bb - 1 >= cx->fs && q16 - bb - 1 >= 0 &&
                        d[pos - bb - 1] == d[q16 - bb - 1]) bb++;
                 int32_t p2 = pos - bb;
@@ -1882,8 +1899,8 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                             (cc >= 1 ? (double)(kk - 2) : 0.0);
                 double base2 = cx->dp[p2 - cx->fs];
                 RvLad lad;
-                rv_lad_pre(fm->mat_r1[cc][ps2], fm->mat_e10,
-                           fm->mat_e14, fm->mat_r2[ps2], &lad);
+                rv_lad_pre2(fm->mat_r1[cc][ps2], fm->mat_e10,
+                           fm->mat_e14, fm->mat_r2[ps2], &lad, (total > 64 ? total - 2 : (total < 64 ? total : 64) - 2));
                 int llmax = total < 64 ? total : 64;
                 for (int ll = bb + 2; ll <= llmax; ll++) {
                     double c = c0 + rv_lad_v(&lad, ll - 2);
@@ -1945,8 +1962,8 @@ static void rv_candidates(RvDpCtx *cx, RvOcc *occ, const uint8_t *d,
                     }
                 } else {
                     RvLad lad;
-                    rv_lad_pre(fm->mat_r1[cc][ps], fm->mat_e10,
-                               fm->mat_e14, fm->mat_r2[ps], &lad);
+                    rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10,
+                               fm->mat_e14, fm->mat_r2[ps], &lad, (l > 64 ? l - 2 : (l < 64 ? l : 64) - 2));
                     int llmax = l < 64 ? l : 64;
                     for (int ll = 2; ll <= llmax; ll++) {
                         double c = c0 + rv_lad_v(&lad, ll - 2);
