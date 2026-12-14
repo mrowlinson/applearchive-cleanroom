@@ -3582,7 +3582,15 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     (void)f_unlink_base(target); /* A2-22: no partial left */
                     fails++; hdr = 1; aborted = 1; break;
                 }
-                fclose(f);
+                /* fx38: short-twin fclose flush check (was unchecked,
+                 * same mask as legacy :3831; unreachable clean-path
+                 * since wlen is CHUNK-multiple or >> buffer, kept
+                 * defensive-mirroring the fwrite-fail handling). */
+                if (fclose(f) != 0) {
+                    FAIL("write %s\n", target);
+                    (void)f_unlink_base(target); /* A2-22: no partial left */
+                    fails++; hdr = 1; aborted = 1; break;
+                }
                 if (oom_abort(rec_put(&files[nfiles], &parena, &pa_len,
                                       &pa_cap,
                             (const unsigned char *)target, tlen, k, 0),
@@ -3676,6 +3684,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 continue; /* H-target F: silent (A-027#2) */
             const Entry *h = it->e_hlc;
             const char *first = NULL;
+            int closefail = 0; /* fx38: legacy fclose flush failed */
             if (h)
                 first = hlc_first(hlcs, nhlcs, hlc_idx, hlc_cap, h,
                                   parena);
@@ -3833,23 +3842,45 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     }
                     close(tpfd);
                 } else {
-                    fclose(f);
+                    /* fx38 (r24fs4 A8c-C): legacy fclose flush was
+                     * unchecked — fwrite buffered OK, fclose EFBIG
+                     * masked as rc0 success with truncated file
+                     * registered+meta'd. Oracle modal-continues:
+                     * header 0xc302a81b + "<strerror>: write /
+                     * flush buf / write failed -1", counted fail,
+                     * partial stays on disk, but NOT registered
+                     * (no files-meta, no seen: probed oracle leaves
+                     * MOD default and lets later L/D replace it).
+                     * H-pass still links the partial (hlns are
+                     * archive-driven, not seen-driven). */
+                    if (fclose(f) != 0) {
+                        int e = errno;
+                        print_hdr(&hdr, 0xc302a81b);
+                        fprintf(stderr, "%s: write\nflush buf\n"
+                                "write failed -1\n", strerror(e));
+                        fails++; sfails++;
+                        closefail = 1;
+                    }
                 }
             }
             /* A2-27: files record first, hlcs second — an OOM in
              * the hlcs pa_push now keeps phase-2 meta for the
-             * already-created file (was lost). */
-            if (oom_abort(rec_put(&files[nfiles], &parena, &pa_len,
+             * already-created file (was lost). fx38: skipped whole
+             * on legacy fclose fail (oracle registers nothing). */
+            if (!closefail &&
+                oom_abort(rec_put(&files[nfiles], &parena, &pa_len,
                                   &pa_cap,
                         (const unsigned char *)target, tlen, k, 0),
                           &fails, &hdr, &aborted))
                 break;
-            nfiles++;
-            if (oom_abort(seen_register(&seen, &parena, &pa_len,
+            if (!closefail)
+                nfiles++;
+            if (!closefail &&
+                oom_abort(seen_register(&seen, &parena, &pa_len,
                                         &pa_cap, target, tlen, 'F'),
                           &fails, &hdr, &aborted))
                 break;
-            if (h && !first) {
+            if (!closefail && h && !first) {
                 uint32_t hoff;
                 if (oom_abort(pa_push(&parena, &pa_len, &pa_cap,
                             (const unsigned char *)target, tlen,
