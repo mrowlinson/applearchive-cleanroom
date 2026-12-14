@@ -2299,24 +2299,29 @@ static int dec_hdr_parse(const uint8_t *blob, size_t blen, cur *c_out,
     p256_init();
     cur c = {blob, blen, 0};
     const uint8_t *hdr, *auth, *sig, *pub, *salt, *rmac, *rdata, *cmac;
+    /* fx41 (r28 B5auth FILE): every finite-file prologue reject is
+     * the oracle context-creation headline (bad magic/short/bad
+     * profile/truncated prologue/auth_sz cap all probe
+     * "Context creation failed" as FILE too, cap beats sstr). */
     if (cread(&c, 12, &hdr) || memcmp(hdr, "AEA1", 4))
-        return fail("bad magic");
+        return fail("Context creation failed");
     int prof = hdr[4] | (hdr[5] << 8) | (hdr[6] << 16);
     int sstr = hdr[7];
-    if (prof > 5) return fail("bad profile");
+    if (prof > 5) return fail("Context creation failed");
+    uint32_t auth_sz = get32le(hdr + 8);
+    if (auth_sz > (64u << 20)) return fail("Context creation failed");
     /* fx23pw2 Fix2: sstr>3 is the oracle Invalid-hardness unlock
      * failure (headline Failed to unlock container, r20pw F5). */
     if (prof == 5 && sstr > 3) return fail("Failed to unlock container");
-    uint32_t auth_sz = get32le(hdr + 8);
-    if (cread(&c, auth_sz, &auth)) return fail("truncated prologue");
+    if (cread(&c, auth_sz, &auth)) return fail("Context creation failed");
     size_t sig_start = c.pos;
-    if (cread(&c, PROF_INFO[prof].ssz, &sig)) return fail("truncated prologue");
+    if (cread(&c, PROF_INFO[prof].ssz, &sig)) return fail("Context creation failed");
     size_t sig_end = c.pos;
-    if (cread(&c, PROF_INFO[prof].psz, &pub)) return fail("truncated prologue");
-    if (cread(&c, 32, &salt)) return fail("truncated prologue");
-    if (cread(&c, 32, &rmac)) return fail("truncated prologue");
-    if (cread(&c, 48, &rdata)) return fail("truncated prologue");
-    if (cread(&c, 32, &cmac)) return fail("truncated prologue");
+    if (cread(&c, PROF_INFO[prof].psz, &pub)) return fail("Context creation failed");
+    if (cread(&c, 32, &salt)) return fail("Context creation failed");
+    if (cread(&c, 32, &rmac)) return fail("Context creation failed");
+    if (cread(&c, 48, &rdata)) return fail("Context creation failed");
+    if (cread(&c, 32, &cmac)) return fail("Context creation failed");
     size_t prologue_end = c.pos;
     *c_out = c; *auth_out = auth; *sig_out = sig; *pub_out = pub;
     *salt_out = salt; *rmac_out = rmac; *rdata_out = rdata; *cmac_out = cmac;
@@ -2337,11 +2342,14 @@ static int dec_key_setup(const aead_dec_opt *o, int prof, int sstr,
     if (prof == 0) {
         memcpy(symkey, pub, 32); symlen = 32;
     } else if (prof == 1 || prof == 2) {
-        if (!o->symkey || o->symkey_len != 32)
-            return fail("symmetric key required (32B)");
+        /* fx41 (r28 B5cred): absent vs present-wrong-length oracle
+         * texts split (absent -> required-text; present len!=32
+         * probes "Failed to unlock container"). */
+        if (!o->symkey) return fail("-key or -key-value is required");
+        if (o->symkey_len != 32) return fail("Failed to unlock container");
         memcpy(symkey, o->symkey, 32); symlen = 32;
     } else if (prof == 3 || prof == 4) {
-        if (!o->recip_priv) return fail("recipient_priv required");
+        if (!o->recip_priv) return fail("-recipient-priv is required");
         u256 d;
         if (ec_parse(o->recip_priv, o->recip_priv_len, "recipient_priv", 1, &d, &recip))
             return -1;
@@ -2359,7 +2367,7 @@ static int dec_key_setup(const aead_dec_opt *o, int prof, int sstr,
         symlen = 32;
     }
     if (prof == 0 || prof == 2 || prof == 4) {
-        if (!o->sign_pub) return fail("sign_pub required");
+        if (!o->sign_pub) return fail("-sign-pub is required");
         if (ec_parse_pub(o->sign_pub, o->sign_pub_len, "sign_pub", &spub))
             return -1;
         has_spub = 1;
@@ -3039,8 +3047,11 @@ static int enc_profile_setup(const aead_enc_opt *o, int profile, int sstr,
         randbytes(symkey, 32); symlen = 32;
         memcpy(pub, symkey, 32); publen = 32;
     } else if (profile == 1 || profile == 2) {
-        if (!o->symkey || o->symkey_len != 32)
-            return fail("symmetric key required (32B)");
+        /* fx41 enc variant (oracle-probed): absent ->
+         * "-key or -key-value or -key-gen is required"; present
+         * len!=32 -> "Error 0xcf06d400" headline. */
+        if (!o->symkey) return fail("-key or -key-value or -key-gen is required");
+        if (o->symkey_len != 32) return fail("Error 0xcf06d400");
         memcpy(symkey, o->symkey, 32); symlen = 32;
         if (profile == 2) {
             if (parse_sign_priv(o, &signd, &spub, &has_spub, &has_signd)) return -1;
@@ -3835,16 +3846,16 @@ int aead_selftest(void) {
         uint8_t *o = NULL; size_t ol = 0;
         aead_dec_opt z; memset(&z, 0, sizeof z);
         ST(aead_decrypt((uint8_t *)"XXXX....", 8, &z, &o, &ol) &&
-           !strcmp(aead_err, "bad magic"), "rej-magic");
+           !strcmp(aead_err, "Context creation failed"), "rej-magic");
         uint8_t b9[212]; memcpy(b9, "AEA1", 4);
         b9[4] = 9; memset(b9 + 5, 0, 207);
         ST(aead_decrypt(b9, sizeof b9, &z, &o, &ol) &&
-           !strcmp(aead_err, "bad profile"), "rej-profile");
+           !strcmp(aead_err, "Context creation failed"), "rej-profile");
         uint8_t b5[112]; memcpy(b5, "AEA1", 4);
         b5[4] = 5; b5[5] = b5[6] = b5[7] = 0; put32le(b5 + 8, 0);
         memset(b5 + 12, 0, 100);
         ST(aead_decrypt(b5, sizeof b5, &z, &o, &ol) &&
-           !strcmp(aead_err, "truncated prologue"), "rej-trunc");
+           !strcmp(aead_err, "Context creation failed"), "rej-trunc");
         uint8_t sh[6] = "short";
         ST(aead_id(sh, 5, (uint8_t[32]){0}) &&
            !strcmp(aead_err, "bad magic"), "rej-id-short");
@@ -4174,7 +4185,7 @@ int aead_selftest(void) {
            !strcmp(aead_err, "bad profile"), "rej-enc-prof");
         e.profile = 1; e.symkey = NULL; e.symkey_len = 0;
         ST(aead_encrypt((uint8_t *)"x", 1, &e, &b, &bl) &&
-           !strcmp(aead_err, "symmetric key required (32B)"), "rej-enc-nokey");
+           !strcmp(aead_err, "-key or -key-value or -key-gen is required"), "rej-enc-nokey");
         e.symkey = key; e.symkey_len = 32; e.comp = '?';
         ST(aead_encrypt((uint8_t *)"x", 1, &e, &b, &bl) &&
            !strcmp(aead_err, "bad algorithm"), "rej-enc-alg");
@@ -4968,8 +4979,11 @@ static int senc_setup(FILE *inf, const aead_enc_opt *o, int *profile_out,
         randbytes(symkey, 32); symlen = 32;
         memcpy(pub, symkey, 32); publen = 32;
     } else if (profile == 1 || profile == 2) {
-        if (!o->symkey || o->symkey_len != 32)
-            return fail("symmetric key required (32B)");
+        /* fx41 enc variant (oracle-probed): absent ->
+         * "-key or -key-value or -key-gen is required"; present
+         * len!=32 -> "Error 0xcf06d400" headline. */
+        if (!o->symkey) return fail("-key or -key-value or -key-gen is required");
+        if (o->symkey_len != 32) return fail("Error 0xcf06d400");
         memcpy(symkey, o->symkey, 32); symlen = 32;
         if (profile == 2) {
             if (parse_sign_priv(o, &signd, &spub, &has_spub, &has_signd)) return -1;
@@ -5655,29 +5669,33 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
     }
     uint64_t blen = (uint64_t)bst.st_size;
     uint8_t hdr[12];
+    /* fx41 twins of dec_hdr_parse: finite-file prologue rejects all
+     * carry the oracle context headline; auth_sz cap (mirrors sniff
+     * :4717) checked before the sstr unlock gate (cap beats sstr). */
     if (!fread_exact(blobf, hdr, 12) || memcmp(hdr, "AEA1", 4)) {
-        fail("bad magic"); return -1;
+        fail("Context creation failed"); return -1;
     }
     int prof = hdr[4] | (hdr[5] << 8) | (hdr[6] << 16);
     int hdr_byte7 = hdr[7];
-    if (prof > 5) { fail("bad profile"); return -1; }
+    if (prof > 5) { fail("Context creation failed"); return -1; }
+    uint32_t auth_sz = get32le(hdr + 8);
+    if (auth_sz > (64u << 20)) { fail("Context creation failed"); return -1; }
     if (prof == 5 && hdr_byte7 > 3) {
         /* fx23pw2 Fix2 twin: oracle Invalid-hardness unlock text. */
         fail("Failed to unlock container"); return -1;
     }
-    uint32_t auth_sz = get32le(hdr + 8);
     /* A7-05: bound claimed prologue size by known file length before
      * allocating auth_sz bytes (a 12-byte file must not force a
      * multi-GiB malloc attempt). */
     if ((uint64_t)12 + auth_sz + PROF_INFO[prof].ssz + PROF_INFO[prof].psz +
             32 + 32 + 48 + 32 > blen) {
-        fail("truncated prologue"); return -1;
+        fail("Context creation failed"); return -1;
     }
     auth = malloc(auth_sz ? auth_sz : 1);
     *auth_out = auth;
     if (!auth) { fail("out of memory"); return -1; }
     if (!fread_exact(blobf, auth, auth_sz)) {
-        fail("truncated prologue"); return -1;
+        fail("Context creation failed"); return -1;
     }
     uint8_t sig[AEAD_SIG_MAX], pub[65], salt[32], rmac[32], rdata[48], cmac_cur[32];
     if (!fread_exact(blobf, sig, PROF_INFO[prof].ssz) ||
@@ -5686,7 +5704,7 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
         !fread_exact(blobf, rmac, 32) ||
         !fread_exact(blobf, rdata, 48) ||
         !fread_exact(blobf, cmac_cur, 32)) {
-        fail("truncated prologue"); return -1;
+        fail("Context creation failed"); return -1;
     }
     size_t prologue_end = 12 + (size_t)auth_sz + PROF_INFO[prof].ssz + PROF_INFO[prof].psz +
                           32 + 32 + 48 + 32;
@@ -5698,13 +5716,12 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
     if (prof == 0) {
         memcpy(symkey, pub, 32); symlen = 32;
     } else if (prof == 1 || prof == 2) {
-        if (!o->symkey || o->symkey_len != 32) {
-            fail("symmetric key required (32B)"); return -1;
-        }
+        if (!o->symkey) { fail("-key or -key-value is required"); return -1; }
+        if (o->symkey_len != 32) { fail("Failed to unlock container"); return -1; }
         memcpy(symkey, o->symkey, 32); symlen = 32;
     } else if (prof == 3 || prof == 4) {
         u256 d;
-        if (!o->recip_priv) { fail("recipient_priv required"); return -1; }
+        if (!o->recip_priv) { fail("-recipient-priv is required"); return -1; }
         if (ec_parse(o->recip_priv, o->recip_priv_len, "recipient_priv", 1,
                      &d, &recip))
             return -1;
@@ -5720,7 +5737,7 @@ static int sdec_hdr_key(FILE *blobf, const char *inname,
         symlen = 32;
     }
     if (prof == 0 || prof == 2 || prof == 4) {
-        if (!o->sign_pub) { fail("sign_pub required"); return -1; }
+        if (!o->sign_pub) { fail("-sign-pub is required"); return -1; }
         if (ec_parse_pub(o->sign_pub, o->sign_pub_len, "sign_pub", &spub))
             return -1;
         has_spub = 1;
@@ -6341,7 +6358,12 @@ static int acquire_input(const char *in, const char *outp, FILE **inf,
             }
         } else {
             int arc2 = stdin_acquire(blob, bl, inf, dec_sniff);
-            if (arc2 == -3) return 1; /* sniff reject: fail() preset */
+            if (arc2 == -3) {
+                /* fx41: oracle stream creation precedes the sniff
+                 * decision -- sniff rejects leave a 0B -o. */
+                if (dec_sniff && outp) { FILE *of = fopen(outp, "wb"); if (of) fclose(of); }
+                return 1; /* sniff reject: fail() preset */
+            }
             if (arc2 < 0) { fail("cannot read stdin"); return 1; }
             if (arc2 == 1) {
                 *inname = "stdin";
@@ -6488,6 +6510,13 @@ static int do_decrypt(int argc, char **argv) {
         fprintf(stderr, "aead: %s\n", aead_err); return 1;
     }
     if (acquire_input(in, outp, &inf, &blob, &bl, &inname, 1)) { free(pwstdin_buf); fprintf(stderr, "aead: %s\n", aead_err); return 1; }
+    /* fx41 (r28 B3): oracle creates/truncates -o at stream creation
+     * -- after CLI validation (:6473) and successful input acquire,
+     * before cred loads/header parse. Every later dec failure
+     * (cred, unlock, header) leaves a 0B output; bad-CLI and
+     * missing-input leave none. Stdin sniff rejects never reach
+     * here: acquire_input creates -o at its -3 return instead. */
+    if (outp) { FILE *of = fopen(outp, "wb"); if (of) fclose(of); }
     /* Decrypt streams whenever the input is seekable/spooled
      * (inf set, via acquire_input); otherwise the whole-buffer
      * path below runs on the acquired blob. */

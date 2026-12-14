@@ -208,7 +208,10 @@ ex err-bad-profile 1 "bad profile" encrypt --profile 9 --key "$WORK/key32.bin" -
 ex err-prof-space 1 "bad profile" encrypt --profile ' ' --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-prof-4x 1 "bad profile" encrypt --profile '4x' --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-prof-0x10 1 "bad profile" encrypt --profile '0x10' --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
-ex err-nokey 1 "symmetric key required (32B)" encrypt --profile 1 -i "$WORK/msg.txt" -o "$WORK/x.aea"
+# fx41 (r28sniff5 B3/B5): oracle-probed pin updates -- enc nokey="-key or -key-value or -key-gen is required",
+# present-short key="Error 0xcf06d400", dec wrong-cred="-key or -key-value is required",
+# FILE trunc8/profile7/badmagic="Context creation failed" (/usr/bin/aea probes fx41sniff2).
+ex err-nokey 1 "-key or -key-value or -key-gen is required" encrypt --profile 1 -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-badalg 1 "bad algorithm" encrypt --profile 1 --key "$WORK/key32.bin" -a bogus -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-badck 1 "bad checksum" encrypt --profile 1 --key "$WORK/key32.bin" --checksum bogus -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-adapad 1 "bad padding (adaptive unsupported in v1)" encrypt --profile 1 --key "$WORK/key32.bin" --padding adaptive -i "$WORK/msg.txt" -o "$WORK/x.aea"
@@ -220,7 +223,7 @@ ex err-pw-short 1 "Error 0xb9076000" encrypt --profile 5 --password 'short-pw' -
 ex err-pw-19 1 "Error 0xb9076000" encrypt --profile 5 --password '1234567890123456789' -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-pw-empty 1 "Invalid password" encrypt --profile 5 --password '' -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-pw-none 1 "-password or -password-value or -password-gen is required" encrypt --profile 5 -i "$WORK/msg.txt" -o "$WORK/x.aea"
-ex err-key31 1 "symmetric key required (32B)" encrypt --profile 1 --key-value hex:abcd -i "$WORK/msg.txt" -o "$WORK/x.aea"
+ex err-key31 1 "Error 0xcf06d400" encrypt --profile 1 --key-value hex:abcd -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-kv-bare 1 "key-value must be hex:... or base64:... (oracle rejects bare)" encrypt --profile 1 --key-value abcd -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-rec384 1 "recipient_pub invalid" encrypt --profile 3 --recipient-pub "$WORK/ec384-pub.pem" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 ex err-sign384 1 "sign_priv invalid" encrypt --profile 2 --key "$WORK/key32.bin" --sign-priv "$WORK/ec384-priv.pem" -i "$WORK/msg.txt" -o "$WORK/x.aea"
@@ -228,13 +231,13 @@ ex err-sign384 1 "sign_priv invalid" encrypt --profile 2 --key "$WORK/key32.bin"
 "$CLI" aeadc encrypt --profile 5 --password "$PW" -a none -i "$WORK/msg.txt" -o "$WORK/e5.aea" 2>/dev/null || bad e5-enc # A22-44 enc rc checked before err cells cascade
 ex err-wrongpw 1 "Failed to unlock container" decrypt --password 'wrong-password-000000' -i "$WORK/e5.aea" -o "$WORK/x.out"
 head -c 8 "$WORK/e5.aea" > "$WORK/trunc8.aea"
-ex err-trunc8 1 "bad magic" decrypt --password "$PW" -i "$WORK/trunc8.aea" -o "$WORK/x.out"
+ex err-trunc8 1 "Context creation failed" decrypt --password "$PW" -i "$WORK/trunc8.aea" -o "$WORK/x.out"
 cp "$WORK/e5.aea" "$WORK/prof7.aea"; flipbyte "$WORK/prof7.aea" 4
-ex err-profile7 1 "bad profile" decrypt --password "$PW" -i "$WORK/prof7.aea" -o "$WORK/x.out"
+ex err-profile7 1 "Context creation failed" decrypt --password "$PW" -i "$WORK/prof7.aea" -o "$WORK/x.out"
 cp "$WORK/e5.aea" "$WORK/mag.aea"; flipbyte "$WORK/mag.aea" 0
-ex err-badmagic 1 "bad magic" decrypt --password "$PW" -i "$WORK/mag.aea" -o "$WORK/x.out"
+ex err-badmagic 1 "Context creation failed" decrypt --password "$PW" -i "$WORK/mag.aea" -o "$WORK/x.out"
 ex err-no-creds 1 "-password or -password-value is required" decrypt -i "$WORK/e5.aea" -o "$WORK/x.out"
-ex err-wrong-credtype 1 "symmetric key required (32B)" decrypt --password "$PW" -i "$WORK/p1-c.aea" -o "$WORK/x.out"
+ex err-wrong-credtype 1 "-key or -key-value is required" decrypt --password "$PW" -i "$WORK/p1-c.aea" -o "$WORK/x.out"
 ex err-p5-keyextra 1 "-password or -password-value is required" decrypt --key "$WORK/key32.bin" -i "$WORK/e5.aea" -o "$WORK/x.out"
 cp "$WORK/e5.aea" "$WORK/sstr4.aea"; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7 # A22-45 x4 same byte cycles strength 0->4 (invalid set 0..3, proto default 0); intent is +4 mod 256
 # fx23pw2 Fix2 (r20pw F5 defect3): sstr=4 oracle = rc1 "Failed to unlock
