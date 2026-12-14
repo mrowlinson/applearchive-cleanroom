@@ -148,6 +148,67 @@ if [ -f "$WORK/pat1m.got.aar" ]; then
     echo "GAP-DOCUMENTED pat1m-aar: impl rc0 default-block, oracle roundtrip ok (C12)"; GAP=$((GAP+1))
   else echo "FAIL pat1m-aar: oracle roundtrip bytes differ"; FAIL=1; fi
 fi
+echo "== frame-split boundary cells (fx36 F4: patterned py --raw encode -> oracle/C decode sha roundtrip) =="
+# 1MiB exact + 4MiB+1 cross py frame-split boundaries (512KiB frames:
+# 1MiB=2 frames, 4MiB+1=9 frames). Oracle-present guarded like neighbors
+# (CT probe above + per-cell -x check -> FAIL, never skip).
+# C decode harness built under $WORK (compression_decode_buffer, same API
+# as src/c/aad.c decode path); no cc/link -> C leg GAP-DOCUMENTED only,
+# oracle leg still pinned (battery baseline needs only python3+CT+AA).
+CDEC=""
+if command -v cc >/dev/null 2>&1; then
+  cat > "$WORK/fbound-dec.c" <<'CEOF'
+#include <compression.h>
+#include <stdio.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+  if (argc != 4) { fprintf(stderr, "usage: dec IN OUT OUTSIZE\n"); return 2; }
+  FILE *f = fopen(argv[1], "rb"); if (!f) return 2;
+  fseek(f, 0, SEEK_END); long sl = ftell(f); fseek(f, 0, SEEK_SET);
+  unsigned char *src = malloc(sl > 0 ? (size_t)sl : 1);
+  if (!src) return 2;
+  if (sl > 0 && fread(src, 1, (size_t)sl, f) != (size_t)sl) return 2;
+  fclose(f);
+  long dl = atol(argv[3]);
+  unsigned char *dst = malloc(dl > 0 ? (size_t)dl : 1);
+  if (!dst) return 2;
+  size_t ss = compression_decode_scratch_buffer_size(COMPRESSION_LZRAVEN);
+  void *scratch = malloc(ss);
+  if (!scratch) return 2;
+  size_t got = compression_decode_buffer(dst, (size_t)dl, src, (size_t)sl, scratch, COMPRESSION_LZRAVEN);
+  if (got != (size_t)dl) { fprintf(stderr, "decode got=%zu want=%ld\n", got, dl); return 1; }
+  FILE *o = fopen(argv[2], "wb"); if (!o) return 2;
+  if (dl > 0 && fwrite(dst, 1, (size_t)dl, o) != (size_t)dl) return 2;
+  fclose(o);
+  return 0;
+}
+CEOF
+  if cc -O2 -o "$WORK/fbound-dec" "$WORK/fbound-dec.c" -lcompression 2>"$WORK/fbound-cc.err"; then
+    CDEC="$WORK/fbound-dec"
+  else echo "GAP-DOCUMENTED fbound C harness build failed: $(head -1 "$WORK/fbound-cc.err")"; GAP=$((GAP+1)); fi
+else
+  echo "GAP-DOCUMENTED fbound C harness: no cc"; GAP=$((GAP+1))
+fi
+FBOUND() { # tag size : patterned input, py raw encode, frame-valid, oracle+C decode==input (sha+cmp)
+  t=$1; n=$2
+  [ -x "$CT" ] || { echo "FAIL $t oracle absent: $CT"; FAIL=1; return; }
+  python3 -c "import sys;sz=int(sys.argv[2]);open(sys.argv[1],'wb').write((b'PatternedABCD1234!'*(sz//18+1))[:sz])" "$WORK/$t.bin" "$n" || { echo "FAIL $t input"; FAIL=1; return; }
+  [ "$(sz "$WORK/$t.bin")" -eq "$n" ] || { echo "FAIL $t input-size"; FAIL=1; return; }
+  python3 "$LZ" --raw "$WORK/$t.bin" "$WORK/$t.got.rav" 2>"$WORK/$t.err" || { echo "FAIL $t impl rc: $(head -1 "$WORK/$t.err")"; FAIL=1; return; }
+  python3 "$ROOT/src/ravframe.py" "$WORK/$t.got.rav" "$n" >/dev/null 2>&1 || { echo "FAIL $t frame-invalid"; FAIL=1; return; }
+  "$CT" -decode -a lzraven -i "$WORK/$t.got.rav" -o "$WORK/$t.dec-ora.bin" 2>/dev/null || { echo "FAIL $t oracle decode rc"; FAIL=1; return; }
+  if cmp -s "$WORK/$t.bin" "$WORK/$t.dec-ora.bin" && [ "$(sha "$WORK/$t.bin")" = "$(sha "$WORK/$t.dec-ora.bin")" ]; then
+    echo "PASS lz-fbound-$t-oracle"
+  else echo "FAIL $t oracle roundtrip sha/cmp"; FAIL=1; fi
+  if [ -n "$CDEC" ]; then
+    "$CDEC" "$WORK/$t.got.rav" "$WORK/$t.dec-c.bin" "$n" 2>/dev/null || { echo "FAIL $t C decode rc"; FAIL=1; return; }
+    if cmp -s "$WORK/$t.bin" "$WORK/$t.dec-c.bin" && [ "$(sha "$WORK/$t.bin")" = "$(sha "$WORK/$t.dec-c.bin")" ]; then
+      echo "PASS lz-fbound-$t-c"
+    else echo "FAIL $t C roundtrip sha/cmp"; FAIL=1; fi
+  fi
+}
+FBOUND fb1m 1048576
+FBOUND fb4m1 4194305
 [ -n "${RECORD:-}" ] && { mv "$PINS.new" "$PINS" || { echo "FAIL RECORD mv $PINS" >&2; exit 1; }; } && echo "RECORDED $PINS" # RECORD-mv fail-checked
 echo "== $WORK (gaps-documented=$GAP) =="
 [ "$FAIL" -eq 0 ] && echo "LZRAVEN-GREEN gaps-documented=$GAP (A24-29: labeled, header never-claimed-clean; exit contract FAIL-only preserved)" || echo LZRAVEN-RED

@@ -5,7 +5,8 @@
 # Needs: AEAD_PY (venv python w/ cryptography+lz4), LZFSE_BIN (own-built lzfse CLI).
 set -u
 : "${TMPDIR:?must set TMPDIR to NVME scratch (never /tmp)}"
-REPO=$(cd "$(dirname "$0")/.." && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/.." && pwd)
 AEAD_PY=${AEAD_PY:-}
 if [ -z "$AEAD_PY" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python ]; then AEAD_PY=/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv/bin/python; fi
 [ -x "$AEAD_PY" ] || { echo "set AEAD_PY to venv python (cryptography+lz4)" >&2; exit 2; }
@@ -19,6 +20,14 @@ LZR_BIN=${LZR_BIN:-}
 if [ -z "$LZR_BIN" ] && [ -x /Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzraven/build/lzraven_dec ]; then LZR_BIN=/Volumes/NVME/applearchive-cleanroom-ws/writer2/oss/lzraven/build/lzraven_dec; fi
 [ -x "$LZR_BIN" ] || { echo "set LZR_BIN to own-built lzraven_dec" >&2; exit 2; }
 export AEAD_PY LZFSE_BIN ZBM_BIN LZR_BIN
+# fx36 F3: main legs timed via tests/fuzz/run_timed.py (rc124 on hang => FAIL
+# label, never stall). Helper resolved from this script's dir (robust from
+# repo root); TIMEOUT_SECS default 300/leg (generous: mc2/mc3 256-512MiB legs).
+TIMED="$HERE/fuzz/run_timed.py"
+[ -f "$TIMED" ] || { echo "HARNESS-ERROR no run_timed.py: $TIMED" >&2; exit 2; }
+TIMEOUT_SECS=${TIMEOUT_SECS:-300}
+case "$TIMEOUT_SECS" in ''|*[!0-9]*) echo "HARNESS-ERROR TIMEOUT_SECS='$TIMEOUT_SECS' not an unsigned integer" >&2; exit 2;; esac
+timedrun() { python3 "$TIMED" "$TIMEOUT_SECS" -- "$@"; }
 WORK=$(mktemp -d "$TMPDIR/aea-bat.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 AEA_BIN=$(command -v aea 2>/dev/null) || { echo "HARD FAIL no oracle aea (vacuous pass refused)"; exit 2; }
@@ -28,19 +37,19 @@ ok() { PASS=$((PASS+1)); echo "PASS $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL $1"; }
 cell() { # name proto-args... -- input expected
   name=$1; shift
-  if "$AEAD_PY" "$REPO/proto/aead.py" decrypt "$@" -o "$WORK/out.bin" 2>"$WORK/err.txt" \
-     && cmp -s "$WORK/out.bin" "$EXP"; then ok "$name"; else bad "$name"; fi
+  if timedrun "$AEAD_PY" "$REPO/proto/aead.py" decrypt "$@" -o "$WORK/out.bin" 2>"$WORK/err.txt" \
+     && cmp -s "$WORK/out.bin" "$EXP"; then ok "$name"; else bad "$name"; fi # fx36 F3 timed proto leg (rc124 => FAIL)
 }
 oracmp() { # name oracle-decrypt-args... (uses $EXP)
   name=$1; shift
-  if aea decrypt "$@" -o "$WORK/out-ora.bin" 2>/dev/null \
-     && cmp -s "$WORK/out-ora.bin" "$EXP"; then ok "ora-$name"; else bad "ora-$name"; fi
+  if timedrun aea decrypt "$@" -o "$WORK/out-ora.bin" 2>/dev/null \
+     && cmp -s "$WORK/out-ora.bin" "$EXP"; then ok "ora-$name"; else bad "ora-$name"; fi # fx36 F3 timed oracle leg
 }
 # errpair: both sides must reject (exit nonzero); ok/bad names preserved (CL-3).
 errpair_run() { # listfile: run argv from file (one arg per line)
   _f=$1; set --
   while IFS= read -r _x || [ -n "$_x" ]; do set -- "$@" "$_x"; done < "$_f"
-  "$@"
+  timedrun "$@" # fx36 F3: both errpair sides timed (rc124 != exact rc1 => bad)
 }
 errpair() { # tag ora-args... -- pro-args...
   _t=$1; shift; _s=ora
@@ -55,7 +64,7 @@ errpair() { # tag ora-args... -- pro-args...
 }
 setup() { # tag cmd... : setup-leg assert; harness-error (exit 2) naming the leg (CL-28)
   _t=$1; shift
-  "$@" 2>"$WORK/setup-err.txt" || { _rc=$?; echo "HARNESS-ERROR setup $_t failed rc=$_rc: $(cat "$WORK/setup-err.txt")" >&2; exit 2; } # A24-4 stderr kept
+  timedrun "$@" 2>"$WORK/setup-err.txt" || { _rc=$?; echo "HARNESS-ERROR setup $_t failed rc=$_rc: $(cat "$WORK/setup-err.txt")" >&2; exit 2; } # A24-4 stderr kept; fx36 F3 timed setup leg (rc124 => HARNESS-ERROR, not stall)
 }
 creds_for() { # profile style(ora|pro) -> decrypt creds string (CL-6)
   case "$1:$2" in
@@ -125,7 +134,7 @@ EXP=$WORK/mixtr.bin
 cell codec-lzraven-mixtr --password "$PW" -i "$WORK/c-lzraven-mixtr.aea"
 # 4b2. A-014 AEA-transfer: raw bit0 blocks present + verbatim in AEA segs;
 # mixtr tail stored at seg level (decomp uncalled -> 1 captured stream)
-if "$AEAD_PY" - "$REPO/proto" "$WORK/c-lzraven-mixrt.aea" "$WORK/mixrt.bin" "$WORK/c-lzraven-mixtr.aea" "$WORK/mixtr.bin" "$PW" <<'EOF' 2>/dev/null; then ok "lzraven-raw-verbatim"; else bad "lzraven-raw-verbatim"; fi
+if timedrun "$AEAD_PY" - "$REPO/proto" "$WORK/c-lzraven-mixrt.aea" "$WORK/mixrt.bin" "$WORK/c-lzraven-mixtr.aea" "$WORK/mixtr.bin" "$PW" <<'EOF' 2>/dev/null; then ok "lzraven-raw-verbatim"; else bad "lzraven-raw-verbatim"; fi # fx36 F3 timed (heredoc stdin inherited by run_timed child)
 import struct, sys
 sys.path.insert(0, sys.argv[1])
 import aead
@@ -214,7 +223,7 @@ EXP=$WORK/one.bin
 cell cksum-murmur-one --password "$PW" -i "$WORK/k-mur-one.aea"
 # 5d. checksum-enforced probe: sabotaged cksum() must FAIL (proves stored
 # checksums verified, not skipped); intact cksum() must pass
-if "$AEAD_PY" - "$REPO/proto" "$WORK/k-mur-big.aea" "$WORK/k-sha-none.aea" "$WORK/key32.bin" "$WORK/bigtext2.bin" <<'EOF' 2>/dev/null; then ok "cksum-enforced"; else bad "cksum-enforced"; fi
+if timedrun "$AEAD_PY" - "$REPO/proto" "$WORK/k-mur-big.aea" "$WORK/k-sha-none.aea" "$WORK/key32.bin" "$WORK/bigtext2.bin" <<'EOF' 2>/dev/null; then ok "cksum-enforced"; else bad "cksum-enforced"; fi # fx36 F3 timed
 import sys
 sys.path.insert(0, sys.argv[1])
 import aead
@@ -271,10 +280,10 @@ setup "rg-padora" aea decrypt -password-value "$PW" -range-offset 6 -range-size 
 EXP=$WORK/rg-padora.bin
 cell range-pad --password "$PW" --range-offset 6 --range-size 5 -i "$WORK/pad-def.aea"
 OID=$(aea id -i "$WORK/p5.aea" 2>/dev/null)
-PID=$("$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/p5.aea" 2>/dev/null)
+PID=$(timedrun "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/p5.aea" 2>/dev/null) # fx36 F3 timed
 if [ "$OID" = "$PID" ] && [ -n "$OID" ]; then ok "id"; else bad "id"; fi
 OIDP=$(aea id -i "$WORK/pad-def.aea" 2>/dev/null)
-PIDP=$("$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/pad-def.aea" 2>/dev/null)
+PIDP=$(timedrun "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/pad-def.aea" 2>/dev/null) # fx36 F3 timed
 if [ "$OIDP" = "$PIDP" ] && [ -n "$OIDP" ]; then ok "id-pad"; else bad "id-pad"; fi
 head -c 100 "$WORK/p5.aea" > "$WORK/id-tr100.aea"
 errpair "err-id-trunc100" aea id -i "$WORK/id-tr100.aea" -- "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/id-tr100.aea"
@@ -282,13 +291,13 @@ head -c 155 "$WORK/p5.aea" > "$WORK/id-tr155.aea"
 errpair "err-id-trunc155" aea id -i "$WORK/id-tr155.aea" -- "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/id-tr155.aea"
 head -c 156 "$WORK/p5.aea" > "$WORK/id-tr156.aea"
 OIDT=$(aea id -i "$WORK/id-tr156.aea" 2>/dev/null)
-PIDT=$("$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/id-tr156.aea" 2>/dev/null)
+PIDT=$(timedrun "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/id-tr156.aea" 2>/dev/null) # fx36 F3 timed
 if [ "$OIDT" = "$PIDT" ] && [ "$PIDT" = "$OID" ] && [ -n "$OIDT" ]; then ok "id-trunc156"; else bad "id-trunc156"; fi
 OIDA=$(aea id -i "$WORK/auth2.aea" 2>/dev/null)
-PIDA=$("$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/auth2.aea" 2>/dev/null)
+PIDA=$(timedrun "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/auth2.aea" 2>/dev/null) # fx36 F3 timed
 if [ "$OIDA" = "$PIDA" ] && [ -n "$OIDA" ]; then ok "id-auth"; else bad "id-auth"; fi
 if (cd "$WORK" && rm -f ./- && aea decrypt -password-value "$PW" -i - -o iminus-ora.out < "$WORK/p5.aea" 2>/dev/null); then ora=0; else ora=1; fi
-if (cd "$WORK" && rm -f ./- && "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i - -o iminus.out < "$WORK/p5.aea" 2>/dev/null); then pro=0; else pro=1; fi
+if (cd "$WORK" && rm -f ./- && timedrun "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i - -o iminus.out < "$WORK/p5.aea" 2>/dev/null); then pro=0; else pro=1; fi # fx36 F3 timed
 if [ $ora -eq 1 ] && [ $pro -eq 1 ]; then ok "err-iminus"; else bad "err-iminus"; fi
 
 # 8b. thread-count indifference (oracle -t 1 vs default; proto single-threaded)
@@ -324,7 +333,7 @@ done
 setup "p0u" aea encrypt -profile 0 -sign-pub "$WORK/ec-pub.pem" -a none -padding none -i "$WORK/msg.txt" -o "$WORK/p0u.aea"
 errpair "err-unsigned" aea decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/out.bin" -- "$AEAD_PY" "$REPO/proto/aead.py" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/out.bin"
 OIDU=$(aea id -i "$WORK/p0u.aea" 2>/dev/null)
-PIDU=$("$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/p0u.aea" 2>/dev/null)
+PIDU=$(timedrun "$AEAD_PY" "$REPO/proto/aead.py" id -i "$WORK/p0u.aea" 2>/dev/null) # fx36 F3 timed
 if [ "$OIDU" = "$PIDU" ] && [ -n "$OIDU" ]; then ok "id-unsigned"; else bad "id-unsigned"; fi
 setup "rg-auth" aea decrypt -password-value "$PW" -range-offset 0 -range-size 5 -i "$WORK/auth2.aea" -o "$WORK/rg-auth.bin"
 EXP=$WORK/rg-auth.bin
@@ -458,12 +467,12 @@ cell concat-first-only --password "$PW" -i "$WORK/cat.aea"
 oracmp concat-first-only -password-value "$PW" -i "$WORK/cat.aea"
 
 # 10c. stdio paths (oracle: omit -i = stdin, omit -o = stdout, -o - = literal file `-`; APROBE-01/A-001)
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -o "$WORK/stdin.out" < "$WORK/p5.aea" 2>/dev/null \
-   && cmp -s "$WORK/stdin.out" "$WORK/msg.txt"; then ok "stdin"; else bad "stdin"; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/p5.aea" > "$WORK/stdout.out" 2>/dev/null \
-   && cmp -s "$WORK/stdout.out" "$WORK/msg.txt"; then ok "stdout"; else bad "stdout"; fi
-if (cd "$WORK" && "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/p5.aea" -o - 2>/dev/null) \
-   && cmp -s "$WORK/-" "$WORK/msg.txt"; then ok "dash-o-literal"; else bad "dash-o-literal"; fi
+if timedrun "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -o "$WORK/stdin.out" < "$WORK/p5.aea" 2>/dev/null \
+   && cmp -s "$WORK/stdin.out" "$WORK/msg.txt"; then ok "stdin"; else bad "stdin"; fi # fx36 F3 timed
+if timedrun "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/p5.aea" > "$WORK/stdout.out" 2>/dev/null \
+   && cmp -s "$WORK/stdout.out" "$WORK/msg.txt"; then ok "stdout"; else bad "stdout"; fi # fx36 F3 timed
+if (cd "$WORK" && timedrun "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/p5.aea" -o - 2>/dev/null) \
+   && cmp -s "$WORK/-" "$WORK/msg.txt"; then ok "dash-o-literal"; else bad "dash-o-literal"; fi # fx36 F3 timed
 rm -f "$WORK/-"
 if aea decrypt -password-value "$PW" -o "$WORK/ostdin.out" < "$WORK/p5.aea" 2>/dev/null \
    && cmp -s "$WORK/ostdin.out" "$WORK/msg.txt"; then ok "ora-stdin"; else bad "ora-stdin"; fi
@@ -519,7 +528,7 @@ oracmp range-past-eof -password-value "$PW" -range-offset 999999999 -i "$WORK/p5
 EXP=$WORK/msg.txt
 cell range-huge --password "$PW" --range-offset 0 --range-size 999999 -i "$WORK/p5.aea"
 oracmp range-huge -password-value "$PW" -range-offset 0 -range-size 999999 -i "$WORK/p5.aea"
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/p5.aea" -o /dev/null 2>/dev/null; then ok "devnull"; else bad "devnull"; fi
+if timedrun "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$PW" -i "$WORK/p5.aea" -o /dev/null 2>/dev/null; then ok "devnull"; else bad "devnull"; fi # fx36 F3 timed
 if aea decrypt -password-value "$PW" -i "$WORK/p5.aea" -o /dev/null 2>/dev/null; then ok "ora-devnull"; else bad "ora-devnull"; fi
 cp "$WORK/p5.aea" "$WORK/segf-null.aea"
 python3 -c "import sys;p=sys.argv[1];b=bytearray(open(p,'rb').read());b[200]^=0x01;open(p,'wb').write(bytes(b))" "$WORK/segf-null.aea"
@@ -561,12 +570,12 @@ done
 pwdec() { # tag password expected-text
   tag=$1; pw=$2; exp=$3
   if aea decrypt -password-value "$pw" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>"$WORK/err-ora.txt"; then ora=0; else ora=1; fi
-  if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$pw" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>"$WORK/err.txt"; then pro=0; else pro=1; fi
+  if timedrun "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "$pw" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>"$WORK/err.txt"; then pro=0; else pro=1; fi # fx36 F3 timed
   if [ $ora -eq 1 ] && [ $pro -eq 1 ] && grep -qF "$exp" "$WORK/err.txt" && grep -qF "$exp" "$WORK/err-ora.txt"; then ok "err-pwdec-$tag"; else bad "err-pwdec-$tag"; fi
 }
 # empty CLI arg -> oracle "Invalid password" (rc 1 both sides below)
 if aea decrypt -password-value "" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>/dev/null; then _ora=0; else _ora=1; fi
-if "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>"$WORK/err.txt"; then _pro=0; else _pro=1; fi # A24-9 oracle leg added (was proto-only)
+if timedrun "$AEAD_PY" "$REPO/proto/aead.py" decrypt --password "" -i "$WORK/p5.aea" -o "$WORK/out.bin" 2>"$WORK/err.txt"; then _pro=0; else _pro=1; fi # A24-9 oracle leg added (was proto-only); fx36 F3 timed
 if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ]; then ok "err-pwdec-empty"; else bad "err-pwdec-empty(ora=$_ora pro=$_pro)"; fi
 pwdec "short" "short" "Invalid password"
 pwdec "19" "xxxxxxxxxxxxxxxxxxx" "Failed to unlock container"
