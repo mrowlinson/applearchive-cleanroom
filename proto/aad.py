@@ -549,7 +549,7 @@ def apply_xattr_only(target, entries, blobs, islink, root=None):
                 os.close(pfd)
             try:
                 _m = os.fstat(fd).st_mode
-                if stat.S_ISREG(_m) or stat.S_ISDIR(_m):
+                if stat.S_ISREG(_m) or stat.S_ISDIR(_m) or stat.S_ISFIFO(_m):
                     apply_xattr_blob(target, xat, islink, fd=fd)
                     return
             finally:
@@ -611,6 +611,20 @@ def _set_mode_fd(fd, mode):
         return libc.fsetattrlist(fd, ctypes.byref(al), buf, 4, 0) == 0
     except Exception:
         return False
+
+
+def _fchownat_nofollow(dirfd, name, uid, gid):
+    """fx61 (P18-2): fchownat AT_SYMLINK_NOFOLLOW via ctypes
+    (os.lchown has no dir_fd on macOS)."""
+    libc = _lib()
+    if not hasattr(libc, "fchownat"):
+        libc.fchownat.argtypes = [ctypes.c_int, ctypes.c_char_p,
+                                  ctypes.c_uint, ctypes.c_uint,
+                                  ctypes.c_int]
+        libc.fchownat.restype = ctypes.c_int
+    libc.fchownat(dirfd, name.encode("utf-8", "surrogateescape"),
+                  uid & 0xFFFFFFFF, gid & 0xFFFFFFFF,
+                  getattr(os, "AT_SYMLINK_NOFOLLOW", 0x20))
 
 
 def apply_rest(target, entries, blobs, islink, root=None):
@@ -683,27 +697,38 @@ def apply_rest(target, entries, blobs, islink, root=None):
         finally:
             os.close(fd)
         return
-    # links only below: lchown + utime(follow_symlinks=False) +
-    # setattrlist FSOPT_NOFOLLOW — every op is a NOFOLLOW form.
-    if uid_arg >= 0 or gid_arg >= 0:
-        try:
-            os.lchown(target, uid_arg, gid_arg)
-        except (OSError, OverflowError, ValueError):
-            pass
-    # fx55 (r38fs9 #7): symlink lstat mode = archive MOD exactly
-    # (oracle probed under umask 077); os.symlink alone = 0777&~umask.
-    if mod is not None:
-        try:
-            os.chmod(target, mod & 0o7777, follow_symlinks=False)
-        except (OSError, OverflowError, ValueError):
-            pass
-    mtm = _tsval(entries, b"MTM")
-    if mtm is not None:
-        try:
-            ns = _ts_ns(mtm)
-            os.utime(target, ns=(ns, ns), follow_symlinks=False)
-        except (OSError, OverflowError, ValueError):
-            pass
+    # fx61 (P18-2): symlink meta via pinned parent dirfd +
+    # basename NOFOLLOW ops (fchownat / chmod+utime dir_fd
+    # follow=False), so a parent swap after phase 1 cannot
+    # redirect meta out of the jail (was by-name full path).
+    # CTM: no fd form for symlinks, kept by-name (C residual).
+    try:
+        pfd, base = _open_parent_fd(target, root)
+    except OSError:
+        return
+    try:
+        if uid_arg >= 0 or gid_arg >= 0:
+            try:
+                _fchownat_nofollow(pfd, base, uid_arg, gid_arg)
+            except Exception:
+                pass
+        if mod is not None:
+            try:
+                os.chmod(base, mod & 0o7777, dir_fd=pfd,
+                         follow_symlinks=False)
+            except (OSError, OverflowError, ValueError,
+                    NotImplementedError):
+                pass
+        mtm = _tsval(entries, b"MTM")
+        if mtm is not None:
+            try:
+                ns = _ts_ns(mtm)
+                os.utime(base, ns=(ns, ns), dir_fd=pfd,
+                         follow_symlinks=False)
+            except (OSError, OverflowError, ValueError):
+                pass
+    finally:
+        os.close(pfd)
     ctm = _tsval(entries, b"CTM")
     if ctm is not None:
         _set_crtime(target, ctm, islink)
@@ -771,6 +796,22 @@ class _RootFailed(Exception):
     (midchain included, matching the C cli.c pre-check)."""
 
 
+class _DeepParent(Exception):
+    pass
+
+
+def _tline(pfx, pat):
+    """fx61: oracle stderr lines cap at 1023 chars; truncate the
+    PAT portion of fx61 deep/band lines to fit (ascii-exact)."""
+    _s = pat if isinstance(pat, str) else _show(pat)
+    _allow = 1023 - len(pfx)
+    return pfx + (_s[:_allow] if _allow > 0 else "")
+
+
+def _deep_target(target):
+    return len(os.fsencode(target)) >= 1024
+
+
 class _BlockedParent(Exception):
     """fx4 cluster A: a non-dir parent component strictly below the
     extraction root. The occupant is left untouched (never
@@ -799,7 +840,8 @@ def _open_dir_conn(name, follow, dir_fd=None):
                           getattr(os, "O_NOFOLLOW", 0)), dir_fd=dir_fd)
 
 
-def _mkparents(path, repl, boundary=None, block_below=False):
+def _mkparents(path, repl, boundary=None, block_below=False,
+               abs_cap=False):
     """Gated parents (G9 modal, NOTE-048): missing -> mkdir 0755;
     non-dir occupant -> unlink + mkdir 0755 + record in repl,
     unless block_below (fx4 cluster A: strictly-below-root non-dir
@@ -808,6 +850,10 @@ def _mkparents(path, repl, boundary=None, block_below=False):
     boundary and a non-dir occupant strictly above it is refused
     (OSError) instead of replaced — never destroy outside root."""
     bnd = _lit_abs(boundary) if boundary is not None else None
+    # fx61 (P18-4): root="/" boundary prefix is "/" itself, not
+    # "//" (bnd + sep never matched, so below-root symlinks like
+    # /tmp were treated as at/above-root and followed).
+    _bp = bnd if (bnd is None or bnd.endswith(os.sep)) else bnd + os.sep
     prefs = []
     cur = path
     while cur and cur != "/" and cur != ".":
@@ -848,6 +894,9 @@ def _mkparents(path, repl, boundary=None, block_below=False):
                 _descend(_comp, True)
         _prev = None
         for prefix in reversed(prefs):
+            if abs_cap and len(os.fsencode(prefix)) >= 1024:
+                # fx61 (P02#2): oracle parent-abs >=1024 refusal.
+                raise _DeepParent(prefix)
             if _prev is None:
                 seg = os.path.basename(prefix) or prefix
             else:
@@ -876,13 +925,13 @@ def _mkparents(path, repl, boundary=None, block_below=False):
                 _descend(seg, False)
                 continue
             if bnd is not None and block_below and prefix != bnd and \
-                    prefix.startswith(bnd + os.sep):
+                    prefix.startswith(_bp):
                 if prefix not in repl:
                     repl.append(prefix)
                 raise _BlockedParent(prefix)
             if bnd is not None and stat.S_ISLNK(st.st_mode) and \
                     prefix != bnd and \
-                    not prefix.startswith(bnd + os.sep):
+                    not prefix.startswith(_bp):
                 # fx44 (r30fs6 A6'): an at/above-root symlink
                 # component of the dest (incl. symdir in
                 # symdir/../sub) follows to a dir and is kept —
@@ -898,7 +947,7 @@ def _mkparents(path, repl, boundary=None, block_below=False):
                     _descend(seg, True)
                     continue
             if bnd is not None and prefix != bnd and \
-                    not prefix.startswith(bnd + os.sep):
+                    not prefix.startswith(_bp):
                 raise OSError("refusing to replace non-directory "
                               "above extraction root: %s" % prefix)
             if bnd is not None and prefix == bnd and \
@@ -933,13 +982,16 @@ def _mkparents(path, repl, boundary=None, block_below=False):
         os.close(_fd)
 
 
-def _try_mkparents(path, repl, boundary=None):
+def _try_mkparents(path, repl, boundary=None, abs_cap=False):
     """-> 0 ok, 2 blocked-parent (fx4 cluster A: fall through to
     the modal under-repl check), 1 on OSError (caller aborts)."""
     try:
-        _mkparents(path, repl, boundary, block_below=True)
+        _mkparents(path, repl, boundary, block_below=True,
+                   abs_cap=abs_cap)
     except _BlockedParent:
         return 2
+    except _DeepParent:
+        return 3
     except OSError:
         return 1
     return 0
@@ -1157,7 +1209,8 @@ def _dat_offset(entries):
 
 def _under_repl(target, repl):
     for prefix in repl:
-        if target.startswith(prefix + os.sep):
+        _pfx = prefix if prefix.endswith(os.sep) else prefix + os.sep
+        if target.startswith(_pfx):
             return True
     return False
 
@@ -1298,7 +1351,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
         k, shortidx, midchain, typ, entries, blobs, shortend, inner,
         shortpresent, whole, target, pat, repl, htargets, hdr, failed,
         scount, aborted, shortstop, eis, files, cfails, fsts, root,
-        seen=seen)
+        seen=seen, hlc_bad=hlc_bad)
     if _act == 1:
         return (False, failed, scount, aborted, shortstop)
     if _act == 2:
@@ -1313,7 +1366,8 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             scount += 1
             return (False, failed, scount, aborted, shortstop)
         parent = os.path.dirname(target)
-        if parent and _try_mkparents(parent, repl, root) == 1:
+        _mp = _try_mkparents(parent, repl, root, abs_cap=True) if parent else 0
+        if _mp == 1:
             # fx24fs2 A13-2/D6: oracle modal-continues (0x8305b000
             # triple; C mirror). Non-ASCII mirrors dup_fail lone-\n.
             if any(c >= 0x80 for c in bytes(pat)):
@@ -1329,6 +1383,12 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
                 scount += 1
             return (False, failed, scount, aborted, shortstop)
         if _under_repl_cfail(pat, target, repl, True, cfails) == 2:
+            failed += 1
+            scount += 1
+            return (False, failed, scount, aborted, shortstop)
+        if _mp == 3:
+            print_hdr(hdr, 0x8305b000)
+            print(_tline("a parent of path is not a directory: ", pat) + "\n" + _tline("invalid path: ", pat) + "\n" + _tline("creating fs object: ", pat), file=sys.stderr)
             failed += 1
             scount += 1
             return (False, failed, scount, aborted, shortstop)
@@ -1376,12 +1436,25 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         parent = os.path.dirname(target)
-        if parent and _try_mkparents(parent, repl, root) == 1:
+        _mp = _try_mkparents(parent, repl, root, abs_cap=True) if parent else 0
+        if _mp == 1:
             aborted = abort("mkdir failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         if _under_repl_cfail(pat, target, repl, True, cfails) == 2:
+            failed += 1
+            scount += 1
+            return (False, failed, scount, aborted, shortstop)
+        if _mp == 3:
+            print_hdr(hdr, 0x8305b000)
+            print(_tline("a parent of path is not a directory: ", pat) + "\n" + _tline("invalid path: ", pat) + "\n" + _tline("creating fs object: ", pat), file=sys.stderr)
+            failed += 1
+            scount += 1
+            return (False, failed, scount, aborted, shortstop)
+        if _deep_target(target):
+            print_hdr(hdr, 0xc805003f)
+            print(_tline("File name too long: symlink ", pat) + "\n" + _tline("creating fs object: ", pat), file=sys.stderr)
             failed += 1
             scount += 1
             return (False, failed, scount, aborted, shortstop)
@@ -1401,13 +1474,26 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
         _seen_reg(seen, target, "L")
     elif typ == ord("P"):
         parent = os.path.dirname(target)
-        if parent and _try_mkparents(parent, repl, root) == 1:
+        _mp = _try_mkparents(parent, repl, root, abs_cap=True) if parent else 0
+        if _mp == 1:
             aborted = abort("mkdir failed: %s" % _show(pat))
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted, shortstop)
         if _under_repl_cfail(pat, target, repl, True, cfails) == 2:
             # P-under-replaced: triple (A-027#1, non-F rule).
+            failed += 1
+            scount += 1
+            return (False, failed, scount, aborted, shortstop)
+        if _mp == 3:
+            print_hdr(hdr, 0x8305b000)
+            print(_tline("a parent of path is not a directory: ", pat) + "\n" + _tline("invalid path: ", pat) + "\n" + _tline("creating fs object: ", pat), file=sys.stderr)
+            failed += 1
+            scount += 1
+            return (False, failed, scount, aborted, shortstop)
+        if _deep_target(target):
+            print_hdr(hdr, 0xc8051c3f)
+            print(_tline("File name too long: mkfifo ", pat) + "\n" + _tline("creating fs object: ", pat), file=sys.stderr)
             failed += 1
             scount += 1
             return (False, failed, scount, aborted, shortstop)
@@ -1456,7 +1542,7 @@ def _extract_item(k, entries, blobs, items, root, midchain, shortidx,
 def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                    inner, shortpresent, whole, target, pat, repl, htargets,
                    hdr, failed, scount, aborted, shortstop, eis, files,
-                   cfails, fsts, rootb, seen=None):
+                   cfails, fsts, rootb, seen=None, hlc_bad=None):
     def abort(msg):
         if msg:
             print(msg, file=sys.stderr)
@@ -1514,7 +1600,8 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                                   shortend + doff + wlen])
                       if doff is not None else b"")
             parent = os.path.dirname(target)
-            if parent and _try_mkparents(parent, repl, rootb) == 1:
+            _mp = _try_mkparents(parent, repl, rootb, abs_cap=True) if parent else 0
+            if _mp == 1:
                 aborted = abort("mkdir failed: %s" % _show(pat))
                 failed += 1
                 hdr[0] = True
@@ -1528,13 +1615,30 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                 failed += 1
                 scount += 1
                 return (1, failed, scount, aborted, shortstop)
+            if _mp == 3:
+                print_hdr(hdr, 0x8305b000)
+                print(_tline("a parent of path is not a directory: ", pat) + "\n" + _tline("invalid path: ", pat), file=sys.stderr)
+                failed += 1
+                scount += 1
+                return (1, failed, scount, aborted, shortstop)
             _ws, _we = _write_file(target, wbytes, seen, rootb)
             if _ws == 1:
                 eis.append(target)
                 failed += 1
                 scount += 1
                 return (1, failed, scount, aborted, shortstop)
-            if _ws == 2 or _ws == 3:
+            if _ws == 3:
+                # fx61 (P19-3): write-fail modal-continues like the
+                # normal path (was open-failed abort return 2).
+                _write_fail_stanza(hdr, _we)
+                if hlc_bad is not None:
+                    _hst, _hv = _get(entries, b"HLC")
+                    if isinstance(_hv, int):
+                        hlc_bad.setdefault(_hv, False)  # fx61 F6
+                failed += 1
+                scount += 1
+                return (1, failed, scount, aborted, shortstop)
+            if _ws == 2:
                 aborted = abort("open failed: %s" % _show(pat))
                 failed += 1
                 hdr[0] = True
@@ -1556,7 +1660,8 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         return True
 
     parent = os.path.dirname(target)
-    if parent and _try_mkparents(parent, repl, rootb) == 1:
+    _mp = _try_mkparents(parent, repl, rootb, abs_cap=True) if parent else 0
+    if _mp == 1:
         aborted = abort("mkdir failed: %s" % _show(pat))
         failed += 1
         hdr[0] = True
@@ -1569,6 +1674,14 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
         # fx55 F6: modal-blocked donor-designate poisons UINT cluster.
         if isinstance(hlc, int) and hlc_bad is not None:
             hlc_bad.setdefault(hlc, False)
+        failed += 1
+        scount += 1
+        return (False, failed, scount, aborted)
+    if _mp == 3:
+        print_hdr(hdr, 0x8305b000)
+        print(_tline("a parent of path is not a directory: ", pat) + "\n" + _tline("invalid path: ", pat), file=sys.stderr)
+        if isinstance(hlc, int) and hlc_bad is not None:
+            hlc_bad.setdefault(hlc, False)  # fx61 F6 deep donor
         failed += 1
         scount += 1
         return (False, failed, scount, aborted)
@@ -1604,6 +1717,7 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
                   "bad donor for: %s" % (_drel, _trel), file=sys.stderr)
             failed += 1
             return (False, failed, scount, aborted)
+        _badlink2 = False
         try:
             try:
                 os.remove(_dbase, dir_fd=_dfd)
@@ -1611,15 +1725,41 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
                 pass
             os.link(_sbase, _dbase, src_dir_fd=_sfd, dst_dir_fd=_dfd,
                     follow_symlinks=False)
-        except OSError:
-            aborted = abort("link failed: %s" % _show(pat))
+            # fx61 (P19-2): post-link inode verify (mirror H fx53).
+            try:
+                _ist = os.stat(_dbase, dir_fd=_dfd,
+                               follow_symlinks=False)
+                if (_ist.st_dev, _ist.st_ino) != (_dst.st_dev,
+                                                  _dst.st_ino):
+                    os.remove(_dbase, dir_fd=_dfd)
+                    _badlink2 = True
+            except OSError:
+                _badlink2 = True
+        except OSError as _e:
+            # fx61 (P19-1): oracle cohort stanza 0xc811d002 +
+            # strerror, modal continue (was link failed abort).
+            print_hdr(hdr, 0xc811d002)
+            print(("%s: failed to create hard link: %s"
+                   % (_e.strerror or "Unknown error",
+                      _show(pat)))[:1023], file=sys.stderr)
             failed += 1
-            hdr[0] = True
             os.close(_sfd)
             os.close(_dfd)
-            return (True, failed, scount, aborted)
+            return (False, failed, scount, aborted)
         os.close(_sfd)
         os.close(_dfd)
+        if _badlink2:
+            _base = _lit_abs(rootb) if rootb is not None else None
+            _drel = (os.path.relpath(_donor, _base)
+                     if _base is not None else _donor)
+            _trel = (os.path.relpath(target, _base)
+                     if _base is not None else _show(pat))
+            print_hdr(hdr, 0xc8113000)
+            print("donor is not a regular file: %s\n"
+                  "bad donor for: %s" % (_drel, _trel),
+                  file=sys.stderr)
+            failed += 1
+            return (False, failed, scount, aborted)
     elif isinstance(hlc, int) and hlc_bad is not None and hlc in hlc_bad:
         # fx55 F6: poisoned cluster — refuse standalone (C mirror).
         hlc_bad[hlc] = True
@@ -1656,6 +1796,8 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
             # fx42 (r27 A1/A6): emit the oracle write-fail stanza
             # (budget-capped, C mirror) instead of trailer-only.
             _write_fail_stanza(hdr, _we)
+            if isinstance(hlc, int) and hlc_bad is not None:
+                hlc_bad.setdefault(hlc, False)  # fx61 F6 ws3 donor
             failed += 1
             scount += 1
             return (False, failed, scount, aborted)
@@ -1905,7 +2047,8 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
             hfailed = True
             continue
         parent = os.path.dirname(target)
-        if parent and _try_mkparents(parent, repl, root) == 1:
+        _mp = _try_mkparents(parent, repl, root, abs_cap=True) if parent else 0
+        if _mp == 1:
             print_hdr(hdr, 0xc8104800)
             print("link failed: %s" % rel, file=sys.stderr)
             failed += 1
@@ -1919,6 +2062,14 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
             print_hdr(hdr, 0x83058800)
             print("a parent of path is not a directory: %s\n"
                   "invalid 'H' PAT" % rel, file=sys.stderr)
+            failed += 1
+            hfailed = True
+            continue
+        if _mp == 3:
+            # fx61 H deep-parent modal (abs >=1024), no sfail.
+            print_hdr(hdr, 0x8305b000)
+            print(_tline("a parent of path is not a directory: ",
+                         rel) + "\ninvalid 'H' PAT", file=sys.stderr)
             failed += 1
             hfailed = True
             continue
@@ -1937,6 +2088,14 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
             print_hdr(hdr, 0xc8102411)
             print("File exists: link %s ->%s" % (target, src),
                   file=sys.stderr)
+            failed += 1
+            hfailed = True
+            continue
+        if _deep_target(target) or _deep_target(src):
+            # fx61 H band: oracle by-name link() ENAMETOOLONG.
+            print_hdr(hdr, 0xc810243f)
+            print(("File name too long: link %s ->%s"
+                   % (target, src))[:1023], file=sys.stderr)
             failed += 1
             hfailed = True
             continue
@@ -2004,9 +2163,13 @@ def _extract_hlinks(hlinks, root, repl, hdr, failed, scount, seen=None):
                 failed += 1
                 hfailed = True
                 continue
-        except OSError:
-            print_hdr(hdr, 0xc8104800)
-            print("link failed: %s" % rel, file=sys.stderr)
+        except OSError as _e:
+            # fx61 (P03#1): oracle H-link stanza 0xc8102402 +
+            # "<strerror>: link <abs hpath> -><abs src>".
+            print_hdr(hdr, 0xc8102402)
+            print(("%s: link %s ->%s"
+                   % (_e.strerror or "Unknown error", target,
+                      src))[:1023], file=sys.stderr)
             failed += 1
             hfailed = True
             continue
