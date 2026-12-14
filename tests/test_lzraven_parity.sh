@@ -99,6 +99,22 @@ for _n in (63, 64, 65, 100, 1000):
 for _n in (65536, 524288, 1048576):
     BAD_CORPUS[f"text{_n}"] = "idx167 pos256 block0: ora LIT@256 vs ours NEW@256 len2 d170"
 
+# fx47 D1' (r32gates6): pin-count ceiling at startup (was exact-dict only --
+# a MATCH->BAD re-pin + decode-invariant pass merged GREEN by construction).
+# Counts pinned flat since fx19: stream BAD12/MATCH114, corpus BAD17/MATCH20.
+PIN_STREAM_BAD, PIN_STREAM_MATCH = 12, 114
+PIN_CORPUS_BAD, PIN_CORPUS_MATCH = 17, 20
+_stream_total = len(PATS) * len(SIZES)
+_corpus_total = 4 + 3 * len(CSIZES) + 3  # 4 bed + struct/text/rand x CSIZES + 3 zero-diag
+if (len(BAD_STREAM) != PIN_STREAM_BAD or _stream_total - len(BAD_STREAM) != PIN_STREAM_MATCH
+        or len(BAD_CORPUS) != PIN_CORPUS_BAD or _corpus_total - len(BAD_CORPUS) != PIN_CORPUS_MATCH):
+    print(f"LZRAVEN-PARITY-RED pin-count drift: stream BAD={len(BAD_STREAM)} (pin {PIN_STREAM_BAD}) "
+          f"MATCH={_stream_total - len(BAD_STREAM)} (pin {PIN_STREAM_MATCH}); "
+          f"corpus BAD={len(BAD_CORPUS)} (pin {PIN_CORPUS_BAD}) "
+          f"MATCH={_corpus_total - len(BAD_CORPUS)} (pin {PIN_CORPUS_MATCH}) -- "
+          f"re-pin counts only with measured oracle evidence in the same commit", flush=True)
+    sys.exit(1)
+
 FLIPS = []
 
 def firstdiff(a, b):
@@ -183,6 +199,22 @@ def _decode_stream_ok(got_path, in_path):
     if rd != 0 or not os.path.exists(dec): return False, rd
     return _sha(open(dec, "rb").read()) == _sha(open(in_path, "rb").read()), rd
 
+def _frame_exact(b):
+    # fx47 L2' (r32gates6): stream frame-chain must tile the file EXACTLY.
+    # Grammar (lzravenc.c emit/rv_encode_general, aea-battery walk twin):
+    # magic4 + f2 u32le, then frames [u32le (plen<<12|flags) + plen bytes]
+    # closed by a u32le 0 trailer as the FINAL 4 bytes. CT -decode tolerates
+    # a trailing byte (rc0 + sha match -- struct-820+1B merged GREEN at
+    # r32); this walk is the strict check: any trailing/overshoot = False.
+    if len(b) < 12 or b[:4] != b"\x2b\x00\xca\xec": return False
+    off = 8
+    while True:
+        if off + 4 > len(b): return False
+        bh = int.from_bytes(b[off:off + 4], "little")
+        if bh == 0: return off + 4 == len(b)
+        off += 4 + (bh >> 12)
+        if off > len(b): return False
+
 def _tree_sha(root):
     out = {}
     if not os.path.isdir(root): return None
@@ -226,11 +258,12 @@ for pat in PATS:
             else:
                 got = "BAD"
                 extra = f"firstdiff@{firstdiff(ob, gb)} ora_sz={len(ob)} got_sz={len(gb)}"
-                if cid in BAD_STREAM: # fx43 F2: pinned-BAD decode invariant
+                if cid in BAD_STREAM: # fx43 F2: pinned-BAD decode invariant; fx47 L2': + frame-chain-exact (CT decode alone tolerates trailing bytes)
                     ok, rd = _decode_stream_ok(s_got, s_in)
-                    if not (rg == 0 and ro == 0 and ok and len(gb) > 0):
+                    fx = _frame_exact(gb)
+                    if not (rg == 0 and ro == 0 and ok and len(gb) > 0 and fx):
                         got = "BADINVALID"
-                        extra += f" baddecode_rc={rd} decode_sha_mismatch"
+                        extra += f" baddecode_rc={rd} decode_sha_mismatch frame_exact={1 if fx else 0}"
         s_counts[got] = s_counts.get(got, 0) + 1
         verdict("stream", cid, got, BAD_STREAM, extra)
 print(f"stream126 total={s_total} MATCH={s_counts.get('MATCH',0)} BAD={s_counts.get('BAD',0)} "

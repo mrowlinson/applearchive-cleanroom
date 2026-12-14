@@ -457,7 +457,7 @@ parcase() { # desc mode -- cli-args...
   desc=$1; mode=$2; shift 2; [ "${1:-}" = "--" ] && shift
   run_impl "$@" >"$WORK/pc-c.out" 2>"$WORK/pc-c.err"; c=$?
   python3 "$TIMED" "$TIMEOUT_SECS" -- python3 "$ROOT/src/aae-cli" "$@" >"$WORK/pc-p.out" 2>"$WORK/pc-p.err"; p=$? # fx36 F3: py reference leg timed like run_impl
-  if [ "$c" -eq "$p" ] && { [ "$mode" = exit ] || { cmp -s "$WORK/pc-c.out" "$WORK/pc-p.out" && cmp -s "$WORK/pc-c.err" "$WORK/pc-p.err"; }; }; then
+  if [ "$c" -eq "$p" ] && [ "$c" -ne 124 ] && [ "$c" -ne 137 ] && [ "$p" -ne 124 ] && [ "$p" -ne 137 ] && { [ "$mode" = exit ] || { cmp -s "$WORK/pc-c.out" "$WORK/pc-p.out" && cmp -s "$WORK/pc-c.err" "$WORK/pc-p.err"; }; }; then # fx47: 124/137 exclusion like equality cells (:129/:445/:448/:452) -- both-legs-timeout (124==124, empty out/err) was false PASS on exit-mode noargs/help/help-long (r32gates6 residual); applies to full mode too (same shape)
     pass "argv-$desc"
   else
     fail "argv-$desc"
