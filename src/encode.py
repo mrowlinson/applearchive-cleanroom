@@ -15,6 +15,7 @@ __doc__ = USAGE_LINE + "\n" + __doc__
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
+import sigtemp
 from rawenc import build_inner, spooled_inner
 from pbze import wrap_pbze
 from lzmaenc import wrap_pbzx
@@ -88,6 +89,7 @@ def _write_atomic_stream(out, write_fn):
     # truncates a pre-existing OUT (clean rc path in main below).
     d = os.path.dirname(os.path.abspath(out))
     fd, tmp = tempfile.mkstemp(prefix=".aae-encode-", dir=d)
+    sigtemp.register(tmp)
     try:
         with os.fdopen(fd, "wb") as f:
             write_fn(f)
@@ -98,6 +100,8 @@ def _write_atomic_stream(out, write_fn):
         except OSError:
             pass
         raise
+    finally:
+        sigtemp.unregister(tmp)
 
 
 def _write_atomic(out, data):

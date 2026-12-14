@@ -367,18 +367,22 @@ def _aea_id_spooled(py, ae):
     # prologue need (header-bounded), never to EOF; a held-open
     # socket returns rc0 right after the prologue lands.
     import tempfile
+    sys.path.insert(0, _HERE)
+    import sigtemp
     td = os.environ.get("TMPDIR") or os.path.join(_NVME, "tmp")
     try:
         os.makedirs(td, exist_ok=True)
         fd, tmp = tempfile.mkstemp(suffix=".aea", dir=td)
     except OSError as e:
         return _die("aea-id: cannot use TMPDIR %s: %s" % (td, e))
+    sigtemp.register(tmp)
 
     def _drop():
         try:
             os.unlink(tmp)
         except OSError:
             pass
+        sigtemp.unregister(tmp)
 
     try:
         hdr = _read_upto(0, 12)

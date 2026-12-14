@@ -820,7 +820,9 @@ def _write_file(target, data, seen=None):
     (inode absent from the seen registry) is unlinked too —
     oracle unlink+create probed nlink==1 and >1 — while an
     archive-created occupant writes through (A5-6). The open
-    itself uses O_NOFOLLOW. -> 0 ok, 1 is-directory, 2 OSError."""
+    itself uses O_NOFOLLOW. -> 0 ok, 1 is-directory, 2 OSError
+    (open/unlink/parent), 3 write/flush OSError (fx37 A8c-py:
+    oracle modal-continues past a write failure, partial stays)."""
     try:
         pfd, base = _open_parent_fd(target)
     except OSError:
@@ -863,7 +865,7 @@ def _write_file(target, data, seen=None):
         except IsADirectoryError:
             return 1
         except OSError:
-            return 2
+            return 3
         return 0
     finally:
         os.close(pfd)
@@ -1250,7 +1252,7 @@ def _extract_short(k, shortidx, midchain, typ, entries, blobs, shortend,
                 failed += 1
                 scount += 1
                 return (1, failed, scount, aborted, shortstop)
-            if _ws == 2:
+            if _ws == 2 or _ws == 3:
                 aborted = abort("open failed: %s" % _show(pat))
                 failed += 1
                 hdr[0] = True
@@ -1316,6 +1318,13 @@ def _extract_item_F(target, entries, blobs, k, pat, repl, htargets,
             failed += 1
             hdr[0] = True
             return (True, failed, scount, aborted)
+        if _ws == 3:
+            # fx37 A8c-py: write/flush failure modal-continues
+            # (oracle): count it, keep the partial, later items
+            # (incl. H) still process; trailer via scount, rc1.
+            failed += 1
+            scount += 1
+            return (False, failed, scount, aborted)
         if hlc is not None:
             hlc_first[hlc] = target
     files.append((target, entries, blobs, False, k))

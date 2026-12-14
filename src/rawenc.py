@@ -12,6 +12,8 @@ import sys
 import tempfile
 from itertools import chain
 
+import sigtemp
+
 PROV_NAME = b"com.apple.provenance"
 # NOTE: provenance values are per-file/per-host kernel bytes. They are
 # read back via getxattr at encode time (xat_records); never fabricated.
@@ -368,6 +370,7 @@ def spooled_inner(rootb, dirpath=None):
         fd, tmp = tempfile.mkstemp(prefix=".aae-inner-", dir=dirpath)
     except OSError:
         fd, tmp = tempfile.mkstemp(prefix=".aae-inner-")
+    sigtemp.register(tmp)
     mm = None
     fh = None
     try:
@@ -388,6 +391,7 @@ def spooled_inner(rootb, dirpath=None):
             os.unlink(tmp)
         except OSError:
             pass
+        sigtemp.unregister(tmp)
 
 
 def script_main(wrap, alg=None, stream_wrap=None):
@@ -413,6 +417,7 @@ def script_main(wrap, alg=None, stream_wrap=None):
         d = os.path.dirname(os.path.abspath(out))
         with spooled_inner(os.fsencode(argv[0]), dirpath=d) as imm:
             fd, tmp = tempfile.mkstemp(prefix=".aae-encode-", dir=d)
+            sigtemp.register(tmp)
             try:
                 with os.fdopen(fd, "wb") as f:
                     stream_wrap(imm, f)
@@ -423,6 +428,8 @@ def script_main(wrap, alg=None, stream_wrap=None):
                 except OSError:
                     pass
                 raise
+            finally:
+                sigtemp.unregister(tmp)
         return
     data = build_inner(os.fsencode(argv[0]))
     out = wrap(data)  # evaluated BEFORE open: a wrap failure must
