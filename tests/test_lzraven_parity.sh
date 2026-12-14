@@ -49,7 +49,7 @@ cc -O2 -Wall -Wextra -std=c11 -I"$ROOT/src/c" \
   || { echo "harness build failed" >&2; exit 2; }
 export ROOT WORK CLI CT AA RAVSTREAM="$WORK/ravstream"
 exec python3 - <<'PYEOF'
-import os, random, shutil, subprocess, sys
+import hashlib, os, random, shutil, subprocess, sys
 ROOT, WORK = os.environ["ROOT"], os.environ["WORK"]
 CT, AA = os.environ["CT"], os.environ["AA"]
 CLI, RAV = os.environ["CLI"], os.environ["RAVSTREAM"]
@@ -108,7 +108,8 @@ def verdict(kind, cid, got, pinned, note_extra=""):
     want = "BAD" if cid in pinned else "MATCH"
     if got != want:
         FLIPS.append(f"{cid} got={got} want={want}")
-        print(f"FLIP {kind} {cid} got={got} want={want} {note_extra}", flush=True)
+        print(f"FLIP {kind} {cid} got={got} want={want} {note_extra} "  # fx27 C5 re-pin hint
+              f"re-pin: edit BAD_STREAM/BAD_CORPUS in tests/test_lzraven_parity.sh", flush=True)
     elif got == "BAD":
         print(f"BAD {kind} {cid} pinned: {pinned[cid]}", flush=True)
     else:
@@ -121,6 +122,54 @@ def runone(cmd, timeout=120):
         return r.returncode
     except subprocess.TimeoutExpired:
         return -999
+
+# ---- fx27 C6: generated-input manifest verify (before scoring) ----
+# Manifest = one line per scored cell (126 stream + 37 corpus):
+#   stream <pat>-<n> <sha256(gen(pat,n))>
+#   corpus <tag>    <sha256 over sorted "name:sha256(bytes)" lines of the
+#                    cell's input files (bed-hello = fixture dir contents)>
+# EXPECTED_MANIFEST_SHA256 pins sha256 of the joined manifest; any drift
+# in gen()/patterns/sizes/fixtures is a SETUP error (exit 2), distinct
+# from a parity flip. Re-pin only with a measured generator change.
+EXPECTED_MANIFEST_SHA256 = "1abc5e78efcdf398282599caf66b431e7aa7227e7733605cc3dd0b2c9389f8a3"
+
+def _sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+def _cdigest(entries):
+    h = hashlib.sha256()
+    for name, data in sorted(entries):
+        h.update(f"{name}:{_sha(data)}\n".encode())
+    return h.hexdigest()
+
+def _input_manifest():
+    lines = []
+    for pat in PATS:
+        for n in SIZES:
+            lines.append(f"stream {pat}-{n} {_sha(gen(pat, n))}")
+    hello = os.path.join(ROOT, "vectors/selfgen/input/hello")
+    cells = [("bed-empty", []), ("bed-oneempty", [("f.bin", b"")]),
+             ("bed-onebyte", [("f.bin", b"X")]),
+             ("bed-hello", [(f, open(os.path.join(hello, f), "rb").read())
+                            for f in os.listdir(hello)])]
+    for sz in CSIZES:
+        cells.append((f"struct{sz}", [("f.bin", gen("struct", sz))]))
+    for sz in CSIZES:
+        cells.append((f"text{sz}", [("f.bin", gen("text", sz))]))
+    for sz in CSIZES:
+        cells.append((f"rand{sz}", [("f.bin", random.Random(42).randbytes(sz))]))
+    for sz in (821, 5000, 1048576):
+        cells.append((f"zero{sz}diag", [("f.bin", b"\x00" * sz)]))
+    for tag, ent in cells:
+        lines.append(f"corpus {tag} {_cdigest(ent)}")
+    return "\n".join(lines) + "\n"
+
+_manifest_sha = hashlib.sha256(_input_manifest().encode()).hexdigest()
+print(f"input-manifest sha256={_manifest_sha} cells=163", flush=True)
+if _manifest_sha != EXPECTED_MANIFEST_SHA256:
+    print(f"PARITY-SETUP-RED input-manifest mismatch got={_manifest_sha} "
+          f"want={EXPECTED_MANIFEST_SHA256}", flush=True)
+    sys.exit(2)
 
 # ---- stream126 ----
 SW = os.path.join(WORK, "stream"); os.makedirs(SW, exist_ok=True)

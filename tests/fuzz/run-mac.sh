@@ -6,7 +6,13 @@
 # flags as the Makefile fuzz rules) when the binary is missing or
 # stale, so no root-Makefile wiring is needed from this lane; a
 # parent adding the usual Makefile rule stays compatible (existing
-# fresh binary is reused). Env: FUZZ_BIN_ABS (harness dir) or
+# fresh binary is reused).
+# fx27 gates: every harness run wrapped in run_timed.py (hang => rc124
+# FAIL line; driver per-input alarm first, wrapper bound seeds*20+30
+# [+burst secs] second); seeds-once asserts iters>0, cov>=150,
+# postmac>=POSTMAC_FLOOR (good corpus measured accept=13 postmac=21
+# macrej=5 cov=202; wrong-key corpus cov=61 postmac=0 must RED, r22 C2).
+# Env: FUZZ_BIN_ABS (harness dir) or
 # OUTDIR_ABS/OUTDIR (default build), FUZZ_BURST_SECS (default 5;
 # 0 = seeds-only via FUZZ_MAC_SEEDS_ONLY=1), FUZZ_CC, LZMA_DYLIB,
 # LZMA_PREFIX. Exit 0 = seeds-once + burst crash-free; 1 = gated
@@ -57,22 +63,46 @@ export ASAN_OPTIONS="allocator_may_return_null=1:detect_leaks=0"
 export UBSAN_OPTIONS="print_stacktrace=1"
 LOGS="$BIN/logs"
 FAIL=0
+PY=${FUZZ_PY:-python3}
+TIMED="$ROOT/tests/fuzz/run_timed.py"
+COV_FLOOR=150
+POSTMAC_FLOOR=15
+NFILES=0
+for _f in "$CORPUS"/*.aea; do [ -f "$_f" ] && NFILES=$((NFILES+1)); done
 
 san_hits() { grep -cE "AddressSanitizer|UndefinedBehaviorSanitizer|runtime error" "$1" 2>/dev/null || true; }
+num_from() { grep -oE "$2" "$1" 2>/dev/null | tail -n 1 | cut -d= -f2; } # file pattern -> last N or empty
 
 run_leg() { # seconds leg(smoke|burst)
   _log="$LOGS/fuzz_aea_mac-$2.log"
   mkdir -p "$BIN/fuzz_aea_mac-saved"
-  "$HARNESS" "$1" "$BIN/fuzz_aea_mac-cur" "$BIN/fuzz_aea_mac-saved" \
+  _bound=$((NFILES*20+30))
+  [ "$2" = burst ] && _bound=$((_bound + $1))
+  "$PY" "$TIMED" "$_bound" -- "$HARNESS" "$1" "$BIN/fuzz_aea_mac-cur" "$BIN/fuzz_aea_mac-saved" \
     "$CORPUS"/*.aea >"$_log" 2>&1
   _rc=$?
   _san=$(san_hits "$_log")
   if [ "$2" = smoke ]; then _want="SMOKE ok"; else _want="DONE"; fi
+  _line=$(grep -E "SMOKE ok|DONE" "$_log" 2>/dev/null | tail -n 1)
+  _iters=$(num_from "$_log" 'iters=[0-9]+')
+  _cov=$(num_from "$_log" 'cov=[0-9]+')
+  _post=$(num_from "$_log" 'postmac=[0-9]+')
+  _acc=$(num_from "$_log" 'accept=[0-9]+')
+  _rej=$(num_from "$_log" 'macrej=[0-9]+')
+  _oth=$(num_from "$_log" 'other=[0-9]+')
+  _why=""
+  [ "$_rc" -eq 124 ] && _why="$_why timeout bound=${_bound}s"
   if [ "$_rc" -ne 0 ] || ! grep -q "$_want" "$_log" || [ "$_san" != "0" ]; then
-    echo "FAIL fuzz_aea_mac-$2 rc=$_rc sanitizer_hits=$_san (see $_log)"
+    echo "FAIL fuzz_aea_mac-$2 rc=$_rc sanitizer_hits=$_san$_why (see $_log)"
+    FAIL=1
+  elif [ -z "$_iters" ] || [ "$_iters" -eq 0 ] || [ -z "$_cov" ] || [ "$_cov" -eq 0 ]; then
+    echo "FAIL fuzz_aea_mac-$2 zero-seed-floor iters=${_iters:-missing} cov=${_cov:-missing} (see $_log)"
+    FAIL=1
+  elif [ "$2" = smoke ] && { [ "$_cov" -lt "$COV_FLOOR" ] || [ -z "$_post" ] || [ "$_post" -lt "$POSTMAC_FLOOR" ]; }; then
+    echo "FAIL fuzz_aea_mac-$2 mac-floor cov=${_cov} floor=$COV_FLOOR postmac=${_post:-missing} floor=$POSTMAC_FLOOR accept=${_acc:-missing} macrej=${_rej:-missing} other=${_oth:-missing} (see $_log)"
     FAIL=1
   else
-    echo "PASS fuzz_aea_mac-$2 $(grep -E "SMOKE ok|DONE" "$_log" | tail -n 1)"
+    echo "PASS fuzz_aea_mac-$2 $_line MACSTATS accept=${_acc:-?} postmac=${_post:-?} macrej=${_rej:-?} other=${_oth:-?} covfloor=$COV_FLOOR postmacfloor=$POSTMAC_FLOOR"
   fi
 }
 

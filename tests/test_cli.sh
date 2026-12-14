@@ -14,7 +14,7 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 IMPL=${CLI_BIN:-$ROOT/src/aae-cli}
-ORACLE=$ROOT/harness/oracle-adapter.sh
+ORACLE=$ROOT/tests/fuzz/oracle_timed.sh # fx27 C4: timed adapter wrapper (180s; ORACLE_TIMEOUT overrides)
 run_impl() {
   if [ -n "${CLI_BIN:-}" ]; then "$IMPL" "$@"; else python3 "$IMPL" "$@"; fi
 }
@@ -43,6 +43,16 @@ export AEAD_PY
 if [ -z "${LZFSE_DYLIB:-}" ] && [ -f "$NVME_WS/tools/lzfse/build/bin/liblzfse.dylib" ]; then
   LZFSE_DYLIB=$NVME_WS/tools/lzfse/build/bin/liblzfse.dylib; export LZFSE_DYLIB
 fi
+# fx27 C4: oracle-leg timeouts (180s default, ORACLE_TIMEOUT). Adapter
+# legs time out via ORACLE=oracle_timed.sh above; bare `aea` legs via
+# the aea() function below (execvp straight to PATH aea, no recursion);
+# absolute /usr/bin/aa|aea legs via orun(). Hung oracle => rc124 FAIL.
+TIMED="$HERE/fuzz/run_timed.py"
+[ -f "$TIMED" ] || die "no run_timed.py: $TIMED"
+OTIMEOUT=${ORACLE_TIMEOUT:-180}
+case "$OTIMEOUT" in ''|*[!0-9]*) die "ORACLE_TIMEOUT='$OTIMEOUT' not an unsigned integer" ;; esac
+orun() { python3 "$TIMED" "$OTIMEOUT" -- "$@"; }
+aea() { python3 "$TIMED" "$OTIMEOUT" -- aea "$@"; }
 
 mkdir -p "$WORK"
 echo "== workdir $WORK =="
@@ -430,7 +440,7 @@ run_impl aar-decode "$WORK/garbage.aar" "$WORK/g1" 2>/dev/null; ie=$?
 sh "$ORACLE" aar-decode "$WORK/garbage.aar" "$WORK/g2" >/dev/null 2>&1; oe=$?
 if [ "$ie" -eq "$oe" ]; then pass "exitparity-garbage"; else fail "exitparity-garbage"; fi # A22-2 parity, not both-nonzero
 run_impl aea-id "$WORK/garbage.aar" >/dev/null 2>&1; ie=$?
-/usr/bin/aea id -i "$WORK/garbage.aar" >/dev/null 2>&1; oe=$?
+orun /usr/bin/aea id -i "$WORK/garbage.aar" >/dev/null 2>&1; oe=$?
 if [ "$ie" -eq "$oe" ]; then pass "exitparity-badid"; else fail "exitparity-badid"; fi # A22-2
 head -c 100 "$V/aar/hello-lzfse.aar" > "$WORK/trunc.aar"
 run_impl aar-decode "$WORK/trunc.aar" "$WORK/t1" 2>/dev/null; ie=$?
@@ -520,10 +530,10 @@ if [ "$IS_C" = 1 ]; then
   # JSON output byte-parity vs oracle `aa list -list-format json`
   # on the same archives (raw live path + pbz4 chain path).
   run_impl aar-list --list-format json "$WORK/impl-raw.aar" >"$WORK/list-impl.json" 2>/dev/null; rc=$?
-  /usr/bin/aa list -list-format json -i "$WORK/impl-raw.aar" >"$WORK/list-ora.json" 2>/dev/null; orc=$? # A22-23 rc captured before cmp
+  orun /usr/bin/aa list -list-format json -i "$WORK/impl-raw.aar" >"$WORK/list-ora.json" 2>/dev/null; orc=$? # A22-23 rc captured before cmp
   if [ "$rc" -eq 0 ] && [ "$orc" -eq 0 ] && cmp -s "$WORK/list-impl.json" "$WORK/list-ora.json"; then pass "list-json-oracle-raw"; else fail "list-json-oracle-raw"; fi
   run_impl aar-list --list-format json "$WORK/impl-lz4.aar" >"$WORK/list-impl4.json" 2>/dev/null; rc=$?
-  /usr/bin/aa list -list-format json -i "$WORK/impl-lz4.aar" >"$WORK/list-ora4.json" 2>/dev/null; orc=$?
+  orun /usr/bin/aa list -list-format json -i "$WORK/impl-lz4.aar" >"$WORK/list-ora4.json" 2>/dev/null; orc=$?
   if [ "$rc" -eq 0 ] && [ "$orc" -eq 0 ] && cmp -s "$WORK/list-impl4.json" "$WORK/list-ora4.json"; then pass "list-json-oracle-lz4"; else fail "list-json-oracle-lz4"; fi
   # Embedded expected JSON for a pinned fixture (fixed sec/ns,
   # uid/gid/mod, blob counts; oracle-verified bytes, see report).
@@ -608,7 +618,7 @@ PYEOF
 JSONEOF
   run_impl aar-list --list-format json "$WORK/json-fixture.aar" >"$WORK/list-fixture.json" 2>/dev/null; rc=$?
   if [ "$rc" -eq 0 ] && cmp -s "$WORK/json-expected.txt" "$WORK/list-fixture.json"; then pass "list-json-embedded"; else fail "list-json-embedded"; fi
-  /usr/bin/aa list -list-format json -i "$WORK/json-fixture.aar" >"$WORK/list-fixture-ora.json" 2>/dev/null; orc=$?
+  orun /usr/bin/aa list -list-format json -i "$WORK/json-fixture.aar" >"$WORK/list-fixture-ora.json" 2>/dev/null; orc=$?
   if [ "$orc" -eq 0 ] && cmp -s "$WORK/json-expected.txt" "$WORK/list-fixture-ora.json"; then pass "list-json-embedded-oracle"; else fail "list-json-embedded-oracle"; fi # A22-24 oracle consulted in-cell
   # Empty archive: JSON is exactly "[]\n". (A22-25 STYLE: oracle probed "[]\n" rc0 matches; in-cell oracle leg omitted by design across modes)
   : > "$WORK/empty.aar"

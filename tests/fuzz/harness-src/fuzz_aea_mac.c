@@ -12,6 +12,7 @@
  * MAC-valid seeds-once pass is the deep-coverage leg. See ../README.md. */
 #define AAE_CLI_UNIFIED 1
 #include "../../../src/c/aeadc.c"
+static long mac_accept,mac_post,mac_rej,mac_other,mac_total; /* fx27 C2 */
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size){
   cur c; const uint8_t *auth,*sig,*pub,*salt,*rmac,*rdata,*cmac;
   int prof=0,sstr=0; uint32_t auth_sz=0; size_t ss=0,se=0,pe=0;
@@ -25,7 +26,38 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size){
   aead_dec_opt o; memset(&o,0,sizeof o);
   o.symkey = testkey; o.symkey_len = sizeof testkey; o.threads = 1;
   uint8_t *out=NULL; size_t outlen=0;
-  (void)aead_decrypt(data,size,&o,&out,&outlen);
+  int rc=aead_decrypt(data,size,&o,&out,&outlen);
   free(out);
+  /* fx27 C2: classify rc by aead_err text (src/c/aeadc.c fail()).
+   * accept = rc==0. macrej = MAC-layer gates (root/sig unlock,
+   * dec_ver HMAC mismatch, padding HMAC). postmac = semantic
+   * rejects reachable only after the root MAC verified: root
+   * field checks (dec_root_parse, post dec_ver), cluster/segment
+   * checks, and seg_decrypt_core decomp/size/checksum failures
+   * which run only after that segment's dec_ver passes. other =
+   * pre-MAC rejects (bad magic/profile/truncated prologue/key
+   * setup) and unclassified (OOM etc). Counters printed by the
+   * destructor below as one MACSTATS line; run-mac.sh asserts
+   * cov + postmac floors on it (wrong-key corpus: postmac=0). */
+  mac_total++;
+  if(rc==0) mac_accept++;
+  else if(!strcmp(aead_err,"HMAC mismatch")||
+          !strcmp(aead_err,"Failed to unlock container")||
+          !strcmp(aead_err,"padding auth failed")) mac_rej++;
+  else if(!strcmp(aead_err,"bad checksum alg")||
+          !strcmp(aead_err,"bad codec")||
+          !strcmp(aead_err,"segment size wrong")||
+          !strcmp(aead_err,"Decryption failed")||
+          !strcmp(aead_err,"bad segment count")||
+          !strcmp(aead_err,"truncated archive")||
+          !strncmp(aead_err,"codec '",7)||
+          !strncmp(aead_err,"checksum ",9)||
+          strstr(aead_err," failed")!=NULL) mac_post++;
+  else mac_other++;
   return 0;
+}
+__attribute__((destructor)) static void mac_stats(void){
+  printf("MACSTATS accept=%ld postmac=%ld macrej=%ld other=%ld total=%ld\n",
+         mac_accept,mac_post,mac_rej,mac_other,mac_total);
+  fflush(stdout);
 }

@@ -9,7 +9,17 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <time.h>
+#include <signal.h>
 #include <sys/stat.h>
+/* fx27 C3: per-input wall bound. SIGALRM handler exits 124 (distinct
+ * from sanitizer aborts) so a hung input is a FAIL, never a stall.
+ * Env FUZZ_PER_INPUT_SECS overrides (default 20). Armed around every
+ * LLVMFuzzerTestOneInput call: seeds-once loop in main + burst
+ * run_once. */
+static int per_input_secs=20;
+static void on_alarm(int s){ (void)s; _exit(124); }
+static void arm_input(void){ alarm(per_input_secs); }
+static void disarm_input(void){ alarm(0); }
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 /* trace-pc-guard coverage */
 #define COV_BITS (1u<<21)
@@ -37,7 +47,9 @@ static void write_cur(const unsigned char *d,size_t n){
 static int run_once(const unsigned char *d,size_t n,int save_dir_fd,const char *savedir){
   long before=covered;
   write_cur(d,n);
+  arm_input();
   LLVMFuzzerTestOneInput(d,n);
+  disarm_input();
   if(covered>before && npool<4096){
     unsigned char *cp=malloc(n?n:1); memcpy(cp,d,n);
     pool[npool]=cp; poollen[npool]=n; npool++;
@@ -53,6 +65,9 @@ static int run_once(const unsigned char *d,size_t n,int save_dir_fd,const char *
 static const unsigned char *dicts[]={(const unsigned char*)"pbze",(const unsigned char*)"pbz4",(const unsigned char*)"pbzm",(const unsigned char*)"pbzb",(const unsigned char*)"pbzx",(const unsigned char*)"pbzz",(const unsigned char*)"AEA1",(const unsigned char*)"AA01",(const unsigned char*)"YAA1",NULL};
 int main(int argc,char**argv){
   setvbuf(stdout,NULL,_IOLBF,0);
+  { const char *pe=getenv("FUZZ_PER_INPUT_SECS"); /* fx27 C3 */
+    if(pe&&*pe){ long v=atol(pe); if(v>0) per_input_secs=(int)v; } }
+  signal(SIGALRM,on_alarm);
   if(argc<4){ fprintf(stderr,"usage: driver SECONDS CURFILE SAVEDIR SEEDS...\n"); return 2; }
   long secs=atol(argv[1]); curpath=argv[2];
   const char *savedir=argv[3];
@@ -70,7 +85,7 @@ int main(int argc,char**argv){
     unsigned char *b=malloc(n?n:1); if(n&&fread(b,1,n,f)!=(size_t)n){free(b);fclose(f);continue;} fclose(f);
     /* always add seed to pool */
     if(npool<4096){ pool[npool]=b; poollen[npool]=n; npool++; }
-    long before=covered; LLVMFuzzerTestOneInput(b,n); iters++;
+    long before=covered; arm_input(); LLVMFuzzerTestOneInput(b,n); disarm_input(); iters++;
     printf("seed %s len=%ld cov+%ld total_cov=%ld pool=%d\n",argv[i],n,covered-before,covered,npool); fflush(stdout);
   }
   if(secs<=0){ printf("SMOKE ok iters=%ld cov=%ld pool=%d\n",iters,covered,npool); return 0; }
