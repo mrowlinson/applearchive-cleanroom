@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 
 #define LZ4_LIMB_SUB 121u
 
@@ -184,6 +187,7 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
         size_t anchor = 0;
         const uint8_t *cbase = blk + chunk_local;
         const uint8_t *p = cbase;
+        const uint8_t *pend = cbase + ip_limit;
         uint32_t lgpos = (uint32_t)chunk_local;
         while (p < cbase + ip_limit) {
             size_t ip = (size_t)(p - cbase);
@@ -192,7 +196,7 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
             if (!(ip + 128 < n || (anchor == 0 && ip + 128 <= n))) break;
             for (int k = 0; k < 5; k++) {
                 lz4_entry e;
-                if ((size_t)(p - cbase) >= ip_limit) break;
+                if (p >= pend) break;
                 g = LZ4_KEY(p);
                 bkt = LZ4_BKT_KEY(g);
                 e = tab[bkt];
@@ -233,14 +237,29 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
                         dst += 8;
                         while (dst + 8 <= LIMB) {
                             if (LIMB - dst >= 16) {
-                                uint64_t a0, b0, a1, b1;
-                                memcpy(&a0, blk + dst, 8);
-                                memcpy(&b0, blk + dst - off, 8);
-                                if (a0 ^ b0) { ml += diff_byte0(a0 ^ b0); break; }
-                                memcpy(&a1, blk + dst + 8, 8);
-                                memcpy(&b1, blk + dst + 8 - off, 8);
-                                if (a1 ^ b1) { ml += 8 + diff_byte0(a1 ^ b1); break; }
-                                ml += 16; dst += 16; continue;
+#if defined(__ARM_NEON__)
+                                if (ml >= 44) {
+                                    uint8x16_t a = vld1q_u8(blk + dst);
+                                    uint8x16_t b = vld1q_u8(blk + dst - off);
+                                    if (vminvq_u8(vceqq_u8(a, b)) == 255) {
+                                        ml += 16; dst += 16; continue;
+                                    }
+                                    for (size_t i2 = 0; i2 < 16; i2++)
+                                        if (blk[dst + i2] != blk[dst + i2 - off]) break;
+                                        else ml++;
+                                    break;
+                                }
+#endif
+                                {
+                                    uint64_t a0, b0, a1, b1;
+                                    memcpy(&a0, blk + dst, 8);
+                                    memcpy(&b0, blk + dst - off, 8);
+                                    if (a0 ^ b0) { ml += diff_byte0(a0 ^ b0); break; }
+                                    memcpy(&a1, blk + dst + 8, 8);
+                                    memcpy(&b1, blk + dst + 8 - off, 8);
+                                    if (a1 ^ b1) { ml += 8 + diff_byte0(a1 ^ b1); break; }
+                                    ml += 16; dst += 16; continue;
+                                }
                             }
                             {
                                 uint64_t a2, b2;
