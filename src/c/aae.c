@@ -1343,13 +1343,26 @@ static uint64_t per_job_bytes(alg_kind ak, size_t blocksize) {
      * coefficients, so its per-job cost is the exact retained
      * encoder workspace for one blocksize slice
      * (lzraven_workspace_bytes) plus the slot in+payload
-     * copies and a 16MiB per-frame transient allowance (dp/
-     * back/token/op buffers; the arena reserve is mmap-backed
-     * and charged at touched pages in practice -- see lane
-     * report for measured peaks vs this nominal charge). */
+     * copies.  fx32: the former flat 16MiB per-frame transient
+     * allowance is gone -- lzraven_workspace_bytes now charges
+     * the measured per-frame TLS resident itself (dp/back/
+     * ring/arena-touched/nodes/ops/emit/out, 78.14MiB at a full
+     * frame; fx22 measured slope 237MiB/worker vs the old
+     * 174.5MiB charge, i.e. ~63MiB/worker uncharged).  At the
+     * default 4MiB block: workspace 239749188B (finder
+     * 157810688B + frame 81938500B) + 2*block 8388608B =
+     * per_job 248137796B (236.64MiB), allow =
+     * floor((1221-32)MiB/per_job) = 5.  Slot copies verified:
+     * slot in presized to blocksize (stream slot buf) and the
+     * owned payload is the lzraven stream buffer presized to
+     * n+16+4/frame (<= blocksize+overhead), held by the slot
+     * under slot_store_encoded.  Residual per-worker stack/
+     * allocator overhead beyond these components measured
+     * ~1MiB/worker (t1 peak vs component sum), inside the
+     * 32MiB fixed_est cushion. */
     if (ak == ALG_LZRAVEN)
         return (uint64_t)lzraven_workspace_bytes(blocksize) +
-               2 * (uint64_t)blocksize + ((uint64_t)16 << 20);
+               2 * (uint64_t)blocksize;
     return (kAlgDescs[ak].a_mib << 20) +
            (kAlgDescs[ak].b_tenths * (uint64_t)blocksize) / 10;
 }

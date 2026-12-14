@@ -2052,10 +2052,42 @@ done:
  * their full table bytes (open-addressing inserts scatter
  * across essentially all pages for high-entropy slices; for
  * low-distinct slices the resident set is smaller).
- * Per-frame DP buffers (arena reserve is mmap-backed, touched
- * ~= 2*span blocks = 32MiB per 512KiB frame measured; dp/back/
- * token/op buffers ~21MiB touched) are transient within a job
- * and charged by the caller as a flat allowance (aae.c). */
+ * fx32: per-frame TLS resident is charged here too (was a flat
+ * 16MiB allowance in aae.c, ~63MiB/worker short of measured).
+ * Derivation at a full 524288-byte frame (span = chunk-31 =
+ * 524257), instrumented on patterned-64MiB t1 (scratch build,
+ * byte-identical output): dp touched span*sizeof(double) =
+ * 4194056 (INF fill, rv_dp_parse); back span*sizeof(RvBack) =
+ * 8388112 (memset); ring RV_RING*sizeof(RvModelC) = 1271808
+ * (all 512 slots cycled); arena touched (RVB_N + 2*span) blocks
+ * x 32B = 33571264, measured max next=1050459 blocks =
+ * 33614528B (initial cow 588 blocks, lit apply touches 2
+ * blocks/token and patterned tokens are lit-dominated:
+ * cnt_max=524255 of span 524257); token nodes
+ * span*sizeof(RvTokNode) = 8388112 (cnt<=span, alloc cap
+ * 524288); ops touched 3*span*sizeof(RvOp) = 25164336 (lit
+ * token emits 3 ops in rv_apply; measured len_max=1572765,
+ * cap 2097152) -- data-dependent: NEW tokens emit 5-8 ops but
+ * then cnt<<span; the patterned-gate value is charged; emit
+ * vector + out buffer measured caps 524288+436524 = 960812B
+ * (rv_u32_push / rv_reverse_encode growth).  Frame total at
+ * full span: 81938500B (78.14MiB).  Buffers are allocated at
+ * max span but only span pages are touched, so resident is
+ * charged at touched span, not allocation cap (arena reserve
+ * 134340864B virtual is the extreme case).  Slices <64 bytes
+ * never reach rv_dp_parse, so their frame charge is 0. */
+static size_t rv_frame_resident_bytes(size_t n) {
+    size_t chunk = n > 524288 ? 524288 : n;
+    size_t span, slots;
+    if (chunk < 64) return 0;
+    span = chunk - 31;
+    slots = span < RV_RING ? span : RV_RING;
+    return span * sizeof(double) + span * sizeof(RvBack) +
+           slots * sizeof(RvModelC) +
+           ((size_t)RVB_N + 2 * span) * 32 +
+           span * sizeof(RvTokNode) + 3 * span * sizeof(RvOp) +
+           (524288 + 436524);
+}
 size_t lzraven_workspace_bytes(size_t n) {
     size_t bytes = 2 * n * sizeof(int32_t) +
                    RV_HEADSIZE * sizeof(int32_t) +
@@ -2068,7 +2100,7 @@ size_t lzraven_workspace_bytes(size_t n) {
                  rv_map4_entries(n) * sizeof(uint32_t) +
                  rv_d3_entries(n) * sizeof(uint32_t);
     }
-    return bytes;
+    return bytes + rv_frame_resident_bytes(n);
 }
 
 /* Boundary map (wave7 perf7-P1, oracle ct/aa parity corpus):
