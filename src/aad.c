@@ -64,6 +64,98 @@ static uint64_t rdle_w(const unsigned char *p, size_t w) {
     assert(!"rdle_w w not in {1,2,4,8}");
     return 0;
 }
+
+/* fx24fs2: parent-dirfd resolution for F creates (F1023 PATH_MAX):
+ * walk dirname components from "/" or "." with openat so no syscall
+ * ever sees the full >PATH_MAX target. Returns fd + basename copy
+ * (basebuf), -1 on failure (errno preserved). */
+static int f_parent_fd(const char *target, char *basebuf, size_t basecap) {
+    const char *slash = strrchr(target, '/');
+    const char *base;
+    char dirbuf[4096];
+    size_t dlen, blen;
+    int fd, absolute = (target[0] == '/');
+    if (!slash) { base = target; dlen = 0; }
+    else if (slash == target) { base = target + 1; dlen = 0; }
+    else { base = slash + 1; dlen = (size_t)(slash - target); }
+    blen = strlen(base);
+    if (!blen || blen + 1 > basecap || dlen >= sizeof dirbuf) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(basebuf, base, blen + 1);
+    memcpy(dirbuf, target, dlen);
+    dirbuf[dlen] = 0;
+    fd = open(absolute ? "/" : ".", O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return -1;
+    if (dlen) {
+        size_t i = 0;
+        while (i < dlen) {
+            size_t j = i;
+            while (j < dlen && dirbuf[j] != '/') j++;
+            if (j > i && !(j - i == 1 && dirbuf[i] == '.')) {
+                char save = dirbuf[j];
+                int nfd;
+                dirbuf[j] = 0;
+                nfd = openat(fd, dirbuf + i, O_RDONLY | O_DIRECTORY);
+                dirbuf[j] = save;
+                if (nfd < 0) {
+                    int e = errno;
+                    close(fd);
+                    errno = e;
+                    return -1;
+                }
+                close(fd);
+                fd = nfd;
+            }
+            i = j + 1;
+        }
+    }
+    return fd;
+}
+/* unlink final component via parent fd (long-path safe) */
+static int f_unlink_base(const char *target) {
+    char base[4096];
+    int pfd = f_parent_fd(target, base, sizeof base);
+    int r, e;
+    if (pfd < 0) return -1;
+    r = unlinkat(pfd, base, 0);
+    e = errno;
+    close(pfd);
+    errno = e;
+    return r;
+}
+/* open-for-write final component via parent fd; FILE* or NULL
+ * (errno preserved, EISDIR included for caller parity). Final
+ * component follows symlinks exactly as fopen("wb") did (callers
+ * unlink symlink occupants first). */
+static FILE *f_fopen_wb(const char *target) {
+    char base[4096];
+    int pfd = f_parent_fd(target, base, sizeof base);
+    int fd, e;
+    FILE *f;
+    if (pfd < 0) return NULL;
+    fd = openat(pfd, base, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    e = errno;
+    close(pfd);
+    if (fd < 0) { errno = e; return NULL; }
+    f = fdopen(fd, "wb");
+    if (!f) { e = errno; close(fd); errno = e; return NULL; }
+    return f;
+}
+/* open final component read-only via parent fd (meta fallback on
+ * >=PATH_MAX paths); -1 if unavailable. Caller closes. */
+static int f_open_base_ro(const char *target) {
+    char base[4096];
+    int pfd = f_parent_fd(target, base, sizeof base);
+    int fd, e;
+    if (pfd < 0) return -1;
+    fd = openat(pfd, base, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    e = errno;
+    close(pfd);
+    if (fd < 0) { errno = e; return -1; }
+    return fd;
+}
 /* R06: key masks (low 3 bytes of key+st tag) */
 #define KM(a, b, c) ((uint32_t)(unsigned char)(a) | \
     ((uint32_t)(unsigned char)(b) << 8) | ((uint32_t)(unsigned char)(c) << 16))
@@ -1110,11 +1202,52 @@ static void eisdir_err(int *done, const char *path) {
             abs, abs);
 }
 
+/* fx24fs2: fd variant for >=PATH_MAX paths (fsetxattr; same
+ * two-pass validation as apply_xattr_blob). */
+static int apply_xattr_blob_fd(int fd, const unsigned char *blob,
+                               size_t blen) {
+    size_t pos = 0;
+    while (pos + 4 <= blen) {
+        uint32_t size = rd32le(blob + pos);
+        size_t remlen, nl = 0;
+        if (size < 4 || pos + size > blen) return -1;
+        remlen = size - 4;
+        while (nl < remlen && blob[pos + 4 + nl]) nl++;
+        if (nl == remlen) return -1;
+        pos += size;
+    }
+    if (pos != blen) return -1;
+    pos = 0;
+    while (pos + 4 <= blen) {
+        uint32_t size = rd32le(blob + pos);
+        const unsigned char *rec = blob + pos + 4;
+        size_t remlen = size - 4, nl = 0;
+        while (nl < remlen && rec[nl]) nl++;
+        if (fsetxattr(fd, (const char *)rec, rec + nl + 1,
+                      remlen - nl - 1, 0, 0)) return -1;
+        pos += size;
+    }
+    return 0;
+}
+
 /* xattr step, strict. 0 ok / -1 fail (caller prints + classifies). */
 static int apply_xattr_only(const char *target, const Item *it, int islink) {
     size_t xl = 0;
     const unsigned char *xb = item_xat(it, &xl);
-    if (xb && xl && apply_xattr_blob(target, xb, xl, islink)) return -1;
+    if (!xb || !xl) return 0;
+    if (!islink && strlen(target) >= 1024) {
+        /* fx24fs2: path setxattr cannot reach this file; fd retry
+         * (regular files only, else legacy path verdict). */
+        int fd = f_open_base_ro(target);
+        if (fd >= 0) {
+            struct stat st;
+            int isreg = !fstat(fd, &st) && S_ISREG(st.st_mode);
+            int r = isreg ? apply_xattr_blob_fd(fd, xb, xl) : 0;
+            close(fd);
+            if (isreg) return r == 0 ? 0 : -1;
+        }
+    }
+    if (apply_xattr_blob(target, xb, xl, islink)) return -1;
     return 0;
 }
 
@@ -1159,6 +1292,37 @@ static void apply_rest(const char *target, const Item *it, int islink) {
         else if (!e_mod && km == KM('M', 'O', 'D')) e_mod = e;
         else if (!e_mtm && km == KM('M', 'T', 'M')) e_mtm = e;
         else if (!e_ctm && km == KM('C', 'T', 'M')) e_ctm = e;
+    }
+    if (!islink && strlen(target) >= 1024) {
+        /* fx24fs2: fd-relative meta for >=PATH_MAX regular files
+         * (path chmod/chown/utime cannot reach them; oracle applies
+         * MOD/MTM there). CTM birthtime has no fd form: skipped,
+         * as best-effort legacy also ignores its failure. */
+        int fd = f_open_base_ro(target);
+        if (fd >= 0) {
+            struct stat st;
+            if (!fstat(fd, &st) && S_ISREG(st.st_mode)) {
+                uid_t uid = e_uid && e_uid->num <= 0xFFFFFFFFull
+                    ? (uid_t)e_uid->num : (uid_t)-1;
+                gid_t gid = e_gid && e_gid->num <= 0xFFFFFFFFull
+                    ? (gid_t)e_gid->num : (gid_t)-1;
+                if (e_uid || e_gid) (void)fchown(fd, uid, gid);
+                if (e_mod && (e_mod->st == '1' || e_mod->st == '2' ||
+                              e_mod->st == '4' || e_mod->st == '8'))
+                    (void)fchmod(fd, (mode_t)(e_mod->num & 07777));
+                if (e_mtm && (e_mtm->rawlen == 8 || e_mtm->rawlen == 12)) {
+                    struct timespec ts;
+                    struct timespec both[2];
+                    ts_from_raw(e_mtm->raw, e_mtm->rawlen, &ts);
+                    both[0] = ts;
+                    both[1] = ts;
+                    (void)futimens(fd, both);
+                }
+                close(fd);
+                return;
+            }
+            close(fd);
+        }
     }
     if (!islink) {
         /* chown BEFORE chmod: successful chown strips SUID/SGID (191). */
@@ -2891,6 +3055,24 @@ static int seen_find_inode(const Seen *sn, const char *target,
     if (lstat(target, &st)) return 0;
     return seen_ino_find_tab(sn, st.st_dev, st.st_ino, kind_out);
 }
+/* fx24fs2 A7: F write breaks a planted regular occupant (oracle
+ * unlink+create probed for nlink==1 and nlink>1 alike: new inode,
+ * planted xattrs gone, sibling hardlink keeps old inode/content)
+ * unless the occupant inode is archive-created (seen registry hit
+ * => write through, A5-6). Symlink/fifo occupants unlink as
+ * before. Dirs untouched (caller EISDIR path). -1 on unlink
+ * failure (errno preserved). Unlinks are parent-fd relative. */
+static int f_break_occupant(const char *target, const struct stat *fst,
+                            int have, const Seen *seen) {
+    char prevk;
+    if (!have) return 0;
+    if (S_ISLNK(fst->st_mode) || S_ISFIFO(fst->st_mode))
+        return f_unlink_base(target);
+    if (S_ISREG(fst->st_mode) &&
+        !seen_ino_find_tab(seen, fst->st_dev, fst->st_ino, &prevk))
+        return f_unlink_base(target);
+    return 0;
+}
 static void abs_path_of(const char *path, char *buf, size_t cap) {
     if (path[0] == '/') {
         snprintf(buf, cap, "%s", path);
@@ -3364,17 +3546,18 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         .pa_len = &pa_len, .pa_cap = &pa_cap,
                         .fails = &fails, .sfails = &sfails }))
                     break; /* short rest skipped (H-target: silent) */
-                /* A2-22: same G3 occupant rule as the normal F path:
-                 * a pre-planted symlink is unlinked, never followed
-                 * by fopen("wb") to its outside target. fx4 cluster
-                 * F: fifo occupants are unlinked too (never block). */
+                /* A2-22 + fx24fs2 A7: same occupant rule as the
+                 * normal F path (symlink/fifo unlink, planted REG
+                 * break, archive-created write-through). */
                 {
                     struct stat sst;
-                    if (!lstat(target, &sst) &&
-                        (S_ISLNK(sst.st_mode) || S_ISFIFO(sst.st_mode)))
-                        unlink(target);
+                    int shave = !lstat(target, &sst);
+                    if (f_break_occupant(target, &sst, shave, &seen)) {
+                        FAIL("open %s\n", target);
+                        fails++; hdr = 1; aborted = 1; break;
+                    }
                 }
-                FILE *f = fopen(target, "wb");
+                FILE *f = f_fopen_wb(target);
                 if (!f) {
                     if (errno == EISDIR) {
                         if (oom_abort(rec_put(&eis[neis], &parena,
@@ -3391,7 +3574,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 if (dd && wlen && fwrite(dd, 1, wlen, f) != wlen) {
                     FAIL("write %s\n", target);
                     fclose(f);
-                    unlink(target); /* A2-22: no partial file left */
+                    (void)f_unlink_base(target); /* A2-22: no partial left */
                     fails++; hdr = 1; aborted = 1; break;
                 }
                 fclose(f);
@@ -3412,8 +3595,31 @@ static int extract(const Item *items, size_t nitems, const char *root,
         }
         if (t->num == 'D') {
             if (ensure_parent(target, repl, &cache, rootlen) < 0) {
-                FAIL("mkdir %s\n", target);
-                fails++; hdr = 1; aborted = 1; break;
+                /* fx24fs2 A13-2/D6: oracle modal-continues past a
+                 * D whose parent mkdir fails (0x8305b000 triple,
+                 * siblings still extract). Non-ASCII PAT mirrors
+                 * dup_fail lone-"\n" suppression (no sfail). */
+                size_t eff = 0;
+                int nonasc = 0;
+                while (eff < p->rawlen && p->raw[eff]) {
+                    if (p->raw[eff] >= 0x80) nonasc = 1;
+                    eff++;
+                }
+                if (nonasc) {
+                    fputc('\n', stderr);
+                    fails++;
+                } else {
+                    print_hdr(&hdr, 0x8305b000);
+                    fprintf(stderr,
+                            "a parent of path is not a directory: %.*s\n"
+                            "invalid path: %.*s\n"
+                            "creating fs object: %.*s\n",
+                            (int)p->rawlen, p->raw, (int)p->rawlen, p->raw,
+                            (int)p->rawlen, p->raw);
+                    fails++;
+                    sfails++;
+                }
+                continue;
             }
             /* D-under-blocked: non-F triple (fx4 probe E08:
              * oracle adds the creating-fs-object line for D). */
@@ -3431,8 +3637,13 @@ static int extract(const Item *items, size_t nitems, const char *root,
              * children extract rc0 (oracle E12/E12b); D MOD via
              * phase 3. EEXIST verified by lstat before trust. */
             if (mkone_dir(target, tlen, &cache, repl)) {
-                FAIL("mkdir %s\n", target);
-                fails++; hdr = 1; aborted = 1; break;
+                /* fx24fs2 A13-2: oracle modal-continues past a
+                 * failed D create (dup_fail 'D' stanza 0xc804d800);
+                 * siblings/children still process (taint retained
+                 * when the occupant could not be replaced). */
+                dup_fail(&hdr, &fails, &sfails, 'D', 0, p->raw,
+                         p->rawlen, target);
+                continue;
             }
             if (oom_abort(rec_put(&dirs[ndirs], &parena, &pa_len,
                                   &pa_cap,
@@ -3504,24 +3715,40 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     neis++;
                     fails++; sfails++; continue;
                 }
-                if (!use_tmp && have_fst &&
-                    (S_ISLNK(fst.st_mode) || S_ISFIFO(fst.st_mode)))
-                    unlink(target); /* G3+fx4F: symlink/fifo occupant
-                                     * silent-replace (never block) */
-                char tmpath[8192];
+                if (!use_tmp && f_break_occupant(target, &fst, have_fst,
+                                                  &seen)) {
+                    /* G3+fx4F+fx24fs2 A7: symlink/fifo/planted-REG
+                     * occupant break (never block, never write
+                     * through a planted shared inode). Streaming
+                     * rename below breaks planted occupants itself. */
+                    FAIL("open %s\n", target);
+                    fails++; hdr = 1; aborted = 1; break;
+                }
+                int tpfd = -1;
+                char tmpname[64];
+                char tmpbase[4096];
                 FILE *f;
                 if (use_tmp) {
-                    const char *slash = strrchr(target, '/');
-                    size_t pre = slash ? (size_t)(slash - target) + 1 : 0;
-                    int tfd;
-                    if (pre + 18 >= sizeof tmpath) {
+                    /* fx24fs2: parent-fd temp create + renameat so
+                     * long-path streaming F writes stay under the
+                     * parent fd (was mkstemp on the full path). */
+                    int tfd = -1;
+                    int tr;
+                    tpfd = f_parent_fd(target, tmpbase, sizeof tmpbase);
+                    if (tpfd < 0) {
                         FAIL("open %s\n", target);
                         fails++; hdr = 1; aborted = 1; break;
                     }
-                    memcpy(tmpath, target, pre);
-                    memcpy(tmpath + pre, ".aax-outtmpXXXXXX", 18);
-                    tfd = mkstemp(tmpath);
+                    for (tr = 0; tr < 100; tr++) {
+                        snprintf(tmpname, sizeof tmpname,
+                                 ".aax-outtmp%ld.%d",
+                                 (long)getpid(), tr);
+                        tfd = openat(tpfd, tmpname,
+                                     O_WRONLY | O_CREAT | O_EXCL, 0600);
+                        if (tfd >= 0 || errno != EEXIST) break;
+                    }
                     if (tfd < 0) {
+                        close(tpfd);
                         FAIL("open %s\n", target);
                         fails++; hdr = 1; aborted = 1; break;
                     }
@@ -3542,7 +3769,9 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         fc_ok = fchmod(tfd, m) == 0;
                         if (!fc_ok) {
                             close(tfd);
-                            unlink(tmpath);
+                            (void)unlinkat(tpfd, tmpname, 0);
+                            close(tpfd);
+                            tpfd = -1;
                             FAIL("open %s\n", target);
                             fails++; hdr = 1; aborted = 1;
                         }
@@ -3552,12 +3781,13 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     f = fdopen(tfd, "wb");
                     if (!f) {
                         close(tfd);
-                        unlink(tmpath);
+                        (void)unlinkat(tpfd, tmpname, 0);
+                        close(tpfd);
                         FAIL("open %s\n", target);
                         fails++; hdr = 1; aborted = 1; break;
                     }
                 } else {
-                    f = fopen(target, "wb");
+                    f = f_fopen_wb(target);
                 }
                 if (!f) {
                     if (errno == EISDIR) {
@@ -3581,16 +3811,22 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     wfail = 1;
                 if (wfail) {
                     fclose(f);
-                    if (use_tmp) unlink(tmpath);
+                    if (use_tmp) {
+                        (void)unlinkat(tpfd, tmpname, 0);
+                        close(tpfd);
+                    }
                     FAIL("write %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
                 if (use_tmp) {
-                    if (fclose(f) != 0 || rename(tmpath, target) != 0) {
-                        unlink(tmpath);
+                    if (fclose(f) != 0 ||
+                        renameat(tpfd, tmpname, tpfd, tmpbase) != 0) {
+                        (void)unlinkat(tpfd, tmpname, 0);
+                        close(tpfd);
                         FAIL("write %s\n", target);
                         fails++; hdr = 1; aborted = 1; break;
                     }
+                    close(tpfd);
                 } else {
                     fclose(f);
                 }
