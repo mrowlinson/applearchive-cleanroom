@@ -36,6 +36,19 @@ except ImportError:  # proto/ standalone: shared core lives in ../src.
     _spec.loader.exec_module(_mod)
     suffix_value = _mod.suffix_value
 
+try:
+    import sigtemp as _sigtemp
+except ImportError:  # proto/ standalone: registry lives in ../src.
+    # Load by explicit path (rb2 shape above), aliased as "sigtemp"
+    # so src importers in this process share the one registry.
+    _st_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "src", "sigtemp.py")
+    _spec = importlib.util.spec_from_file_location("sigtemp", _st_path)
+    _mod = importlib.util.module_from_spec(_spec)
+    sys.modules.setdefault("sigtemp", _mod)
+    _spec.loader.exec_module(_mod)
+    _sigtemp = _mod
+
 import lz4.block
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
@@ -1113,6 +1126,7 @@ def _write_output(path, out):
         return
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".aead-out-", dir=d)
+    _sigtemp.register(tmp)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(out)
@@ -1123,6 +1137,9 @@ def _write_output(path, out):
         except OSError:
             pass
         raise
+    finally:
+        # after unlink/replace: a signal here unlinks a gone path
+        _sigtemp.unregister(tmp)
 
 
 def _read_input(a):
