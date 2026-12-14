@@ -8,7 +8,9 @@
 # below (provenance: fx8 sweep-new/corpus-new logs; reproduced exact at
 # 825cd6ce5 by the r16gates B5 census -- stream MATCH114/BAD12,
 # corpus MATCH20/BAD17). ANY flip either direction (MATCH->BAD or
-# BAD->MATCH, incl. REJ/ERR) is RED. BAD cells print their pinned
+# BAD->MATCH, incl. REJ/ERR/BADINVALID) is RED. Pinned-BAD cells
+# additionally must oracle-decode (rg==0, decode(got)==input sha/tree;
+# fx43 F2 trunc hole). BAD cells print their pinned
 # first-divergence note (r16 token census); unexpected BAD cells print
 # the computed first-divergent byte offset. Update pins only when an
 # encoder change is measured against the oracle in the same commit.
@@ -171,6 +173,34 @@ if _manifest_sha != EXPECTED_MANIFEST_SHA256:
           f"want={EXPECTED_MANIFEST_SHA256}", flush=True)
     sys.exit(2)
 
+# fx43 F2 (r29gates5): pinned-BAD secondary invariant. Legit BAD =
+# DP-choice divergence only: output still decodes to the cell input.
+# Truncated/garbage rc0 output (10B shim) must FLIP, not merge into BAD.
+def _decode_stream_ok(got_path, in_path):
+    dec = os.path.join(WORK, "stream-dec")
+    if os.path.exists(dec): os.remove(dec)
+    rd = runone([CT, "-decode", "-a", "lzraven", "-i", got_path, "-o", dec], 60)
+    if rd != 0 or not os.path.exists(dec): return False, rd
+    return _sha(open(dec, "rb").read()) == _sha(open(in_path, "rb").read()), rd
+
+def _tree_sha(root):
+    out = {}
+    if not os.path.isdir(root): return None
+    for r, ds, fs in os.walk(root):
+        ds.sort()
+        for fn in sorted(fs):
+            p = os.path.join(r, fn)
+            out[os.path.relpath(p, root)] = _sha(open(p, "rb").read())
+    return out
+
+def _decode_corpus_ok(gotp, indir, tag):
+    decd = os.path.join(WORK, "corpus", tag + ".dec")
+    if os.path.exists(decd): shutil.rmtree(decd)
+    os.makedirs(decd)
+    rd = runone([AA, "extract", "-i", gotp, "-d", decd], 120)
+    if rd != 0: return False, rd
+    return _tree_sha(decd) == _tree_sha(indir), rd
+
 # ---- stream126 ----
 SW = os.path.join(WORK, "stream"); os.makedirs(SW, exist_ok=True)
 s_in, s_ora, s_got = SW + "/in", SW + "/ora", SW + "/got"
@@ -196,6 +226,11 @@ for pat in PATS:
             else:
                 got = "BAD"
                 extra = f"firstdiff@{firstdiff(ob, gb)} ora_sz={len(ob)} got_sz={len(gb)}"
+                if cid in BAD_STREAM: # fx43 F2: pinned-BAD decode invariant
+                    ok, rd = _decode_stream_ok(s_got, s_in)
+                    if not (rg == 0 and ro == 0 and ok and len(gb) > 0):
+                        got = "BADINVALID"
+                        extra += f" baddecode_rc={rd} decode_sha_mismatch"
         s_counts[got] = s_counts.get(got, 0) + 1
         verdict("stream", cid, got, BAD_STREAM, extra)
 print(f"stream126 total={s_total} MATCH={s_counts.get('MATCH',0)} BAD={s_counts.get('BAD',0)} "
@@ -254,6 +289,11 @@ for tag, setup in cells:
         ob = open(ora, "rb").read(); gb = open(gotp, "rb").read()
         got = "BAD"
         extra = f"firstdiff@{firstdiff(ob, gb)} ora_sz={len(ob)} got_sz={len(gb)}"
+        if tag in BAD_CORPUS: # fx43 F2: pinned-BAD decode invariant
+            ok, rd = _decode_corpus_ok(gotp, d, tag)
+            if not (rg == 0 and ro == 0 and ok and len(gb) > 0):
+                got = "BADINVALID"
+                extra += f" baddecode_rc={rd} decode_tree_mismatch"
     c_counts[got] = c_counts.get(got, 0) + 1
     verdict("corpus", tag, got, BAD_CORPUS, extra)
 print(f"corpus37 total={c_total} MATCH={c_counts.get('MATCH',0)} BAD={c_counts.get('BAD',0)} "

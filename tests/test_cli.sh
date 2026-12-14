@@ -124,11 +124,11 @@ done
 
 echo "== cells aar-list (normalized compare + exit parity) =="
 for f in hello-lzfse empty-lzfse; do
-  run_impl aar-list "$V/aar/$f.aar" >"$WORK/il-$f.txt" 2>/dev/null; ie=$?
-  sh "$ORACLE" aar-list "$V/aar/$f.aar" >"$WORK/ol-$f.txt" 2>/dev/null; oe=$?
-  [ "$ie" -eq "$oe" ] && pass "list-exit-$f" || fail "list-exit-$f"
+  run_impl aar-list "$V/aar/$f.aar" >"$WORK/il-$f.txt" 2>"$WORK/il-$f.err"; ie=$?
+  sh "$ORACLE" aar-list "$V/aar/$f.aar" >"$WORK/ol-$f.txt" 2>"$WORK/ol-$f.err"; oe=$?
+  if [ "$ie" -eq "$oe" ] && [ "$ie" -ne 124 ] && [ "$ie" -ne 137 ] && [ "$oe" -ne 124 ] && [ "$oe" -ne 137 ] && [ ! -s "$WORK/il-$f.err" ] && [ ! -s "$WORK/ol-$f.err" ]; then pass "list-exit-$f"; else fail "list-exit-$f"; fi # fx43 F1: 124==124 double-timeout was false PASS; rc0-success stderr class = both empty (probed C+py errsz0)
   grep -v '^$' "$WORK/il-$f.txt" | sort >"$WORK/il-$f.n"; grep -v '^$' "$WORK/ol-$f.txt" | sort >"$WORK/ol-$f.n"
-  if [ "$oe" -eq 0 ] && cmp -s "$WORK/il-$f.n" "$WORK/ol-$f.n" && { [ "$f" = "empty-lzfse" ] || [ -s "$WORK/ol-$f.n" ]; }; then pass "list-bytes-$f"; else fail "list-bytes-$f"; fi # B6-3 both-empty PASS refused (except empty fixture); fx36 F1 oe==0 gate before cmp (timeout124 empty-vs-empty was false PASS; exception kept for genuine oe==0 empty output)
+  if [ "$ie" -eq 0 ] && [ "$oe" -eq 0 ] && cmp -s "$WORK/il-$f.n" "$WORK/ol-$f.n" && { [ "$f" = "empty-lzfse" ] || [ -s "$WORK/ol-$f.n" ]; }; then pass "list-bytes-$f"; else fail "list-bytes-$f"; fi # B6-3 both-empty PASS refused (except empty fixture); fx36 F1 oe==0 gate; fx43 F3b ie==0 gate in-cell (exit1 empty-vs-empty was false PASS)
 done
 
 echo "== cells aea-id (byte parity) =="
@@ -141,15 +141,17 @@ done
 
 echo "== cells aea-decrypt (byte parity impl vs oracle) =="
 KEYHEX=$(xxd -p "$V/aea/testkey.bin" | tr -d '\n')
-if run_impl aea-decrypt --key "hex:$KEYHEX" "$V/aea/hello-p1-nopad.aea" "$WORK/d-p1.bin" 2>/dev/null; then pass "dec-impl-exit-p1"; else fail "dec-impl-exit-p1"; fi
+run_impl aea-decrypt --key "hex:$KEYHEX" "$V/aea/hello-p1-nopad.aea" "$WORK/d-p1.bin" 2>/dev/null; ie=$?
+[ "$ie" -eq 0 ] && pass "dec-impl-exit-p1" || fail "dec-impl-exit-p1"
 aea decrypt -key "$V/aea/testkey.bin" -i "$V/aea/hello-p1-nopad.aea" -o "$WORK/do-p1.bin" 2>/dev/null; oe=$?
 [ "$oe" -eq 0 ] && pass "dec-oracle-exit-p1" || fail "dec-oracle-exit-p1"
-if [ "$oe" -eq 0 ] && [ -f "$WORK/d-p1.bin" ] && [ -f "$WORK/do-p1.bin" ] && cmp -s "$WORK/d-p1.bin" "$WORK/do-p1.bin"; then pass "dec-bytes-p1"; else fail "dec-bytes-p1"; fi # A22-5 stale-cmp guard; fx36 F1 oe==0 gate before cmp
+if [ "$ie" -eq 0 ] && [ "$oe" -eq 0 ] && [ -f "$WORK/d-p1.bin" ] && [ -f "$WORK/do-p1.bin" ] && cmp -s "$WORK/d-p1.bin" "$WORK/do-p1.bin"; then pass "dec-bytes-p1"; else fail "dec-bytes-p1"; fi # A22-5 stale-cmp guard; fx36 F1 oe==0 gate; fx43 F3b ie==0 in-cell (write-then-hang ue124 was false PASS)
 PW='test-password-fixture'
-if run_impl aea-decrypt --password "$PW" "$V/aea/hello-p5.aea" "$WORK/d-p5.bin" 2>/dev/null; then pass "dec-impl-exit-p5"; else fail "dec-impl-exit-p5"; fi
+run_impl aea-decrypt --password "$PW" "$V/aea/hello-p5.aea" "$WORK/d-p5.bin" 2>/dev/null; ie=$?
+[ "$ie" -eq 0 ] && pass "dec-impl-exit-p5" || fail "dec-impl-exit-p5"
 aea decrypt -password-value "$PW" -i "$V/aea/hello-p5.aea" -o "$WORK/do-p5.bin" 2>/dev/null; oe=$?
 [ "$oe" -eq 0 ] && pass "dec-oracle-exit-p5" || fail "dec-oracle-exit-p5"
-if [ "$oe" -eq 0 ] && [ -f "$WORK/d-p5.bin" ] && [ -f "$WORK/do-p5.bin" ] && cmp -s "$WORK/d-p5.bin" "$WORK/do-p5.bin"; then pass "dec-bytes-p5"; else fail "dec-bytes-p5"; fi # A22-5; fx36 F1 oe==0 gate before cmp
+if [ "$ie" -eq 0 ] && [ "$oe" -eq 0 ] && [ -f "$WORK/d-p5.bin" ] && [ -f "$WORK/do-p5.bin" ] && cmp -s "$WORK/d-p5.bin" "$WORK/do-p5.bin"; then pass "dec-bytes-p5"; else fail "dec-bytes-p5"; fi # A22-5; fx36 F1 oe==0 gate; fx43 F3b ie==0 in-cell
 # stdio shape: IN=- OUT=- pipe parity
 if aea encrypt -profile 1 -key "$V/aea/testkey.bin" -a none -padding none -i "$V/aar/hello-raw.aar" -o "$WORK/p1-none.aea" 2>/dev/null; then
   pass "stdio-fixture-exit"
@@ -163,12 +165,11 @@ mkdir -p "$WORK/ravdir"
 python3 -c "import random,sys;random.seed(7);open(sys.argv[1],'wb').write(bytes(random.randrange(256) for _ in range(3000)))" "$WORK/ravdir/p" || die "craft ravdir/p" # A22-14 argv, checked
 python3 -c "import random,sys;random.seed(8);open(sys.argv[1],'wb').write(bytes(random.randrange(256) for _ in range(100000)))" "$WORK/ravdir/q" || die "craft ravdir/q"
 freeze "$WORK/ravdir"
-if run_impl aar-encode --alg lzraven --threads 1 "$WORK/ravdir" "$WORK/impl-rav.aar" 2>"$WORK/enc-rav.stderr"; then
-  pass "encode-impl-exit-lzraven"
-else fail "encode-impl-exit-lzraven"; fi
+run_impl aar-encode --alg lzraven --threads 1 "$WORK/ravdir" "$WORK/impl-rav.aar" 2>"$WORK/enc-rav.stderr"; ie=$?
+[ "$ie" -eq 0 ] && pass "encode-impl-exit-lzraven" || fail "encode-impl-exit-lzraven"
 sh "$ORACLE" aar-encode --alg lzraven --threads 1 "$WORK/ravdir" "$WORK/ora-rav.aar" >/dev/null 2>&1; oe=$?
 if [ "$oe" -eq 0 ]; then pass "encode-oracle-exit-lzraven"; else fail "encode-oracle-exit-lzraven"; fi
-if [ "$oe" -eq 0 ] && [ -f "$WORK/impl-rav.aar" ] && [ -f "$WORK/ora-rav.aar" ] && cmp -s "$WORK/impl-rav.aar" "$WORK/ora-rav.aar"; then pass "bytes-lzraven"; else fail "bytes-lzraven"; fi # A22-6; fx36 F1 oe==0 gate before cmp
+if [ "$ie" -eq 0 ] && [ "$oe" -eq 0 ] && [ -f "$WORK/impl-rav.aar" ] && [ -f "$WORK/ora-rav.aar" ] && cmp -s "$WORK/impl-rav.aar" "$WORK/ora-rav.aar"; then pass "bytes-lzraven"; else fail "bytes-lzraven"; fi # A22-6; fx36 F1 oe==0 gate; fx43 F3b ie==0 in-cell
 # non-default block size parity (mirrors sibling E2E e2e1k)
 if run_impl aar-encode --alg lzraven --block 1k --threads 1 "$WORK/ravdir" "$WORK/impl-rav1k.aar" 2>/dev/null \
    && sh "$ORACLE" aar-encode --alg lzraven --block 1k --threads 1 "$WORK/ravdir" "$WORK/ora-rav1k.aar" >/dev/null 2>&1 \
@@ -180,12 +181,11 @@ echo "== cells aar-encode lzbitmap (parity on proven-parity input) =="
 # cells refuse except empty1). Empty dir is byte-identical vs oracle.
 mkdir -p "$WORK/emptybm"
 freeze "$WORK/emptybm"
-if run_impl aar-encode --alg lzbitmap --threads 1 "$WORK/emptybm" "$WORK/impl-lzbm.aar" 2>"$WORK/enc-lzbm.stderr"; then
-  pass "encode-impl-exit-lzbitmap"
-else fail "encode-impl-exit-lzbitmap"; fi
+run_impl aar-encode --alg lzbitmap --threads 1 "$WORK/emptybm" "$WORK/impl-lzbm.aar" 2>"$WORK/enc-lzbm.stderr"; ie=$?
+[ "$ie" -eq 0 ] && pass "encode-impl-exit-lzbitmap" || fail "encode-impl-exit-lzbitmap"
 sh "$ORACLE" aar-encode --alg lzbitmap --threads 1 "$WORK/emptybm" "$WORK/ora-lzbm.aar" >/dev/null 2>&1; oe=$?
 if [ "$oe" -eq 0 ]; then pass "encode-oracle-exit-lzbitmap"; else fail "encode-oracle-exit-lzbitmap"; fi
-if [ "$oe" -eq 0 ] && [ -f "$WORK/impl-lzbm.aar" ] && [ -f "$WORK/ora-lzbm.aar" ] && cmp -s "$WORK/impl-lzbm.aar" "$WORK/ora-lzbm.aar"; then pass "bytes-lzbitmap"; else fail "bytes-lzbitmap"; fi # A22-7 empty-dir cell guarded; fx36 F1 oe==0 gate before cmp
+if [ "$ie" -eq 0 ] && [ "$oe" -eq 0 ] && [ -f "$WORK/impl-lzbm.aar" ] && [ -f "$WORK/ora-lzbm.aar" ] && cmp -s "$WORK/impl-lzbm.aar" "$WORK/ora-lzbm.aar"; then pass "bytes-lzbitmap"; else fail "bytes-lzbitmap"; fi # A22-7 empty-dir cell guarded; fx36 F1 oe==0 gate; fx43 F3b ie==0 in-cell
 
 echo "== cells refusal propagation (honest backend errors -> CLI exit 2 + marker) =="
 mkdir -p "$WORK/zerosdir"
@@ -196,9 +196,9 @@ freeze "$WORK/zerosdir"
 # REJ10->0). Both run_impl legs (C binary / py src/aae-cli) accept rc0;
 # C bytes == oracle, py stored-guess frame-valid (PROTO GAP class).
 rm -f "$WORK/x-rav.aar"
-run_impl aar-encode --alg lzraven --block 1k --threads 1 "$WORK/zerosdir" "$WORK/x-rav.aar" 2>"$WORK/ref-rav.stderr"; rc=$?
+run_impl aar-encode --alg lzraven --block 1k --threads 1 "$WORK/zerosdir" "$WORK/x-rav.aar" 2>"$WORK/ref-rav.stderr"; rc=$?; rav_rc=$rc # fx43: pinned impl rc for marker+F3b oraclesha cells below
 [ "$rc" -eq 0 ] && pass "accept-rav-exit" || fail "accept-rav-exit"
-grep -q "unclosed" "$WORK/ref-rav.stderr" && fail "accept-rav-marker" || pass "accept-rav-marker"
+if [ "$rav_rc" -eq 0 ] && ! grep -q "unclosed" "$WORK/ref-rav.stderr"; then pass "accept-rav-marker"; else fail "accept-rav-marker"; fi # fx43 F1: marker-absent alone PASSed exit1/timeout impl (rc unchecked)
 [ -s "$WORK/x-rav.aar" ] && pass "accept-rav-output" || fail "accept-rav-output"
 if run_impl aar-decode "$WORK/x-rav.aar" "$WORK/rt-rav" 2>/dev/null && diff -r "$WORK/zerosdir" "$WORK/rt-rav" >/dev/null 2>&1; then pass "accept-rav-roundtrip"; else fail "accept-rav-roundtrip"; fi
 # fx19 C2c: C bytes == oracle bytes on this fixture (r16 spot-check:
@@ -209,9 +209,9 @@ if run_impl aar-decode "$WORK/x-rav.aar" "$WORK/rt-rav" 2>/dev/null && diff -r "
 # fails loudly if py ever reaches parity and this note must die.
 sh "$ORACLE" aar-encode --alg lzraven --block 1k --threads 1 "$WORK/zerosdir" "$WORK/o-rav1k.aar" >/dev/null 2>&1; _orc=$?
 if [ "$IS_C" = 1 ]; then
-  if [ "$_orc" -eq 0 ] && cmp -s "$WORK/x-rav.aar" "$WORK/o-rav1k.aar"; then pass "accept-rav-oraclesha"; else fail "accept-rav-oraclesha"; fi
+  if [ "$rav_rc" -eq 0 ] && [ "$_orc" -eq 0 ] && cmp -s "$WORK/x-rav.aar" "$WORK/o-rav1k.aar"; then pass "accept-rav-oraclesha"; else fail "accept-rav-oraclesha"; fi # fx43 F3b: ie==0 in-cell, not only _orc
 else
-  if [ "$_orc" -eq 0 ] && ! cmp -s "$WORK/x-rav.aar" "$WORK/o-rav1k.aar"; then pass "accept-rav-py-protogap"; else fail "accept-rav-py-protogap"; fi
+  if [ "$rav_rc" -eq 0 ] && [ "$_orc" -eq 0 ] && ! cmp -s "$WORK/x-rav.aar" "$WORK/o-rav1k.aar"; then pass "accept-rav-py-protogap"; else fail "accept-rav-py-protogap"; fi # fx43 F3b same-shape sibling
 fi
 # lzbitmap: zeros file trips the order0-hot1 guard -> LzBitmapMatchFound
 run_impl aar-encode --alg lzbitmap --threads 1 "$WORK/zerosdir" "$WORK/x-lzbm.aar" 2>"$WORK/ref-lzbm.stderr"; rc=$?
@@ -440,16 +440,16 @@ fi
 
 echo "== cells exit-code parity on corrupt input =="
 printf 'not-an-archive-at-all' > "$WORK/garbage.aar"
-run_impl aar-decode "$WORK/garbage.aar" "$WORK/g1" 2>/dev/null; ie=$?
-sh "$ORACLE" aar-decode "$WORK/garbage.aar" "$WORK/g2" >/dev/null 2>&1; oe=$?
-if [ "$ie" -eq "$oe" ]; then pass "exitparity-garbage"; else fail "exitparity-garbage"; fi # A22-2 parity, not both-nonzero
-run_impl aea-id "$WORK/garbage.aar" >/dev/null 2>&1; ie=$?
-orun /usr/bin/aea id -i "$WORK/garbage.aar" >/dev/null 2>&1; oe=$?
-if [ "$ie" -eq "$oe" ]; then pass "exitparity-badid"; else fail "exitparity-badid"; fi # A22-2
+run_impl aar-decode "$WORK/garbage.aar" "$WORK/g1" 2>"$WORK/pg-impl.err"; ie=$?
+sh "$ORACLE" aar-decode "$WORK/garbage.aar" "$WORK/g2" >/dev/null 2>"$WORK/pg-ora.err"; oe=$?
+if [ "$ie" -eq "$oe" ] && [ "$ie" -ne 124 ] && [ "$ie" -ne 137 ] && [ "$oe" -ne 124 ] && [ "$oe" -ne 137 ] && [ -s "$WORK/pg-impl.err" ] && [ -s "$WORK/pg-ora.err" ] && cmp -s "$WORK/pg-impl.err" "$WORK/pg-ora.err"; then pass "exitparity-garbage"; else fail "exitparity-garbage"; fi # A22-2 parity, not both-nonzero; fx43 F1: rc-only PASSed exit1-empty + 124==124; reject class=nonempty + impl==oracle stderr (probed 138B C+py)
+run_impl aea-id "$WORK/garbage.aar" >/dev/null 2>"$WORK/pb-impl.err"; ie=$?
+orun /usr/bin/aea id -i "$WORK/garbage.aar" >/dev/null 2>"$WORK/pb-ora.err"; oe=$?
+if [ "$ie" -eq "$oe" ] && [ "$ie" -ne 124 ] && [ "$ie" -ne 137 ] && [ "$oe" -ne 124 ] && [ "$oe" -ne 137 ] && [ -s "$WORK/pb-impl.err" ] && grep -qxF "aead: bad magic" "$WORK/pb-impl.err" && [ -s "$WORK/pb-ora.err" ]; then pass "exitparity-badid"; else fail "exitparity-badid"; fi # A22-2; fx43 F1: impl pinned text (C+py 16B), oracle nonempty (oracle text differs legitimately, probed)
 head -c 100 "$V/aar/hello-lzfse.aar" > "$WORK/trunc.aar"
-run_impl aar-decode "$WORK/trunc.aar" "$WORK/t1" 2>/dev/null; ie=$?
-sh "$ORACLE" aar-decode "$WORK/trunc.aar" "$WORK/t2" >/dev/null 2>&1; oe=$?
-if [ "$ie" -eq "$oe" ]; then pass "exitparity-trunc"; else fail "exitparity-trunc"; fi # A22-2
+run_impl aar-decode "$WORK/trunc.aar" "$WORK/t1" 2>"$WORK/pt-impl.err"; ie=$?
+sh "$ORACLE" aar-decode "$WORK/trunc.aar" "$WORK/t2" >/dev/null 2>"$WORK/pt-ora.err"; oe=$?
+if [ "$ie" -eq "$oe" ] && [ "$ie" -ne 124 ] && [ "$ie" -ne 137 ] && [ "$oe" -ne 124 ] && [ "$oe" -ne 137 ] && [ -s "$WORK/pt-impl.err" ] && [ -s "$WORK/pt-ora.err" ] && cmp -s "$WORK/pt-impl.err" "$WORK/pt-ora.err"; then pass "exitparity-trunc"; else fail "exitparity-trunc"; fi # A22-2; fx43 F1: reject class as garbage (probed 159B C+py)
 
 if [ "$IS_C" = 1 ]; then
 echo "== argv parity C vs Python (usage/error cases) =="
