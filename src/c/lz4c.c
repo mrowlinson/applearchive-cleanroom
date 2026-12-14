@@ -1,10 +1,14 @@
 /* lz4c.c -- see lz4c.h. Single-slot direct-mapped fast encoder
- * fitted black-box to libcompression oracle parse (fx69):
- * Knuth32 top12 hash (4096 entries {gram,occ} packed u64), greedy
- * + backward extension, 5-block probe gate (block start < n-128,
- * anchor==0 allows ==), LIMB=n-121 extension cap, stored chunk iff
- * inner+4>=n. Table resets per block, carries across 64KB chunks
- * within a block (occ block-local). */
+ * fitted black-box to libcompression oracle parse (fx69), hot loop
+ * restructured to REA 5-probe shape (fx70): one u64 load per block,
+ * sequential unrolled probes (same parse, same inserts), qword
+ * backward extension, C9 qword forward extension (bound check after
+ * equal qword, NEON steps from ml>=44), inline emit on a chunk-
+ * capacity-ensured cursor. Knuth32 top12 hash (4096 entries
+ * {gram,occ} packed u64), greedy + backward extension, 5-block
+ * probe gate (block start < n-128, anchor==0 allows ==), LIMB=n-121
+ * extension cap, stored chunk iff inner+4>=n. Table resets per
+ * block, carries across 64KB chunks within a block (occ block-local). */
 #include "lz4c.h"
 #include "pbzframe.h"
 #include <stdio.h>
@@ -187,101 +191,212 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
         size_t anchor = 0;
         const uint8_t *cbase = blk + chunk_local;
         const uint8_t *p = cbase;
-        const uint8_t *pend = cbase + ip_limit;
         uint32_t lgpos = (uint32_t)chunk_local;
+        uint8_t *q;
+        /* chunk inner <= ~1.82n (see emit bound); 3n slack for wildcopy */
+        if (oneed(&o, 3 * n + 1024) != 0) goto oom;
+        q = o.p + o.n;
         while (p < cbase + ip_limit) {
             size_t ip = (size_t)(p - cbase);
-            uint32_t occ_local = UINT32_MAX;
-            uint32_t g = 0, bkt = 0;
+            uint64_t word;
+            uint32_t s0, s1, s2, s3, s4;
+            uint64_t e;
+            uint32_t g, bkt, occ_local;
             if (!(ip + 128 < n || (anchor == 0 && ip + 128 <= n))) break;
-            for (int k = 0; k < 5; k++) {
-                lz4_entry e;
-                if (p >= pend) break;
-                g = LZ4_KEY(p);
-                bkt = LZ4_BKT_KEY(g);
-                e = tab[bkt];
-                if ((uint32_t)e == g) {
-                    uint32_t eocc = (uint32_t)(e >> 32);
-                    if (eocc < lgpos && lgpos - eocc <= 65535) {
-                        occ_local = eocc;
-                        break;
-                    }
-                }
-                tab[bkt] = ((uint64_t)lgpos << 32) | g;
-                p++;
-                lgpos++;
-            }
-            if (occ_local == UINT32_MAX) continue;
-            {
-                size_t start = (size_t)(p - cbase);
-                uint32_t src = occ_local;
-                size_t ml = 4;
-                size_t dst = chunk_local + start + 4;
-                uint32_t off = lgpos - occ_local;
-                const uint8_t *ap = cbase + anchor;
-                const uint8_t *bp = p;
-                while (bp > ap && src > 0 && bp[-1] == blk[src - 1]) {
-                    bp--;
-                    src--;
-                }
-                start = (size_t)(bp - cbase);
-                {
-                    uint64_t a, b;
-                    memcpy(&a, blk + dst, 8);
-                    memcpy(&b, blk + dst - off, 8);
-                    uint64_t diff = a ^ b;
-                    if (diff) {
-                        ml += diff_byte0(diff);
-                    } else {
-                        ml += 8;
-                        dst += 8;
-                        while (dst + 8 <= LIMB) {
-                            if (LIMB - dst >= 16) {
-#if defined(__ARM_NEON__)
-                                if (ml >= 44) {
-                                    uint8x16_t a = vld1q_u8(blk + dst);
-                                    uint8x16_t b = vld1q_u8(blk + dst - off);
-                                    if (vminvq_u8(vceqq_u8(a, b)) == 255) {
-                                        ml += 16; dst += 16; continue;
-                                    }
-                                    for (size_t i2 = 0; i2 < 16; i2++)
-                                        if (blk[dst + i2] != blk[dst + i2 - off]) break;
-                                        else ml++;
-                                    break;
-                                }
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            memcpy(&word, p, 8);
+            s0 = (uint32_t)word;
+            s1 = (uint32_t)(word >> 8);
+            s2 = (uint32_t)(word >> 16);
+            s3 = (uint32_t)(word >> 24);
+            s4 = (uint32_t)(word >> 32);
+#else
+            s0 = LZ4_KEY(p);
+            s4 = LZ4_KEY(p + 4);
+            s1 = (s0 >> 8) | ((s4 & 0xFFu) << 24);
+            s2 = (s0 >> 16) | ((s4 & 0xFFFFu) << 16);
+            s3 = (s0 >> 24) | ((s4 & 0xFFFFFFu) << 8);
 #endif
-                                {
-                                    uint64_t a0, b0, a1, b1;
-                                    memcpy(&a0, blk + dst, 8);
-                                    memcpy(&b0, blk + dst - off, 8);
-                                    if (a0 ^ b0) { ml += diff_byte0(a0 ^ b0); break; }
-                                    memcpy(&a1, blk + dst + 8, 8);
-                                    memcpy(&b1, blk + dst + 8 - off, 8);
-                                    if (a1 ^ b1) { ml += 8 + diff_byte0(a1 ^ b1); break; }
-                                    ml += 16; dst += 16; continue;
-                                }
+            bkt = LZ4_BKT_KEY(s0);
+            e = tab[bkt];
+            if ((uint32_t)e == s0) {
+                uint32_t eo = (uint32_t)(e >> 32);
+                if (eo < lgpos && lgpos - eo <= 65535) {
+                    g = s0; occ_local = eo; goto hitlab;
+                }
+            }
+            tab[bkt] = ((uint64_t)lgpos << 32) | s0;
+            bkt = LZ4_BKT_KEY(s1);
+            e = tab[bkt];
+            if ((uint32_t)e == s1) {
+                uint32_t eo = (uint32_t)(e >> 32);
+                if (eo < lgpos + 1 && lgpos + 1 - eo <= 65535) {
+                    g = s1; occ_local = eo; p += 1; lgpos += 1; goto hitlab;
+                }
+            }
+            tab[bkt] = (((uint64_t)(lgpos + 1) << 32) | s1);
+            bkt = LZ4_BKT_KEY(s2);
+            e = tab[bkt];
+            if ((uint32_t)e == s2) {
+                uint32_t eo = (uint32_t)(e >> 32);
+                if (eo < lgpos + 2 && lgpos + 2 - eo <= 65535) {
+                    g = s2; occ_local = eo; p += 2; lgpos += 2; goto hitlab;
+                }
+            }
+            tab[bkt] = (((uint64_t)(lgpos + 2) << 32) | s2);
+            bkt = LZ4_BKT_KEY(s3);
+            e = tab[bkt];
+            if ((uint32_t)e == s3) {
+                uint32_t eo = (uint32_t)(e >> 32);
+                if (eo < lgpos + 3 && lgpos + 3 - eo <= 65535) {
+                    g = s3; occ_local = eo; p += 3; lgpos += 3; goto hitlab;
+                }
+            }
+            tab[bkt] = (((uint64_t)(lgpos + 3) << 32) | s3);
+            bkt = LZ4_BKT_KEY(s4);
+            e = tab[bkt];
+            if ((uint32_t)e == s4) {
+                uint32_t eo = (uint32_t)(e >> 32);
+                if (eo < lgpos + 4 && lgpos + 4 - eo <= 65535) {
+                    g = s4; occ_local = eo; p += 4; lgpos += 4; goto hitlab;
+                }
+            }
+            tab[bkt] = (((uint64_t)(lgpos + 4) << 32) | s4);
+            p += 5;
+            lgpos += 5;
+            continue;
+        hitlab:
+            {
+                size_t start, ml = 4, dst;
+                uint32_t off;
+                const uint8_t *ap, *bp;
+                tab[bkt] = ((uint64_t)lgpos << 32) | g;
+                start = (size_t)(p - cbase);
+                {
+                    uint32_t src = occ_local;
+                    dst = chunk_local + start + 4;
+                    off = lgpos - occ_local;
+                    ap = cbase + anchor;
+                    bp = p;
+                    {
+                        size_t bwmax = (size_t)(bp - ap);
+                        if ((size_t)src < bwmax) bwmax = src;
+                        while (bwmax >= 8) {
+                            uint64_t a, b, d;
+                            memcpy(&a, bp - 8, 8);
+                            memcpy(&b, blk + src - 8, 8);
+                            d = a ^ b;
+                            if (d) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                                size_t back = (size_t)(__builtin_ctzll(d) >> 3);
+#else
+                                size_t back = 7u - (7u - (unsigned)(__builtin_clzll(d) >> 3));
+#endif
+                                bp -= back;
+                                src -= (uint32_t)back;
+                                bwmax = 0;
+                                break;
                             }
-                            {
-                                uint64_t a2, b2;
-                                memcpy(&a2, blk + dst, 8);
-                                memcpy(&b2, blk + dst - off, 8);
-                                uint64_t d2 = a2 ^ b2;
-                                if (d2) { ml += diff_byte0(d2); break; }
-                                ml += 8; dst += 8;
+                            bp -= 8;
+                            src -= 8;
+                            bwmax -= 8;
+                        }
+                        if (bwmax) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                            uint64_t a, b, d, m;
+                            memcpy(&a, bp - bwmax, 8);
+                            memcpy(&b, blk + src - bwmax, 8);
+                            m = (bwmax >= 8) ? ~(uint64_t)0
+                                             : (((uint64_t)1 << (bwmax << 3)) - 1);
+                            d = (a ^ b) & m;
+                            if (d) {
+                                size_t back = (bwmax - 1) - (size_t)((63 - __builtin_clzll(d)) >> 3);
+                                bp -= back;
+                                src -= (uint32_t)back;
+                            } else {
+                                bp -= bwmax;
+                                src -= (uint32_t)bwmax;
                             }
+#else
+                            while (bwmax && bp[-1] == blk[src - 1]) {
+                                bp--;
+                                src--;
+                                bwmax--;
+                            }
+#endif
                         }
                     }
+                    start = (size_t)(bp - cbase);
                 }
                 {
-                    size_t ip = (size_t)(p - cbase);
-                    size_t mend = ip + ml;
-                    size_t ml_total = (ip - start) + ml;
-                    if (emit_seq(&o, blk + chunk_local + anchor,
-                                 start - anchor, ml_total, off) != 0)
-                        goto oom;
-                    tab[bkt] = ((uint64_t)lgpos << 32) | g;
-                    if (ip + 1 < mend && (ip - anchor) % 5 != 4 &&
-                        chunk_local + ip + 5 <= blen)
+                    const uint8_t *rp = blk + dst - off;
+                    /* gate: hitlab implies n>=128, so LIMB>=7 */
+                    const size_t LS = LIMB - 7;
+                    for (;;) {
+                        uint64_t a, b, d;
+                        memcpy(&a, blk + dst, 8);
+                        memcpy(&b, rp, 8);
+                        d = a ^ b;
+                        if (d) { ml += diff_byte0(d); break; }
+                        ml += 8; dst += 8; rp += 8;
+                        if (dst >= LS) break;
+#if defined(__ARM_NEON__)
+                        if (ml >= 44) {
+                            int fdone = 0;
+                            while (dst + 16 <= LIMB) {
+                                uint8x16_t na = vld1q_u8(blk + dst);
+                                uint8x16_t nb = vld1q_u8(rp);
+                                if (vminvq_u8(vceqq_u8(na, nb)) == 255) {
+                                    ml += 16; dst += 16; rp += 16; continue;
+                                }
+                                for (size_t i2 = 0; i2 < 16; i2++)
+                                    if (blk[dst + i2] != rp[i2]) break;
+                                    else ml++;
+                                fdone = 1;
+                                break;
+                            }
+                            if (fdone) break;
+                            if (dst >= LS) break;
+                        }
+#endif
+                    }
+                }
+                {
+                    size_t ipk = (size_t)(p - cbase);
+                    size_t mend = ipk + ml;
+                    size_t ml_total = (ipk - start) + ml;
+                    {
+                        size_t litn = start - anchor;
+                        size_t tml = ml_total - 4;
+                        const uint8_t *lit = blk + chunk_local + anchor;
+                        *q++ = (uint8_t)(((litn < 15 ? litn : 15) << 4) |
+                                         (tml < 15 ? tml : 15));
+                        if (litn >= 15) q = emit_ext255(q, litn - 15);
+                        if (litn) {
+                            if (litn < 32) {
+                                if (litn < 8) {
+                                    /* wildcopy 8B: slack overwritten
+                                     * by offset + contiguous writes */
+                                    memcpy(q, lit, 8);
+                                } else {
+                                    memcpy(q, lit, 8);
+                                    memcpy(q + litn - 8, lit + litn - 8, 8);
+                                    if (litn > 16) {
+                                        memcpy(q + 8, lit + 8, 8);
+                                        memcpy(q + litn - 16, lit + litn - 16, 8);
+                                    }
+                                }
+                            } else {
+                                memcpy(q, lit, litn);
+                            }
+                            q += litn;
+                        }
+                        *q++ = (uint8_t)(off & 0xFF);
+                        *q++ = (uint8_t)((off >> 8) & 0xFF);
+                        if (tml >= 15) q = emit_ext255(q, tml - 15);
+                    }
+                    if (ipk + 1 < mend && (ipk - anchor) % 5 != 4 &&
+                        chunk_local + ipk + 5 <= blen)
                         tab_put(tab, LZ4_KEY(p + 1), lgpos + 1);
                     anchor = mend;
                     p = cbase + mend;
@@ -289,6 +404,7 @@ lz4_chunk *lz4_encode_block(const uint8_t *blk, size_t blen,
                 }
             }
         }
+        o.n = (size_t)(q - o.p);
         if (emit_seq(&o, blk + chunk_local + anchor,
                      n - anchor, 0, 0) != 0)
             goto oom;
