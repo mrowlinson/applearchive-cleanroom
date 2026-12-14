@@ -740,8 +740,21 @@ static void encode_entry(stream *out, escratch *sc, const char *rel,
     }
     if (typ == 'D' || typ == 'F' || typ == 'L') {
         xat_value(xat, full, typ == 'L');
-        bput(h, "XATA", 4);
-        bu16ck(h, (unsigned long)xat->n, "xattr", full);
+        /* fx65resid (r45/fx64 P22-4): oracle XAT length kind is
+         * DAT-style A(u16)/B(u32)/C(u64) after the 3B tag (70000B
+         * xattr -> XATB+u32le, roundtrips exact); mirror the DAT
+         * tiers above (<=65535 is byte-identical to the old XATA). */
+        bput(h, "XAT", 3);
+        if (xat->n <= 0xFFFF) {
+            bput(h, "A", 1);
+            bu16le(h, (uint16_t)xat->n);
+        } else if (xat->n <= 0xFFFFFFFFu) {
+            bput(h, "B", 1);
+            bu32le(h, (uint32_t)xat->n);
+        } else {
+            bput(h, "C", 1);
+            bu64le(h, (uint64_t)xat->n);
+        }
     }
     if (typ == 'F' && st->st_nlink > 1) bput(h, "HLC1\x00", 5);
 
