@@ -832,6 +832,8 @@ static void rv_occ_free_fastk(RvOcc *occ) {
     occ->headsK = occ->cnt4 = occ->cnt2 = NULL;
     occ->map4 = NULL; occ->d3 = NULL;
     occ->map4entries = 0; occ->d3entries = 0;
+    occ->map4mask = 0; occ->d3mask = 0;
+    occ->cap_n = 0;
     occ->map4count = 0; occ->map4overflow = 0;
     occ->d3count = 0; occ->d3overflow = 0;
     occ->fastk = 0;
