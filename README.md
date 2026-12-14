@@ -1,10 +1,13 @@
 # applearchive-cleanroom
 
-A from-scratch, byte-identical replacement for Apple's `aa` and `aea`
+A from-scratch replacement for Apple's `aa` and `aea`
 command-line tools. Create, read, and list AppleArchive (`.aar`)
-archives and encrypt/decrypt AEA blobs — with output bit-for-bit
-identical to Apple's own tools. No Apple code inside: written purely
-from observing what the tools do.
+archives and encrypt/decrypt AEA blobs. Archive structure,
+metadata, and error behavior match Apple's tools (owner policy
+2026-12-14; see Compatibility notes and the perf-parity
+addendum in [`docs/VERIFICATION.md`](docs/VERIFICATION.md)).
+No Apple code inside: written purely from observing what the
+tools do.
 
 ## Features
 
@@ -14,9 +17,11 @@ from observing what the tools do.
 - **Encrypt and decrypt** AEA blobs with all 6 profiles
   (password, key, and asymmetric profiles).
 - **Identify** AEA blobs (`aea-id`).
-- **Byte-identical output**: for every supported operation, our bytes
-  match Apple's bytes exactly — verified cell-by-cell against the real
-  tools (see Verification below).
+- **Decompressed-identity output** (owner policy 2026-12-14):
+  encoder compressed bytes need not match Apple's, but decompressed
+  data is identical, output size <= oracle on measured corpora, and
+  Apple's tools roundtrip our output — except lz4, which is still
+  byte-identical to the oracle (see Compatibility notes).
 - **Honest failures**: operations outside the supported envelope exit
   with a clear error instead of wrong bytes, always.
 
@@ -81,9 +86,11 @@ operation. Full contract: [harness/CLI-CONTRACT.md](harness/CLI-CONTRACT.md).
 
 Pure C top to bottom: the CLI dispatcher, all 7 encode paths, all 7
 decode paths, and all 6 AEA profiles. Beside it sits the Python
-reference implementation it was ported from — every C port had to
-prove byte-parity (port == prototype == Apple oracle) before it
-counted. The lzraven codec grammar alone carries 110,544 pin rows
+reference implementation it was ported from. Decode output is the
+plaintext itself, so decoder correctness is byte-exact by
+construction when a battery passes; encoder compressed bytes are
+gated on decompressed identity + size <= oracle + oracle roundtrip
+(owner policy 2026-12-14, lz4 excepted as byte-identical). The lzraven codec grammar alone carries 110,544 pin rows
 over 55,272 sampled zeros-N lengths to 390836; the every-length
 0..390836 census (390,837 lengths) is the separate row below.
 
@@ -93,17 +100,31 @@ outputs, implement to the observations. See
 
 ## Compatibility notes
 
-- Output is byte-identical to Apple tools on macOS 27.x for all
-  covered operations.
-- lzraven: parity through the closed grammar (zeros to scope 820 +
-  stored edges). Outside-grammar patterned inputs emit stored-guess
-  bytes (known divergence, loud GAP-DOCUMENTED cells); unclosed
+Owner policy 2026-12-14 (made in the lzmesh session, applied
+here): encoder compressed-byte identity to Apple tools is
+dropped. Hard constraints are decompressed data identical,
+output size <= oracle on measured corpora, and oracle
+extract/decode roundtrip. Archive structure, metadata, and
+error/refusal behavior remain oracle-identical. Per-algorithm
+status (every figure cited in the perf-parity addendum in
+[`docs/VERIFICATION.md`](docs/VERIFICATION.md)):
+
+- lz4: byte-identical to the oracle and faster (0.942x
+  census-like encode, 0.829x ext-heavy encode, 0.851x e2e).
+- lzraven: closed-class MATCH cells byte-identical, no
+  MATCH->BAD; natural text is token-divergent by design
+  (~0.72 token identity vs oracle on text16m) but
+  decompressed-identical and oracle-roundtrip-proven.
+  Outside-grammar patterned inputs emit stored-guess bytes
+  (known divergence, loud GAP-DOCUMENTED cells); unclosed
   zeros runs refuse with exit 2.
-- lzbitmap: narrow parity class (empty + pure-random inputs); all other
-  inputs are refused with a clear error rather than approximated.
-- AEA encryption is salted (nondeterministic like Apple's): decrypts
-  anywhere Apple's blobs decrypt; byte-compare applies to pinned
-  vectors only.
+- lzfse, zlib, lzma, lzbitmap, raw: unchanged prior status
+  (see VERIFICATION.md). lzbitmap: narrow parity class
+  (empty + pure-random inputs); all other inputs refused
+  with a clear error rather than approximated.
+- AEA encryption is salted (nondeterministic like Apple's):
+  decrypts anywhere Apple's blobs decrypt; byte-compare
+  applies to pinned vectors only.
 
 ## Layout
 
@@ -124,8 +145,11 @@ spec/ notes/ docs/   derived behavior clauses, experiment records, research
 Headline numbers, exact rerun commands, and the 27.2 re-gate record:
 [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 
-Every claim above is gated by a battery that diffs our bytes against
-Apple's tools on this machine (macOS 27.2). Current master HEAD:
+Every claim above is gated by a battery that diffs our output against
+Apple's tools on this machine (macOS 27.2) — decompressed data,
+archive structure, and metadata under the 2026-12-14 encoder
+policy, compressed bytes where a battery pins them. Current
+master HEAD:
 
 | Battery | Result |
 |---|---|

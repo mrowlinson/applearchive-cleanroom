@@ -780,7 +780,7 @@ AEAD_PY=writer2 venv, LZFSE_DYLIB=tools/lzfse dylib; verbatim):
 - make test: `== 168 passed, fail=0` / AEADC-GREEN;
   leg7 `TOTAL PASS=50 FAIL=0` / ENC-GREEN; direct
   `TOTAL PASS=55 FAIL=0` / ENC-GREEN;
-  `LZRAVEN-PARITY-GREEN stream126 MATCH=114 BAD=12 corpus37 MATCH=20 BAD=17 (all as pinned)`
+  `LZRAVEN-PARITY-GREEN stream126 MATCH=114 BAD=12 corpus37 MATCH20/BAD17 (all as pinned)`
 - tests/c-battery.sh: CBATTERY-GREEN (1128 PASS)
 - tests/aea-battery.sh: PASS=213 FAIL=0
 - tests/test_cli.sh C mode: `== cells=146/146 fail=0 knowndiff=0 ==`
@@ -793,7 +793,7 @@ AEAD_PY=writer2 venv, LZFSE_DYLIB=tools/lzfse dylib; verbatim):
 - tests/test_lzraven.sh: LZRAVEN-GREEN gaps-documented=8
   (A24-29: labeled, header never-claimed-clean; exit contract FAIL-only preserved)
 - tests/test_lzraven_parity.sh: LZRAVEN-PARITY-GREEN stream126
-  MATCH=114 BAD=12 corpus37 MATCH=20 BAD=17 (all as pinned)
+  MATCH=114 BAD=12 corpus37 MATCH20/BAD17 (all as pinned)
 - tests/fuzz-smoke (make fuzz-smoke): FUZZ-SMOKE-GREEN incl.
   `REPLAY ok (all rows match pinned EXPECTED tables)` (asserted
   replay) and MAC-valid leg
@@ -801,3 +801,197 @@ AEAD_PY=writer2 venv, LZFSE_DYLIB=tools/lzfse dylib; verbatim):
 - tests/smoke.sh: SMOKE-GREEN
 - make -C src/c verify-tables: `verify-tables: generated files match regen`
   + `verify-tables: rgramc_tab.c literals match ../rgram.py` (rc0)
+
+## Perf-parity wave addendum (2026-12-14): lz4 identity+speed, lzraven restoration, encoder policy change
+
+Timing rule for this wave (all ratios below): same-machine
+interleaved ABAB/ABBA paired rusage cpu, median of per-pair
+ratios, load logged; pairs at load>10 are discarded for gate
+medians. No ratio below is a cross-machine ratio.
+
+### Policy change (owner decision 2026-12-14)
+
+Owner decision made 2026-12-14 in the lzmesh session, applied
+to this repo by this addendum: for encoders, compressed-byte
+identity to the oracle is DROPPED as a requirement. The hard
+constraints are now, on measured corpora:
+
+1. decompressed data is identical to the input (and to oracle
+   decompression of the same input);
+2. output compressed size <= oracle output size;
+3. oracle extract/decode roundtrip: Apple's tools extract or
+   decode our output back to the identical input.
+
+Archive structure, metadata, and error/refusal behavior remain
+oracle-identical; this change touches encoder compressed bytes
+only. AEA encryption remains salted and nondeterministic as
+before (prior status unchanged). Per-algorithm status under
+the new policy is listed at the end of this addendum; every
+figure in that list is cited to a lane report below. Where a
+lane report does not state a figure, this addendum says so
+instead of claiming it.
+
+### lz4: oracle parse fitted, then speed (fx69lz4sim, fx70lz4speed)
+
+Committed: fx69 single-slot fitted encoder merged at
+`1dab76d4`; fx70 REA-shaped loop at `f4ca21ff`, merged at
+`773d2f4f` (evidence: lane reports fx69lz4sim, fx70lz4speed).
+
+Fitted parameter table (summary; fx69lz4sim report:13-43):
+
+| parameter | fitted value |
+|---|---|
+| frame / sub-block | payload == `compression_encode_buffer(COMPRESSION_LZ4, block)`; sub-blocks 65536B; table+history carry across sub-blocks, reset per 4MiB block; last inserted sub pos = end-129 |
+| stored chunk | stored iff inner+4>=n |
+| end condition | match threshold n>=128; last matchstart rel = n-127; LIMB=n-121 in 16B ext steps; no ml cap |
+| window | dist<=65535 |
+| hash/table | Knuth32 `(w*2654435761)>>20` top12; 4096 buckets; width 4; ways=1; empty=miss (no phantom match) |
+| skip step | step=1 always |
+| insert rules | probed-miss put always; hit-put@gpos; p1=gpos+1 iff `(gpos-anchor)%5!=4` (gap%5==4 -> no p1 put); no mend-2/mend-1 puts; no lazy matching; immediate retest at mend; backward extension yes, bounded by anchor |
+| 5-block gate | blocks are [anchor+5k]; block entered iff blk_start < n-128 (anchor==0 allows ==n-128) |
+
+Identity evidence (fx69lz4sim report:46-55): python param
+model vs oracle 0/9000 small fuzz, 0/2300 adversarial, 0/200
+collision-pool, 0/24 big multi-sub; C driver vs oracle ladder
+60/60, fuzz 0/400; 100MiB corpora sha-equal both sides x7 reps;
+oracle extract + ours decode + `compression_decode_buffer`
+roundtrip verified. Speed follow-up on the fitted encoder
+still missed the gate (fx69lz4sim report:99-101: corpusC
+1.2351x, ext-heavy 1.1182x), which fx70 then closed without
+changing the parse (fx70lz4speed report:8-12: sequential
+unrolled probes in original order, qword backward/forward
+extension, NEON phase at ml>=44, inline emit cursor).
+
+Final lz4 speed (fx70lz4speed report:28-31): encoder-only
+ABBA 31r rusage paired median corpusC16 0.9422x (min 0.902,
+max 0.972, loadmax 4.98) and ext-heavy corpus16 0.8290x
+(min 0.727, max 0.966, loadmax 5.30); e2e t1 ABABx7 100MiB
+0.8512x (ratios 0.836..0.875), outputs byte-equal. Identity
+re-proved on the fast loop (fx70lz4speed report:33-35):
+driver fuzz200 0 diffs, ladder68 0 diffs, corpora cmp-equal,
+`test_lz4_c.sh` 8/8 vs oracle, `test_lz4_full.sh` OK=60 BAD=0;
+`make test` rc0 and `test_cli.sh` 146/146 (report:37).
+
+### lzraven: regression found, stage restored, commit rule (fx69ravprobe, fx70rav2)
+
+Committed: v4 checkpoint `6e94c97f`; final fx70 code
+`f2fac18b`, merged at `3415a6e7` (evidence: lane reports
+fx69ravprobe, fx70rav2).
+
+Regression (fx69ravprobe report:11): on the same rebuilt
+text1m bytes, f372 encoder cpu 2.716-3.794s vs 30b4 cpu
+0.297-0.325s, i.e. 8.4-12.8x slower with different bytes;
+scaling 64KiB 1.65x, 256KiB 3.9x, 1MiB 12.8x (superlinear).
+Lead mechanism named there: fx18 k=5-only prevk segment;
+gram2 k>=6 fell to a plain walk (`src/c/lzravenc.c:1301` at
+that base) and gram4 with bestl+1!=5 fell to a plain walk
+(`src/c/lzravenc.c:1170` at that base). Profile counts
+(report:22): gram2 plain fallback K6 592682 calls (57%) with
+620.5M plain steps per 1MiB; gram4 plain steps 224.5M per
+1MiB — fallback LARGE, so the lazy-reduction alternative was
+rejected and the exact stage segments were restored instead.
+
+Frozen-corpus numbers differ and are not interchangeable
+(fx69ravprobe report:4,8,13): the frozen perf7 corpus was
+deleted, so this wave rebuilt an equivalent corpus; on the
+frozen corpus the perf7j base measured text16m ours ~9.9s
+(9.918s) vs oracle 1.26s, while on the rebuilt corpus the
+f372 encoder exceeded 120s (bench timeout) on text16m. The
+8.4-12.8x regression figure above is same-bytes rebuilt-corpus
+only; the frozen-corpus figure is the ~9.9s base measurement.
+Both are stated here so neither is silently substituted.
+
+Backend replay PASS (fx69ravprobe report:19): oracle tokens
+from a scratch token decoder replayed through the untouched
+scratch backend reproduced oracle streams byte-identically
+on text5000/struct5000/zero5000/text65536 — the text
+divergence is parse (token choice) only, not backend grammar.
+
+Stage restoration + commit rule (fx69ravprobe report:29-33):
+exact prevk/headsK stage segments k=6..10 restored (gram4
+escalation k=5..10, gram2 k>=6 segment stage), byte-identical
+to the f372 base on the checked cells; text1m 2.72s->0.215s,
+text4m 34.8s->1.055s, text16m >120s(timeout)->5.40s. Commit
+rule N=64 measured (report:20,24): oracle truncation rate
+is >0 for match len<64 (7-46% by bucket) and exactly 0 for
+len>=64 on both text4m and text16m, with the boundary
+observed at len 56-62 vs zero at >=64 — hence N=64; interior
+insertion is kept (oracle inserts inside committed matches,
+report:25), with a >=8-byte-token veto (report:31) that
+preserved the src3 cells. fx70 then cut the restored stage
+with exact latest maps k=5..10, a veto bitset, mlen
+start-at-k, gram2-skip when glen4>=10, NEON sym16, rep-memo
+cache4, and epoch-tagged maps (fx70rav2 report:9-18,21-38);
+every adopted cut was cmp-equal to v4 except the documented
+gram2-skip effect on natural text (report:25: text16m token
+identity vs oracle 0.7187 -> 0.7218, golden117 unchanged).
+
+Final lzraven ratios (fx70rav2 report:42-43): final rerun
+aa (archive t1, ABAB paired rusage, median of per-pair
+ratios) 1.086x (2.613s/2.395s, 5 pairs, load 5.8-6.9); raw
+1.026x (3.465s/3.368s, 3 pairs). Earlier final-code runs
+straddle the <=1.10x target: L7 aa 1.110x, L8 aa 1.136x
+(report:42), and the <=1.25x land gate was met in every
+final-code run, 1.086-1.136x (report:43). Parent spotcheck,
+stated honestly alongside: median 1.152x at load 12 over
+3 pairs — this figure is applied here from the parent
+spotcheck record for this wave, is not stated in the four
+lane reports cited above (grep-verified absent by fx71docs),
+and at load 12 it sits above the load>10 gate-median rule,
+so it is reported as a load-skewed spotcheck, not folded
+into any gate median. Both numbers stand: lane final rerun
+1.086x (load 5.8-6.9, 5p) and parent spotcheck 1.152
+(load 12, 3p) — the ratio is load-sensitive across runs.
+
+Parity re-pin flip (fx70rav2 report:44-45): stream
+text-1048576 BAD->MATCH is the sole parity flip (pre-approved;
+oracle sha `cb6391a60004` == final stream bytes), so
+PIN_STREAM moved 12/114 -> 11/115 (stream126
+MATCH115/BAD11); corpus37 stayed MATCH20/BAD17 exactly pinned, no
+MATCH->BAD anywhere. Vs the f372 base exactly the fx69 four
+cells changed, identity non-decreasing (report:45;
+fx69ravprobe report:40-43): src4_300k, src4_600k, src5_300k
+-> oracle-exact token identity 1.0000; text-1048576 ->
+0.9994. Closed classes: `test_lzraven_c` GREEN gaps=0
+(report:44). Roundtrip (report:46): oracle `aa` extract of
+the final text16m archive == input and oracle
+`compression_tool` decode of the final raw == input.
+Batteries (report:47): `make test` rc0 (incl.
+LZRAVEN-PARITY-GREEN stream126 MATCH115/BAD11, corpus37
+MATCH20/BAD17), `test_cli` 146/146, c-battery GREEN.
+Retained cost, stated plainly (report:48): workspace charge
+grew, ws4m 344606788 -> 420104260 and ws16m 1049249860 ->
+1426737220 (8 latest tables, honest accounting).
+
+### Per-algorithm status under the new policy (evidence-backed)
+
+- lz4: compressed bytes byte-identical to oracle AND faster
+  than oracle (0.9422x census-like enc, 0.8290x ext-heavy
+  enc, 0.8512x e2e; fx70lz4speed report:29-31). Size <=
+  oracle holds with equality; oracle roundtrip is part of
+  the identity evidence (fx69lz4sim report:54-55).
+- lzraven: closed-class MATCH cells byte-identical
+  (corpus37 MATCH20/BAD17 pinned, no MATCH->BAD; fx70rav2
+  report:44-45) and `test_lzraven_c` GREEN gaps=0; the
+  pinned BAD cells (stream BAD=11, corpus BAD=17) and
+  natural text are token-divergent by design under the new
+  policy — natural-text text16m token identity vs oracle
+  0.7218 (report:25), decompressed-identical and
+  oracle-roundtrip-proven (report:46). The lane reports do
+  not state a natural-text compressed-size-vs-oracle figure;
+  none is claimed here.
+- lzfse, zlib, lzma, lzbitmap, raw: unchanged prior status
+  from the sections above; this wave changed no encoder
+  claim for these algorithms (fx70lz4speed territory was
+  `src/c/lz4c.c` only, report:4; fx70rav2 territory was
+  `src/c/lzravenc.c/.h` plus the parity re-pin, report:51).
+  Prior carries still stand as written above (e.g. lzbitmap
+  refusal classes; dirtree-lzfse header bytes with
+  lists/content identical).
+- AEA: salted (nondeterministic like Apple's) — unchanged
+  (see Compatibility notes in README.md).
+
+Rerun for this addendum's figures: the four lane reports
+(fx69lz4sim, fx70lz4speed, fx69ravprobe, fx70rav2 under
+`perf1/*/tmp-api-tmp/report.md`) plus the batteries named
+in each gate paragraph above.
