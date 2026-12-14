@@ -1,5 +1,8 @@
 #!/bin/sh
-# test_lz4_c.sh: committed C-parity test (py lz4enc vs unified C aar-encode).
+# test_lz4_c.sh: committed C-parity test (oracle aa vs unified C aar-encode).
+# fx69 flip: py lz4enc reference retired (py mirror is -3.7% divergent from
+# oracle by construction, 5-slot matcher; C now oracle-identical per
+# encode_buffer probes) -- oracle=/usr/bin/aa is the ground truth.
 # usage: sh tests/test_lz4_c.sh <beddir> ; needs CLI=path or default WS build.
 # PASS iff every pin encodes byte-identical under py and C (diff empty).
 #
@@ -20,7 +23,7 @@ ncells=0
 for d in "$BED"/in/*; do
   [ -d "$d" ] || continue; ncells=$((ncells+1)) # A24-18 count cells
   n=$(basename "$d")
-  python3 "$HERE/src/lz4enc.py" "$d" "$TMPD/$n.py.aar" || { echo "FAIL $n py-exit=$?"; fail=1; continue; }
+  "${ORACLE:-/usr/bin/aa}" archive -a lz4 -t 1 -d "$d" -o "$TMPD/$n.py.aar" 2>/dev/null || { echo "FAIL $n py-exit=$?"; fail=1; continue; }
   "$CLI" aar-encode --alg lz4 "$d" "$TMPD/$n.c.aar" || { echo "FAIL $n c-exit=$?"; fail=1; continue; }
   if cmp -s "$TMPD/$n.py.aar" "$TMPD/$n.c.aar"; then
     echo "PASS $n py==C bytes=$(stat -f%z "$TMPD/$n.py.aar" 2>/dev/null || stat -c%s "$TMPD/$n.py.aar")"

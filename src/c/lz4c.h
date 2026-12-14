@@ -1,7 +1,7 @@
 /* lz4 (pbz4) encoder. C port of ../lz4enc.py (V0+K+A33).
  * Derived black-box from /usr/bin/aa I/O only.
  * Hash fn abstracted (LZ4_BKT_KEY) for A-33 swap when true
- * bucket-hash formula lands; current = H12>>1 (shift). */
+ * bucket-hash formula lands; current = Knuth32 top12 (fitted P3). */
 #ifndef AAE_LZ4C_H
 #define AAE_LZ4C_H
 #include <stddef.h>
@@ -9,9 +9,8 @@
 #include <string.h>
 
 #define LZ4_CHUNK 65536u
-#define LZ4_NEVER_K 127u
-#define LZ4_BUCKETS 2048u
-#define LZ4_SLOTS 5u
+#define LZ4_NEVER_K 128u
+#define LZ4_BUCKETS 4096u
 #define LZ4_K 2654435761u
 
 /* gram key: 4 bytes at p assembled LE once (memcpy-assemble). */
@@ -27,7 +26,7 @@ static inline uint32_t LZ4_KEY(const uint8_t *p) {
 
 /* bucket hash of an assembled gram key. */
 static inline uint32_t LZ4_BKT_KEY(uint32_t v) {
-    return (uint32_t)(((v * LZ4_K) >> 20) >> 1);
+    return (uint32_t)(((v * LZ4_K) >> 20) & 4095u);
 }
 
 /* one 64KB-chunk code result (caller frees via lz4_free_chunks).
