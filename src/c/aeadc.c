@@ -6,6 +6,7 @@
 #include <CommonCrypto/CommonHMAC.h>
 #include <compression.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -31,6 +32,10 @@
 /* D2: oracle flushes validated plaintext in 256KiB quanta; on a
  * later failure only complete quanta have been emitted. */
 #define AEAD_FLUSH_Q (256u * 1024u)
+/* fx54 (r37io8 #5): padding-auth failure after all segments validated
+ * emits the FULL original when orig is below this bound (oracle probe:
+ * 65535 full, 65536 -> quantum floor); at/above it the floor applies. */
+#define AEAD_PAD_SMALL_EMIT (64u * 1024u)
 #define AEAD_KEY_MAX 80
 #define AEAD_SIG_MAX 160
 #define AEAD_SLOT_BUDGET (8u << 20)
@@ -2528,7 +2533,8 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
                            const aead_dec_opt *o, buf *obuf, uint8_t *padkey,
                            const uint8_t *nmac, uint64_t orig, uint64_t arc,
                            uint32_t segbs,
-                           uint8_t **out, size_t *out_len, cur *c) {
+                           uint8_t **out, size_t *out_len, cur *c,
+                           int *padfail_out) {
             /* Segments run in parallel only after the cluster header
              * tag verified above (no plaintext released before it,
              * as serial). Only segments up to the first cumulative
@@ -2636,8 +2642,11 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
                     if (ct_ne(m, nmac, 32)) failed = 1;
                 }
                 if (failed) {
-                    err_set_tls(failed == 2 ? "Decryption failed"
-                                            : "padding auth failed");
+                    /* fx54 (r37io8 #5): pad-mismatch stanza aligns to
+                     * oracle "Decryption failed"; padfail flag drives
+                     * the emit-length rule in dec_prefix_handoff. */
+                    *padfail_out = 1;
+                    err_set_tls("Decryption failed");
                     free(offs); free(trunc); free(plains);
                     free(plainls); free(fcodes); free(errs);
                     free(sh); return -1;
@@ -2676,12 +2685,17 @@ static int dec_segment_run(const uint8_t *blob, size_t blen, uint8_t *sh,
  * in-order plaintext count maintained by the cluster loop. */
 static int dec_prefix_handoff(buf *obuf, const aead_dec_opt *o,
                               uint64_t orig, uint8_t **out,
-                              size_t *out_len) {
+                              size_t *out_len, int padfail) {
     if (o->has_range_off || o->has_range_size) {
         bfree(obuf); *out = NULL; *out_len = 0; return -1;
     }
     uint64_t v = orig < obuf->n ? orig : obuf->n;
-    size_t len = (size_t)(v / AEAD_FLUSH_Q * AEAD_FLUSH_Q);
+    /* fx54 (r37io8 #5): padding-auth/truncated-pad failure after all
+     * segments validated emits full orig below AEAD_PAD_SMALL_EMIT,
+     * else the quantum floor (same rule as sdec_clusters). */
+    size_t len = (padfail && orig < AEAD_PAD_SMALL_EMIT)
+        ? (size_t)v
+        : (size_t)(v / AEAD_FLUSH_Q * AEAD_FLUSH_Q);
     if (!obuf->p || len == 0) {
         bfree(obuf); *out = NULL; *out_len = 0; return -1;
     }
@@ -2708,20 +2722,21 @@ static int dec_clusters(const uint8_t *blob, size_t blen, cur c, KD kd,
         uint8_t prkck[32];
         int rc = dec_cluster_header(&c, kd, ci, segper, shsz, cmac, &obuf,
                                     &sh, &nmac, &sms, prkck);
-        if (rc) return dec_prefix_handoff(&obuf, o, orig, out, out_len);
+        if (rc) return dec_prefix_handoff(&obuf, o, orig, out, out_len, 0);
         if (segper) {
+            int padfail = 0;
             rc = dec_segment_run(blob, blen, sh, shsz, segper, sms, prkck, kd,
                                  comp, ckalg, o, &obuf, padkey, nmac, orig, arc,
-                                 segbs, out, out_len, &c);
+                                 segbs, out, out_len, &c, &padfail);
             if (rc == 0) return 0;
             if (rc != 1)
-                return dec_prefix_handoff(&obuf, o, orig, out, out_len);
+                return dec_prefix_handoff(&obuf, o, orig, out, out_len, padfail);
         }
         free(sh);
         cmac = nmac; ci++;
         if (ci > AEAD_MAX_CLUSTERS) {
             fail("truncated archive");
-            return dec_prefix_handoff(&obuf, o, orig, out, out_len);
+            return dec_prefix_handoff(&obuf, o, orig, out, out_len, 0);
         }
     }
     return -1; /* unreachable: loop exits only via returns above */
@@ -2761,7 +2776,7 @@ int aead_decrypt(const uint8_t *blob, size_t blen, const aead_dec_opt *o,
             /* HMAC(padkey, blob[pe:arc]) == cmac */
             hmac_sha256(padkey, 32, blob + prologue_end,
                         arc - prologue_end, m);
-            if (ct_ne(m, cmac, 32)) return fail("padding auth failed");
+            if (ct_ne(m, cmac, 32)) return fail("Decryption failed"); /* fx54 #5 stanza */
         }
         /* A5-18: empty plaintext -- slice over fl=0 yields 0 bytes
          * (mirrors streaming s_decrypt orig==0 empty output). */
@@ -4542,6 +4557,13 @@ static size_t segwin_slots_for(size_t bs, int nnt) {
  * symlink, and not the input file itself; non-regular input falls
  * back to the whole-buffer path so its messages stay identical. */
 static char *dir_of(const char *path);
+/* fx54 (r37io8 #1): stat-based same-file test (follows links, so
+ * same-path/./X/hardlink/symlink spellings all alias). */
+static int same_file_path(const char *a, const char *b) {
+    struct stat sa, sb;
+    return stat(a, &sa) == 0 && stat(b, &sb) == 0 &&
+           sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
 static int stream_eligible(const char *in, const char *outp) {
     struct stat so;
     int have_out = 0;
@@ -4640,19 +4662,86 @@ static FILE *open_out_direct(const char *outp) {
     (void)setvbuf(f, NULL, _IOFBF, 1 << 20);
     return f;
 }
-/* A7-07: rename replaces the destination inode (fresh temp mode
- * 0666&~umask), discarding an existing output's mode -- unlike the
- * whole-buffer fopen("wb") write-through path, which preserves it
- * (e.g. a 0600 output silently widened to 0644). Copy the existing
- * regular output's mode onto the closed temp before rename.
- * Best-effort: any failure keeps the temp mode. */
-static void preserve_out_mode(const char *templ_path, const char *outp) {
+/* fx54 (r37io8 #2/#3): oracle encrypt dest always lands mode 0600
+ * via temp+rename -- an existing dest's mode is NOT preserved (the
+ * old A7-07 preserve_out_mode is replaced by an explicit 0600).
+ * Oracle probed shapes: symlink dest replaced (target untouched),
+ * hardlink alias name replaced (other link intact), dangling-symlink
+ * target never created, same-path dest is a fresh inode, FIFO dest
+ * replaced, and a DIRECTORY dest is removed recursively then
+ * replaced by the regular output (trailing-slash dest rc1 intact). */
+static int rm_rf_path(const char *path) {
     struct stat st;
-    if (stat(outp, &st) != 0 || !S_ISREG(st.st_mode)) return;
-    FILE *f = fopen(templ_path, "r+b");
-    if (!f) return;
-    (void)fchmod(fileno(f), st.st_mode & 07777);
-    fclose(f);
+    if (lstat(path, &st) != 0) return -1;
+    if (!S_ISDIR(st.st_mode)) return unlink(path);
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    int rc = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        size_t n = strlen(path) + 1 + strlen(e->d_name) + 1;
+        char *child = malloc(n);
+        if (!child) { rc = -1; break; }
+        snprintf(child, n, "%s/%s", path, e->d_name);
+        if (rm_rf_path(child) != 0) rc = -1;
+        free(child);
+        if (rc) break;
+    }
+    closedir(d);
+    if (rc) return -1;
+    return rmdir(path);
+}
+/* Remove dest iff it is a real directory (no trailing slash: oracle
+ * rc1-intact there). Symlinks are left for rename to replace. */
+static int rm_dest_dir(const char *outp) {
+    struct stat st;
+    size_t n = strlen(outp);
+    if (n && outp[n - 1] == '/') return 0;
+    /* Never recursively remove "."/".."/"/"-style dests (rename
+     * then fails rc1 with the dest intact, oracle-shaped). */
+    {
+        const char *s = strrchr(outp, '/');
+        const char *comp = s ? s + 1 : outp;
+        if (!strcmp(comp, ".") || !strcmp(comp, "..") || !*comp) return 0;
+    }
+    if (lstat(outp, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    return rm_rf_path(outp);
+}
+static int chmod0600_path(const char *p) {
+    FILE *f = fopen(p, "r+b");
+    if (!f) return -1;
+    int rc = fchmod(fileno(f), 0600);
+    if (fclose(f) != 0) rc = -1;
+    return rc;
+}
+/* Whole-buffer encrypt write (fx54 #2/#3): temp in dest dir, mode
+ * 0600, rename over dest (oracle shape at every size). Callers keep
+ * the input fully read before this runs, so in==out is safe. */
+static int write_enc_file(const char *path, const uint8_t *d, size_t n) {
+    char *dir = dir_of(path);
+    if (!dir) return fail("out of memory");
+    char *tp = NULL;
+    FILE *f = mk_temp(dir, ".aae-out-", &tp, 0);
+    free(dir);
+    if (!f) return fail("cannot open %s", path);
+    int bad = n > 0 && fwrite(d, 1, n, f) != n;
+    if (!bad && fchmod(fileno(f), 0600)) bad = 1;
+    if (fclose(f) != 0) bad = 1;
+    if (bad) {
+        unlink(tp); free(tp);
+        return fail("cannot write %s", path);
+    }
+    if (rm_dest_dir(path)) {
+        unlink(tp); free(tp);
+        return fail("cannot write %s", path);
+    }
+    if (rename(tp, path)) {
+        unlink(tp); free(tp);
+        return fail("cannot write %s", path);
+    }
+    free(tp);
+    return 0;
 }
 /* RAM-minimization stdin acquisition. Seekable redirected
  * stdin (S_ISREG fd 0) is treated as a regular file input via a
@@ -5496,7 +5585,11 @@ static int senc_second(uint64_t data_len, uint64_t arc, size_t bs,
         outf = NULL;
         if (bad) { fail("cannot write %s", outp); goto senc_out; }
     }
-    preserve_out_mode(outpath_t, outp); /* A7-07 */
+    /* fx54 (r37io8 #3): oracle enc dest is always 0600 (no preserve);
+     * fx54 (#2): a directory dest is removed before rename. */
+    if (chmod0600_path(outpath_t) || rm_dest_dir(outp)) {
+        fail("cannot write %s", outp); goto senc_out;
+    }
     if (rename(outpath_t, outp)) {
         fail("cannot write %s", outp); goto senc_out;
     }
@@ -6109,12 +6202,15 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
 /* D2: truncate outf to the whole-quantum floor of the validated
  * in-order plaintext count (fflush first so buffered writes cannot
  * resurrect truncated bytes). No-range only; caller gates range. */
-static int sdec_trunc_to_quantum(FILE *outf, uint64_t validated) {
-    uint64_t t = validated / AEAD_FLUSH_Q * AEAD_FLUSH_Q;
+static int sdec_trunc_to_len(FILE *outf, uint64_t t) {
     if (fflush(outf)) return -1;
     if (ftruncate(fileno(outf), (off_t)t)) return -1;
     if (fseek(outf, (long)t, SEEK_SET)) return -1;
     return 0;
+}
+static int sdec_trunc_to_quantum(FILE *outf, uint64_t validated) {
+    return sdec_trunc_to_len(outf,
+                             validated / AEAD_FLUSH_Q * AEAD_FLUSH_Q);
 }
 
 static int sdec_clusters(FILE *blobf, const char *outp,
@@ -6176,10 +6272,16 @@ static int sdec_clusters(FILE *blobf, const char *outp,
                         : check_pad_auth(blobf, segpos, arc - segpos,
                                           padkey, nmacb) ? 1 : 0;
                     if (pad_bad) {
-                        fail(pad_bad == 2 ? "Decryption failed"
-                                          : "padding auth failed");
+                        /* fx54 (r37io8 #5): oracle stanza is
+                         * "Decryption failed" for both pad classes;
+                         * emit full orig below the small bound, else
+                         * the quantum floor (whole-buffer twin). */
+                        uint64_t emit_len = orig < AEAD_PAD_SMALL_EMIT
+                            ? orig
+                            : total_plain / AEAD_FLUSH_Q * AEAD_FLUSH_Q;
+                        fail("Decryption failed");
                         if (!has_range &&
-                            sdec_trunc_to_quantum(outf, total_plain) == 0)
+                            sdec_trunc_to_len(outf, emit_len) == 0)
                             prefix_ok = 1;
                         goto sdec_out;
                     }
@@ -6272,7 +6374,7 @@ static int s_decrypt(FILE *blobf, const char *inname, const char *outp,
             if (blen < arc) { fail("Decryption failed"); goto sdec_out; } /* D2 */
             if (check_pad_auth(blobf, prologue_end,
                                arc - prologue_end, padkey, cmac_cur)) {
-                fail("padding auth failed"); goto sdec_out;
+                fail("Decryption failed"); goto sdec_out; /* fx54 #5 stanza */
             }
         }
         /* fx49: empty plaintext -- the dest fd (already O_TRUNC 0B)
@@ -6419,6 +6521,17 @@ static int acquire_input(const char *in, const char *outp, FILE **inf,
             }
         }
         return 0;
+    }
+    /* fx54 (r37io8 #1): decrypt in==out alias REFUSED with the input
+     * intact (dec_sniff==1 marks the decrypt caller; encrypt passes
+     * 0 and keeps whole-buffer acquire + temp+rename write, oracle
+     * rc0 shape). Stanza: existing dec-fail text "Decryption failed"
+     * (documented divergence: oracle truncates the input to 0B rc1;
+     * ours refuses rc1 leaving the input byte-intact). Fires before
+     * any dest creation/truncation in do_decrypt. */
+    if (dec_sniff && outp && same_file_path(in, outp)) {
+        fail("Decryption failed");
+        return 1;
     }
     if (stream_eligible(in, outp)) {
         *inf = open_input_stream(in);
@@ -6896,7 +7009,10 @@ static int do_encrypt(int argc, char **argv) {
             if (!data) { fail("out of memory"); goto efin; }
         }
         if (aead_encrypt(data, dl, &o, &b, &bl)) goto efin;
-        int wr = outp ? write_all(outp, b, bl) : write_all(NULL, b, bl);
+        /* fx54 (r37io8 #2/#3): file dest via temp+rename 0600
+         * (oracle shape); stdout keeps write_all. Input is fully
+         * in RAM here, so in==out rename is safe (oracle rc0). */
+        int wr = outp ? write_enc_file(outp, b, bl) : write_all(NULL, b, bl);
         free(b);
         if (wr) goto efin;
     }
