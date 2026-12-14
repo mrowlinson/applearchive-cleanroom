@@ -203,6 +203,21 @@ ex() { # $1=tag $2=want-exit $3=want-msg-or-empty rest=args($CLI aeadc ...)
   _out=$("$CLI" aeadc "$@" 2>&1); _rc=$?
   if [ $_rc -eq "$_want" ] && [ -n "$_out" ] && { [ -z "$_msg" ] || echo "$_out" | grep -qF -e "$_msg"; }; then ok "$_tag"; else bad "$_tag(rc=$_rc out=$_out)"; fi # fx16pw: -e for dash-leading oracle texts
 }
+ex0() { # $1=tag $2=want-msg-or-empty rest=args($CLI aeadc ... -o OUT)
+  # fx47 C3' (r32gates6): fx41-class reject -- the -o target is rm'd BEFORE
+  # the run and must exist EMPTY after (oracle creates 0B at stream
+  # creation, src/c/aeadc.c:6519 contract). Was gate-blind: delete-o and
+  # 1B-o mutants passed ex() (r32 c3-mutants). Validation-first classes
+  # (encrypt-side syntax: bad profile/nokey/kv-bare...) create NO -o and
+  # stay on ex() above -- probed absent, never 0B-asserted.
+  _tag=$1; _msg=$2; shift 2
+  _tgt=""; _po=""
+  for _a in "$@"; do if [ "$_po" = "-o" ]; then _tgt=$_a; fi; _po=$_a; done
+  [ -n "$_tgt" ] || { bad "$_tag(no-o-arg)"; return; }
+  rm -f "$_tgt"
+  _out=$("$CLI" aeadc "$@" 2>&1); _rc=$?
+  if [ $_rc -eq 1 ] && [ -n "$_out" ] && { [ -z "$_msg" ] || echo "$_out" | grep -qF -e "$_msg"; } && [ -f "$_tgt" ] && [ ! -s "$_tgt" ]; then ok "$_tag"; else bad "$_tag(rc=$_rc out=$_out tgt=$_tgt)"; fi
+}
 ex err-bad-profile 1 "bad profile" encrypt --profile 9 --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 # bed Q3: ALL invalid profile forms -> rc1 bad profile (no rc2 split)
 ex err-prof-space 1 "bad profile" encrypt --profile ' ' --key "$WORK/key32.bin" -i "$WORK/msg.txt" -o "$WORK/x.aea"
@@ -229,16 +244,18 @@ ex err-rec384 1 "recipient_pub invalid" encrypt --profile 3 --recipient-pub "$WO
 ex err-sign384 1 "sign_priv invalid" encrypt --profile 2 --key "$WORK/key32.bin" --sign-priv "$WORK/ec384-priv.pem" -i "$WORK/msg.txt" -o "$WORK/x.aea"
 # decrypt-side rejects on C blobs
 "$CLI" aeadc encrypt --profile 5 --password "$PW" -a none -i "$WORK/msg.txt" -o "$WORK/e5.aea" 2>/dev/null || bad e5-enc # A22-44 enc rc checked before err cells cascade
-ex err-wrongpw 1 "Failed to unlock container" decrypt --password 'wrong-password-000000' -i "$WORK/e5.aea" -o "$WORK/x.out"
+ex0 err-wrongpw "Failed to unlock container" decrypt --password 'wrong-password-000000' -i "$WORK/e5.aea" -o "$WORK/x.out" # fx47 ex0: probe-proven 0B-create
 head -c 8 "$WORK/e5.aea" > "$WORK/trunc8.aea"
-ex err-trunc8 1 "Context creation failed" decrypt --password "$PW" -i "$WORK/trunc8.aea" -o "$WORK/x.out"
+ex0 err-trunc8 "Context creation failed" decrypt --password "$PW" -i "$WORK/trunc8.aea" -o "$WORK/x.out" # fx47 ex0 (fx41 family)
 cp "$WORK/e5.aea" "$WORK/prof7.aea"; flipbyte "$WORK/prof7.aea" 4
-ex err-profile7 1 "Context creation failed" decrypt --password "$PW" -i "$WORK/prof7.aea" -o "$WORK/x.out"
+ex0 err-profile7 "Context creation failed" decrypt --password "$PW" -i "$WORK/prof7.aea" -o "$WORK/x.out" # fx47 ex0 (fx41 family)
 cp "$WORK/e5.aea" "$WORK/mag.aea"; flipbyte "$WORK/mag.aea" 0
-ex err-badmagic 1 "Context creation failed" decrypt --password "$PW" -i "$WORK/mag.aea" -o "$WORK/x.out"
-ex err-no-creds 1 "-password or -password-value is required" decrypt -i "$WORK/e5.aea" -o "$WORK/x.out"
-ex err-wrong-credtype 1 "-key or -key-value is required" decrypt --password "$PW" -i "$WORK/p1-c.aea" -o "$WORK/x.out"
-ex err-p5-keyextra 1 "-password or -password-value is required" decrypt --key "$WORK/key32.bin" -i "$WORK/e5.aea" -o "$WORK/x.out"
+ex0 err-badmagic "Context creation failed" decrypt --password "$PW" -i "$WORK/mag.aea" -o "$WORK/x.out" # fx47 ex0 (fx41 family)
+cp "$WORK/e5.aea" "$WORK/authcap.aea"; printf '\001\000\000\004' | dd of="$WORK/authcap.aea" bs=1 seek=8 conv=notrunc 2>/dev/null # auth_sz=67108865 > cap 67108864 (fx41 family, new cell fx47)
+ex0 err-authcap "Context creation failed" decrypt --password "$PW" -i "$WORK/authcap.aea" -o "$WORK/x.out"
+ex0 err-no-creds "-password or -password-value is required" decrypt -i "$WORK/e5.aea" -o "$WORK/x.out" # fx47 ex0 (fx41 family)
+ex0 err-wrong-credtype "-key or -key-value is required" decrypt --password "$PW" -i "$WORK/p1-c.aea" -o "$WORK/x.out" # fx47 ex0: probe-proven 0B-create
+ex0 err-p5-keyextra "-password or -password-value is required" decrypt --key "$WORK/key32.bin" -i "$WORK/e5.aea" -o "$WORK/x.out" # fx47 ex0: probe-proven 0B-create
 cp "$WORK/e5.aea" "$WORK/sstr4.aea"; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7; flipbyte "$WORK/sstr4.aea" 7 # A22-45 x4 same byte cycles strength 0->4 (invalid set 0..3, proto default 0); intent is +4 mod 256
 # fx23pw2 Fix2 (r20pw F5 defect3): sstr=4 oracle = rc1 "Failed to unlock
 # container" (+ tail Error 0xde0d0000 Invalid hardness parameter), all
@@ -250,7 +267,7 @@ cp "$WORK/e5.aea" "$WORK/sstrok.aea"
 # unsigned p0 (oracle makes it with -sign-pub encrypt): both must reject
 "$AEA" encrypt -profile 0 -sign-pub "$WORK/ec-pub.pem" -a none -i "$WORK/msg.txt" -o "$WORK/p0u.aea" 2>/dev/null || bad unsigned-setup
 "$AEA" decrypt -sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/x.out" 2>/dev/null && bad unsigned-ora || ok unsigned-ora
-ex err-unsigned 1 "" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/x.out"
+ex0 err-unsigned "" decrypt --sign-pub "$WORK/ec-pub.pem" -i "$WORK/p0u.aea" -o "$WORK/x.out" # fx47 ex0: probe-proven 0B-create
 # id + id-auth
 "$CLI" aeadc id -i "$WORK/p1-c.aea" > "$WORK/id1.out" 2>/dev/null && grep -qE '^[0-9a-f]{64}$' "$WORK/id1.out" && ok id || bad id
 "$AEA" id -i "$WORK/p1-c.aea" > "$WORK/id1o.out" 2>/dev/null && cmp -s "$WORK/id1.out" "$WORK/id1o.out" && ok id-ora || bad id-ora
@@ -272,8 +289,8 @@ for rs in "10 20" "0 100" "100000 5000"; do
 done
 # bed Q3: range-offset invalid -> rc1 'Decryption' (+warn) with 0B out;
 # range-size garbage/sentinel -> rc0 full out (+warn on garbage-suffix)
-ex err-rangeoff-neg 1 "Decryption" decrypt --key "$WORK/key32.bin" --range-offset '-1' -i "$WORK/rng.aea" -o "$WORK/x.out"
-ex err-rangeoff-4x 1 "invalid size: 4xDecryption" decrypt --key "$WORK/key32.bin" --range-offset '4x' -i "$WORK/rng.aea" -o "$WORK/x.out"
+ex0 err-rangeoff-neg "Decryption" decrypt --key "$WORK/key32.bin" --range-offset '-1' -i "$WORK/rng.aea" -o "$WORK/x.out" # fx47 ex0: probe-proven 0B-create
+ex0 err-rangeoff-4x "invalid size: 4xDecryption" decrypt --key "$WORK/key32.bin" --range-offset '4x' -i "$WORK/rng.aea" -o "$WORK/x.out" # fx47 ex0: probe-proven 0B-create
 rm -f "$WORK/rgoff.out"
 "$CLI" aeadc decrypt --key "$WORK/key32.bin" --range-offset ' ' -i "$WORK/rng.aea" -o "$WORK/rgoff.out" 2>/dev/null; _rc=$?
 if [ $_rc -eq 1 ] && [ -f "$WORK/rgoff.out" ] && [ ! -s "$WORK/rgoff.out" ]; then ok rangeoff-space-0b; else bad rangeoff-space-0b; fi

@@ -51,6 +51,17 @@ errpair_run() { # listfile: run argv from file (one arg per line)
   while IFS= read -r _x || [ -n "$_x" ]; do set -- "$@" "$_x"; done < "$_f"
   timedrun "$@" # fx36 F3: both errpair sides timed (rc124 != exact rc1 => bad)
 }
+ep_has_outbin() { # $1=listfile: 1 iff argv carries `-o $WORK/out.bin`
+  _eo=0; _ep=""
+  while IFS= read -r _ex || [ -n "$_ex" ]; do
+    if [ "$_ep" = "-o" ] && [ "$_ex" = "$WORK/out.bin" ]; then _eo=1; fi
+    _ep=$_ex
+  done < "$1"
+  [ "$_eo" -eq 1 ]
+}
+ep_size() { # out.bin size after a leg: byte count, or "absent"
+  if [ -f "$WORK/out.bin" ]; then wc -c < "$WORK/out.bin" | tr -d ' '; else echo absent; fi
+}
 errpair() { # tag ora-args... -- pro-args...
   _t=$1; shift; _s=ora
   : > "$WORK/.ep-ora"; : > "$WORK/.ep-pro"
@@ -58,9 +69,25 @@ errpair() { # tag ora-args... -- pro-args...
     if [ "$_a" = "--" ]; then _s=pro; continue; fi
     printf '%s\n' "$_a" >> "$WORK/.ep-$_s"
   done
-  errpair_run "$WORK/.ep-ora" 2>/dev/null; _ora=$?
-  errpair_run "$WORK/.ep-pro" 2>/dev/null; _pro=$?
-  if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ]; then ok "$_t"; else bad "$_t(ora=$_ora pro=$_pro)"; fi # A24-3 exact reject-code parity (was boolean nonzero)
+  # fx47 C3' (r32gates6): legs naming -o $WORK/out.bin get out.bin rm'd
+  # before EACH leg and must exist EMPTY after (fx41 early-reject
+  # contract; was rc-only, delete-o/1B-o mutants passed). Excluded
+  # (rc-only, as before): no-`-o` legs (err-id-*), -o /dev/null leg
+  # (err-devnull-segf), pad-END-verify classes (err-pad-short*,
+  # err-pad-flip*, err-padflip-*: oracle streams plaintext then pad
+  # check fails at end -- probed ora_sz=57/pro_sz=0, a pre-existing
+  # size divergence outside fx41; asserting 0B there would false-RED),
+  # and err-mc2-c1seg/c1end (validated-prefix plaintext stays in -o).
+  _sz=skip
+  case "$_t" in
+    err-pad-short*|err-pad-flip*|err-padflip-*|err-mc2-c1seg|err-mc2-c1end) ;;
+    *) if ep_has_outbin "$WORK/.ep-ora" && ep_has_outbin "$WORK/.ep-pro"; then _sz=outbin; fi ;;
+  esac
+  rm -f "$WORK/out.bin"
+  errpair_run "$WORK/.ep-ora" 2>/dev/null; _ora=$?; _osz=$(ep_size)
+  rm -f "$WORK/out.bin"
+  errpair_run "$WORK/.ep-pro" 2>/dev/null; _pro=$?; _psz=$(ep_size)
+  if [ "$_ora" -eq 1 ] && [ "$_pro" -eq 1 ] && { [ "$_sz" = skip ] || { [ "$_osz" = 0 ] && [ "$_psz" = 0 ]; }; }; then ok "$_t"; else bad "$_t(ora=$_ora pro=$_pro osz=$_osz psz=$_psz)"; fi # A24-3 exact reject-code parity (was boolean nonzero); fx47 size0 assert
 }
 setup() { # tag cmd... : setup-leg assert; harness-error (exit 2) naming the leg (CL-28)
   _t=$1; shift
