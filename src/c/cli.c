@@ -1169,6 +1169,7 @@ typedef struct {
     size_t outlen, outcap;
     int live;
     int oom;
+    int wfail; /* fx46 D4: stdout write failed (oracle rc0 silent) */
     /* JSON mode (--list-format json); off in text mode. */
     int json;
     JEnt *je;
@@ -1441,14 +1442,14 @@ static void lp_emit_json(ListParse *lp) {
         field++;
     }
     jb_puts(lp, "  }");
-    if (lp->oom)
+    if (lp->oom || lp->wfail)
         return;
     if (lp->live) {
-        /* A8#30: a failed live write must not become a truncated
-         * rc0 stream; latch oom so the caller ladder exits rc2. */
+        /* fx46 D4 (r30fs6): a failed live write latches wfail
+         * (was: conflated to oom/rc2); oracle exits rc0 silent. */
         if (fputs(lp->njson ? ",\n" : "[\n", stdout) == EOF ||
             fwrite(lp->jb, 1, lp->jblen, stdout) != lp->jblen)
-            lp->oom = 1;
+            lp->wfail = 1;
     } else {
         const char *pre = lp->njson ? ",\n" : "[\n";
         size_t need = lp->outlen + 2 + lp->jblen + 1;
@@ -1469,7 +1470,7 @@ static void lp_emit(ListParse *lp) {
         lp_emit_json(lp);
         return;
     }
-    if (!lp->pat_found || lp->oom)
+    if (!lp->pat_found || lp->oom || lp->wfail)
         return;
     /* fx15fs A9-4: raw PAT len >= 1024 (pre-NUL-trunc) drops the
      * text list entry entirely (oracle list=`\n` for A9-4). */
@@ -1487,10 +1488,10 @@ static void lp_emit(ListParse *lp) {
      * jb_put_json_str already truncates. */
     { size_t m = 0; while (m < n && v[m]) m++; n = m; }
     if (lp->live) {
-        /* A8#30: checked live writes (see lp_emit_json). */
+        /* fx46 D4: checked live writes latch wfail (see lp_emit_json). */
         if ((n && fwrite(v, 1, n, stdout) != n) ||
             fputc('\n', stdout) == EOF)
-            lp->oom = 1;
+            lp->wfail = 1;
         return;
     }
     if (lp_out_reserve(lp, lp->outlen + n + 1) != 0)
@@ -1644,7 +1645,7 @@ static void lp_parse_header(ListParse *lp) {
 }
 
 static void lp_feed(ListParse *lp, const unsigned char *buf, size_t len) {
-    while (len && lp->state != 3 && !lp->oom && !lp->stop) {
+    while (len && lp->state != 3 && !lp->oom && !lp->wfail && !lp->stop) {
         if (lp->state == 0 || lp->state == 1) {
             /* Shared take step: state 0 needs the 6-byte item
              * header, state 1 the rest of the declared header.
@@ -1714,13 +1715,12 @@ static void lp_free_all(ListParse *lp) {
 }
 
 static void lp_go_live(ListParse *lp) {
-    /* A8#30: checked flush to live mode — a short fwrite or failed
-     * fflush latches oom (caller ladder exits rc2) instead of
-     * silently going live on a truncated stream. */
+    /* fx46 D4: checked flush to live mode — a short fwrite or failed
+     * fflush latches wfail (oracle rc0 silent; was conflated rc2). */
     if ((lp->outlen &&
          fwrite(lp->outbuf, 1, lp->outlen, stdout) != lp->outlen) ||
         fflush(stdout) != 0)
-        lp->oom = 1;
+        lp->wfail = 1;
     lp->outlen = 0;
     lp->live = 1;
 }
@@ -1847,7 +1847,7 @@ static int cmd_aar_list(int argc, char **argv) {
                     lp_feed(lp, chunk, n);
                 /* A9#2: stop reading once the parser froze (stop/
                  * oom/state3) — lp_feed would discard the bytes. */
-                if (lp->oom || lp->stop || lp->state == LP_S_STOPPING)
+                if (lp->oom || lp->wfail || lp->stop || lp->state == LP_S_STOPPING)
                     break;
                 if (n < sizeof chunk)
                     break;
@@ -1963,6 +1963,8 @@ static int cmd_aar_list(int argc, char **argv) {
                             lp_feed(lp, blk, have);
                         free(blk);
                         decoded += have;
+                        if (lp->wfail)
+                            goto out; /* fx46 D4: silent rc0 at ladder */
                         if (lp->oom) {
                             fprintf(stderr,
                                     "aae-cli: aar-list: out of memory\n");
@@ -1977,7 +1979,7 @@ static int cmd_aar_list(int argc, char **argv) {
                          * (blob), so stop decoding. Pre-threshold the
                          * loop must continue so a later hard failure
                          * still discards the buffer with its stanza. */
-                        if (lp->oom || lp->badpath ||
+                        if (lp->oom || lp->wfail || lp->badpath ||
                             ((lp->stop || lp->state == LP_S_STOPPING) &&
                              decoded >= LIST_SOFT_MIN))
                             break; /* fx24fs2: badpath stops at once */
@@ -2008,6 +2010,10 @@ out: /* Single exit ladder (A9#6 lp_free_all at every exit).
         return rc;
     }
     lp_finish(lp);
+    if (lp->wfail) { /* fx46 D4: oracle rc0 silent, partial kept */
+        lp_free_all(lp);
+        return 0;
+    }
     if (lp->oom) {
         fprintf(stderr, "aae-cli: aar-list: out of memory\n");
         lp_free_all(lp);
@@ -2022,6 +2028,10 @@ out: /* Single exit ladder (A9#6 lp_free_all at every exit).
          * documented text-contract divergence, pinned rc+stdout. */
         if (!lp->live)
             lp_go_live(lp);
+        if (lp->wfail) { /* fx46 D4: write-fail dominates, rc0 silent */
+            lp_free_all(lp);
+            return 0;
+        }
         if (lp->oom) {
             fprintf(stderr, "aae-cli: aar-list: out of memory\n");
             lp_free_all(lp);
@@ -2035,8 +2045,11 @@ out: /* Single exit ladder (A9#6 lp_free_all at every exit).
     }
     if (!lp->live)
         lp_go_live(lp);
+    if (lp->wfail) { /* fx46 D4: buffered flush failed, rc0 silent */
+        lp_free_all(lp);
+        return 0;
+    }
     if (lp->oom) {
-        /* A8#30: buffered flush failed at go-live. */
         fprintf(stderr, "aae-cli: aar-list: out of memory\n");
         lp_free_all(lp);
         return 2;
@@ -2047,17 +2060,16 @@ out: /* Single exit ladder (A9#6 lp_free_all at every exit).
         lp->hdrlen == 0) {
         if (fputs(lp->njson ? "\n]\n" : "[]\n", stdout) == EOF ||
             fflush(stdout) != 0) {
-            /* A8#30: footer write failure is not rc0. */
-            fprintf(stderr, "aae-cli: aar-list: out of memory\n");
+            /* fx46 D4: footer write failure is rc0 silent (oracle). */
             lp_free_all(lp);
-            return 2;
+            return 0;
         }
     }
     if (fflush(stdout) != 0) {
-        /* A8#30: residual buffered live output failed to flush. */
-        fprintf(stderr, "aae-cli: aar-list: out of memory\n");
+        /* fx46 D4: residual buffered live output failed to flush:
+         * rc0 silent, partial kept (oracle). */
         lp_free_all(lp);
-        return 2;
+        return 0;
     }
     lp_free_all(lp);
     return 0;

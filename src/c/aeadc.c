@@ -3043,6 +3043,10 @@ static int enc_profile_setup(const aead_enc_opt *o, int profile, int sstr,
     uint8_t pub[65]; size_t publen = 0;
     uint8_t sender65[65]; /* cached sender X9.62, converted once (AE-04) */
     if (profile == 0) {
+        /* fx46 (r31enc6 B6'): oracle rejects symkey/recip-pub/
+         * password options on profile 0 before any cred load. */
+        if (o->symkey || o->recip_pub || o->password)
+            return fail("Invalid options for profile");
         if (parse_sign_priv(o, &signd, &spub, &has_spub, &has_signd)) return -1;
         randbytes(symkey, 32); symlen = 32;
         memcpy(pub, symkey, 32); publen = 32;
@@ -4975,6 +4979,9 @@ static int senc_setup(FILE *inf, const aead_enc_opt *o, int *profile_out,
     uint8_t pub[65]; size_t publen = 0;
     uint8_t sender65[65];
     if (profile == 0) {
+        /* fx46 twin (r31enc6 B6'): see enc_profile_setup gate. */
+        if (o->symkey || o->recip_pub || o->password)
+            return fail("Invalid options for profile");
         if (parse_sign_priv(o, &signd, &spub, &has_spub, &has_signd)) return -1;
         randbytes(symkey, 32); symlen = 32;
         memcpy(pub, symkey, 32); publen = 32;
@@ -5902,6 +5909,12 @@ static int sdec_cluster_header(FILE *blobf, uint64_t blen, uint32_t segper,
     return 0;
 }
 
+/* fx46 (r30fs6 D5): oracle decrypt write-fail stanza (exact 5 lines;
+ * first line carries the usual "aead: " prefix when printed). */
+static const char DEC_WFAIL_STANZA[] =
+    "Decryption failed\nAuthentication failed\nError 0xba00a000\n"
+    "byte stream write error\nStream processing cancelled";
+
 static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                              uint8_t *sh, size_t shsz, uint32_t segper,
                              const uint8_t *sms, uint8_t *prkck, KD kd,
@@ -5913,9 +5926,12 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                              size_t cdata_cap_in, uint64_t *segpos_out,
                              uint64_t *total_plain_out, int *done_out,
                              uint8_t **cdata_buf_out, size_t *cdata_cap_out,
-                             int *flush_out, uint64_t *validated_out) {
+                             int *flush_out, uint64_t *validated_out,
+                             int *writefail_out) {
     uint8_t *cdata_buf = cdata_buf_in;
     size_t cdata_cap = cdata_cap_in;
+    (void)outp; /* fx46 D5: write-fail stanza no longer names outp */
+    *writefail_out = 0; /* fx46 D5: 1 = output write failed (keep partial) */
     *flush_out = 0; /* D2: 1 = caller may emit prior validated clusters */
     *validated_out = total_plain;
             int done = 0;
@@ -5946,7 +5962,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                 memcpy(wjob->prkck, prkck, 32);
                 size_t i_r = 0, i_w = 0;
                 uint64_t segpos_w = segpos;
-                int lfail = 0, lfail_flush = 0;
+                int lfail = 0, lfail_flush = 0, lfail_write = 0;
                 char winerr[256]; winerr[0] = 0;
                 while (i_w < need && !lfail) {
                     while (i_r < need && i_r - i_w < nw_slots && !lfail) {
@@ -5979,8 +5995,8 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                     uint64_t hi = se > rend ? rend : se;
                     if (hi > lo &&
                         !write_exact(outf, s->plain + (lo - ss), (size_t)(hi - lo))) {
-                        snprintf(winerr, sizeof winerr, "cannot write %s", outp);
-                        lfail = 1; break;
+                        snprintf(winerr, sizeof winerr, "%s", DEC_WFAIL_STANZA);
+                        lfail = 1; lfail_write = 1; break;
                     }
                     free(s->plain); s->plain = NULL;
                     total_plain = se;
@@ -5997,6 +6013,7 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                     }
                     free(sh);
                     *flush_out = lfail_flush;
+                    *writefail_out = lfail_write;
                     *validated_out = total_plain;
                     if (winerr[0]) err_set_tls(winerr);
                     else fail("internal error");
@@ -6055,7 +6072,8 @@ static int sdec_cluster_body(FILE *blobf, FILE *outf, const char *outp,
                 if (hi > lo &&
                     !write_exact(outf, plain + (lo - ss), (size_t)(hi - lo))) {
                     free(plain); free(sh);
-                    fail("cannot write %s", outp); return -1;
+                    *writefail_out = 1;
+                    fail("%s", DEC_WFAIL_STANZA); return -1;
                 }
                 free(plain);
                 total_plain = se;
@@ -6091,6 +6109,7 @@ static int sdec_clusters(FILE *blobf, const char *outp,
                          uint8_t *cdata_buf, size_t cdata_cap, segwin *win,
                          sdec_job *wjob, size_t nw_slots, int has_range) {
     int sdec_rc = -1;
+    int wfail = 0; /* fx46 D5: output write failed; keep partial temp */
     int prefix_ok = 0; /* D2: validated clusters in outf may be emitted */
     {
         size_t shsz = 8 + CSZ[ckalg];
@@ -6114,13 +6133,16 @@ static int sdec_clusters(FILE *blobf, const char *outp,
                 goto sdec_out;
             }
             int body_flush = 0;
+            int body_wfail = 0;
             uint64_t body_validated = total_plain;
             rc = sdec_cluster_body(blobf, outf, outp, sh, shsz, segper, sms,
                                    prkck, kd, comp, ckalg, bs_dec, blen, orig,
                                    segpos, total_plain, rstart, rend, win,
                                    wjob, nw_slots, cdata_buf, cdata_cap,
                                    &segpos, &total_plain, &done, &cdata_buf,
-                                   &cdata_cap, &body_flush, &body_validated);
+                                   &cdata_cap, &body_flush, &body_validated,
+                                   &body_wfail);
+            if (body_wfail) wfail = 1;
             if (rc) {
                 if (body_flush && !has_range &&
                     sdec_trunc_to_quantum(outf, body_validated) == 0)
@@ -6147,7 +6169,10 @@ static int sdec_clusters(FILE *blobf, const char *outp,
                     int bad = fflush(outf) != 0;
                     bad |= fclose(outf) != 0;
                     outf = NULL;
-                    if (bad) { fail("cannot write %s", outp); goto sdec_out; }
+                    if (bad) {
+                        wfail = 1; /* fx46 D5: keep partial temp at sdec_out */
+                        fail("%s", DEC_WFAIL_STANZA); goto sdec_out;
+                    }
                 }
                 preserve_out_mode(outpath_t, outp); /* A7-07 */
                 if (rename(outpath_t, outp)) {
@@ -6189,6 +6214,19 @@ sdec_out:
                 free(outpath_t); outpath_t = NULL;
                 sdec_rc = -3;
             }
+        }
+    }
+    /* fx46 D5: on output write failure the oracle keeps the partial
+     * bytes written so far at the destination (temp renamed into
+     * place as-is, no quantum truncation). Flush/close errors here
+     * are expected under the failing limit and ignored; -3 lets the
+     * stdout-spool caller cat the partial before reporting. */
+    if (sdec_rc == -1 && wfail && outpath_t) {
+        if (outf) { (void)fflush(outf); (void)fclose(outf); outf = NULL; }
+        preserve_out_mode(outpath_t, outp); /* A7-07 */
+        if (rename(outpath_t, outp) == 0) {
+            free(outpath_t); outpath_t = NULL;
+            sdec_rc = -3;
         }
     }
     if (outf) temp_close_unlink(outf, outpath_t);
@@ -6614,7 +6652,7 @@ static int do_decrypt(int argc, char **argv) {
             if (p && pl) {
                 int wr = write_all(outp, p, pl);
                 free(p);
-                if (wr) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+                if (wr) { err_set_tls(DEC_WFAIL_STANZA); fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
                 fprintf(stderr, "aead: %s\n", ebuf);
                 goto derr;
             }
@@ -6625,7 +6663,7 @@ static int do_decrypt(int argc, char **argv) {
         if (!outp) wr = write_all(NULL, p, pl);
         else wr = write_all(outp, p, pl);
         free(p);
-        if (wr) { fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
+        if (wr) { err_set_tls(DEC_WFAIL_STANZA); fprintf(stderr, "aead: %s\n", aead_err); goto derr; }
     }
     goto ddone;
 derr:
@@ -6745,6 +6783,13 @@ static int do_encrypt(int argc, char **argv) {
         uint64_t pq = 0;
         if (parse_size(pad, &pq)) goto efin;
         o.padq = pq;
+    }
+    /* fx46 (r31enc6 B6'): oracle option-validity gate precedes cred
+     * loads (missing key file still Invalid) but follows alg/pad
+     * validation above. Library twin gates in enc_profile_setup. */
+    if (profl == 0 && (key || keyval || recpub || pw || pwfile)) {
+        fail("Invalid options for profile");
+        goto efin;
     }
     if (key && read_key_file(key, &sk, &skl)) goto efin;
     if (keyval && parse_key_value(keyval, &kvb, &kvn)) goto efin;

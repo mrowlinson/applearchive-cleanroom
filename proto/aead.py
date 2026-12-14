@@ -638,14 +638,16 @@ def _encrypt_profile_keys(profile, sign_priv, recip_pub, eph_priv,
     sp = None
     pub = b""
     if profile == 0:
+        # fx46 (r31enc6 B6'): oracle rejects symkey/recip-pub/password
+        # options on profile 0 before any sign_priv load (any symkey
+        # length, incl. 0; usage tail not replicated, headline+rc1).
+        if symkey is not None or recip_pub is not None or password is not None:
+            raise FmtErr("Invalid options for profile")
         if sign_priv is None:
             raise FmtErr("sign_priv required")
         sp = load_priv(sign_priv, "sign_priv")
         spub = sp.public_key()
-        if symkey is None:
-            symkey = os.urandom(32)
-        elif len(symkey) != 32:
-            raise FmtErr("symmetric key required (32B)")
+        symkey = os.urandom(32)
         pub = symkey
     elif profile in (1, 2):
         # fx41 enc variant (oracle-probed): absent ->
@@ -1144,6 +1146,25 @@ def _write_output(path, out):
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(out)
+        # fx46 (B7'): mkstemp yields 0600; oracle/C preserve an
+        # existing dest's mode, else create 0666 & ~umask.
+        try:
+            _mode = None
+            if _st is not None:
+                try:
+                    _mode = stat.S_IMODE(os.stat(path).st_mode)
+                except OSError:
+                    _mode = stat.S_IMODE(_st.st_mode)
+            if _mode is None:
+                try:
+                    _um = os.umask(0)
+                    os.umask(_um)
+                except OSError:
+                    _um = 0o022
+                _mode = 0o666 & ~_um
+            os.chmod(tmp, _mode)
+        except OSError:
+            pass
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -1207,6 +1228,18 @@ def _read_input(a):
 
 
 def _encrypt_cmd(a, data):
+    # fx46 (r31enc6 B6'): oracle precedence is alg/pad validation,
+    # then the profile-0 option-validity gate (presence-based, before
+    # cred loads: missing key file still Invalid), then loads.
+    # _encrypt_validate is pure; encrypt_aea re-runs it below.
+    _encrypt_validate(a.profile, a.a, a.checksum, parse_size(a.b),
+                      parse_size(a.padding)
+                      if a.padding not in ("none", "adaptive") else a.padding)
+    if a.profile == 0 and (a.key is not None or a.key_value is not None
+                           or a.recipient_pub is not None
+                           or a.password is not None
+                           or a.password_file is not None):
+        raise FmtErr("Invalid options for profile")
     symkey, pw, recip_pub, sign_priv, pw_origin = load_key_args(
         a, "recipient_pub", "sign_priv")
     auth = _auth_from_tokens(a.auth_toks or [])
