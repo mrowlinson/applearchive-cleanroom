@@ -65,6 +65,27 @@ static uint64_t rdle_w(const unsigned char *p, size_t w) {
     return 0;
 }
 
+/* fx55 (r38fs9 #4): descend-open retry for x-only (wx) preseeded
+ * dirs: O_RDONLY|O_DIRECTORY needs r on the component, but creating
+ * a child needs only wx. Darwin has no O_PATH; O_EXEC|O_DIRECTORY
+ * (O_SEARCH) is the analogue (search-only fd, usable as openat
+ * dirfd, probe-proven) — retry on EACCES only, NOFOLLOW/follow
+ * split preserved. Linux O_PATH arm kept for portability. */
+static int openat_dir(int fd, const char *name, int nofollow) {
+    int nfd = openat(fd, name, O_RDONLY | O_DIRECTORY |
+                             (nofollow ? O_NOFOLLOW : 0));
+    if (nfd >= 0 || errno != EACCES) return nfd;
+#if defined(O_EXEC)
+    return openat(fd, name, O_EXEC | O_DIRECTORY |
+                             (nofollow ? O_NOFOLLOW : 0));
+#elif defined(O_PATH)
+    return openat(fd, name, O_PATH | O_DIRECTORY |
+                             (nofollow ? O_NOFOLLOW : 0));
+#else
+    return nfd;
+#endif
+}
+
 /* fx24fs2: parent-dirfd resolution for F creates (F1023 PATH_MAX):
  * walk dirname components from "/" or "." with openat so no syscall
  * ever sees the full >PATH_MAX target. Returns fd + basename copy
@@ -110,9 +131,7 @@ static int f_parent_fd(const char *target, char *basebuf, size_t basecap,
                 dirbuf[j] = 0;
                 /* fx39 A2 split: at/above dest root follow (j<=rootlen);
                  * below root NOFOLLOW (fx33 racer guard intact). */
-                nfd = openat(fd, dirbuf + i,
-                             O_RDONLY | O_DIRECTORY |
-                                 (j <= rootlen ? 0 : O_NOFOLLOW));
+                nfd = openat_dir(fd, dirbuf + i, j > rootlen);
                 dirbuf[j] = save;
                 if (nfd < 0) {
                     int e = errno;
@@ -1155,6 +1174,18 @@ static int set_one_time_fd(int fd, uint32_t which,
     return fsetattrlist(fd, &al, (void *)ts, sizeof *ts, 0);
 }
 
+/* fx55 (r38fs9 #5): mode via fsetattrlist ACCESSMASK — plain
+ * fchmod strips SUID/SGID on nosuid mounts, setattrlist-class
+ * preserves (oracle; probe-proven on nosuid NVMe). */
+static int set_mode_fd(int fd, mode_t m) {
+    struct attrlist al;
+    /* kernel wants 4-byte accessmask (Darwin mode_t is 2 bytes;
+     * sizeof(mode_t) buffer fails EINVAL, probe-proven) */
+    uint32_t v = (uint32_t)m;
+    fill_attrlist(&al, ATTR_CMN_ACCESSMASK);
+    return fsetattrlist(fd, &al, (void *)&v, sizeof v, 0);
+}
+
 /* 0 ok / -1 invalid-or-unsettable. SILENT: callers print oracle lines.
  * A1-15: two passes — record framing (sizes/name NULs/trailing
  * bytes) is fully validated before any setxattr, so a later bad
@@ -1254,6 +1285,43 @@ static void eisdir_err(int *done, const char *path) {
             abs, abs);
 }
 
+/* fx55 (r38fs9 #1): meta fd-open EACCES shapes (oracle probes).
+ * File: 0xc305ac0d, PAT rel + abs x2 ("opening output file").
+ * Dir: 0xc806480d, "Permission denied: open: <abs>" (caller adds
+ * applyEntryAttributes/process dirs trailer). Abs computed like
+ * eisdir_err (trailing slashes trimmed, cwd-joined if relative). */
+static void eacces_abs(const char *path, char *abs, size_t cap) {
+    size_t tlen = strlen(path);
+    while (tlen > 1 && path[tlen - 1] == '/') tlen--;
+    if (tlen > 0 && path[0] == '/') {
+        snprintf(abs, cap, "%.*s", (int)tlen, path);
+    } else {
+        char cwd[4096];
+        if (getcwd(cwd, sizeof cwd))
+            snprintf(abs, cap, "%s/%.*s", cwd, (int)tlen, path);
+        else
+            snprintf(abs, cap, "%.*s", (int)tlen, path);
+    }
+}
+static void eacces_file_err(int *done, const Item *it,
+                            const char *path) {
+    char abs[8192];
+    const Entry *p = it->e_pat;
+    eacces_abs(path, abs, sizeof abs);
+    print_hdr(done, 0xc305ac0d);
+    fprintf(stderr, "Permission denied: %.*s\n"
+            "Permission denied: %s\n"
+            "opening output file: %s\n",
+            p ? (int)p->rawlen : 0, p ? p->raw : (const unsigned char *)"",
+            abs, abs);
+}
+static void eacces_dir_err(int *done, const char *path) {
+    char abs[8192];
+    eacces_abs(path, abs, sizeof abs);
+    print_hdr(done, 0xc806480d);
+    fprintf(stderr, "Permission denied: open: %s\n", abs);
+}
+
 /* fx24fs2: fd variant for >=PATH_MAX paths (fsetxattr; same
  * two-pass validation as apply_xattr_blob). */
 static int apply_xattr_blob_fd(int fd, const unsigned char *blob,
@@ -1282,7 +1350,8 @@ static int apply_xattr_blob_fd(int fd, const unsigned char *blob,
     return 0;
 }
 
-/* xattr step, strict. 0 ok / -1 fail (caller prints + classifies). */
+/* xattr step, strict. 0 ok / -1 fail / -2 fd-open EACCES
+ * (fx55 r38fs9 #1; caller prints the oracle EACCES stanza). */
 static int apply_xattr_only(const char *target, const Item *it, int islink,
                             size_t rootlen) {
     size_t xl = 0;
@@ -1299,7 +1368,7 @@ static int apply_xattr_only(const char *target, const Item *it, int islink,
         int fd = f_open_base_ro(target, rootlen);
         struct stat st;
         int isregdir, r;
-        if (fd < 0) return -1;
+        if (fd < 0) return errno == EACCES ? -2 : -1;
         isregdir = !fstat(fd, &st) &&
                    (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode));
         r = isregdir ? apply_xattr_blob_fd(fd, xb, xl) : 0;
@@ -1340,8 +1409,11 @@ static void apply_time_key(const char *target, const Entry *e, int islink,
         set_one_time(target, ATTR_CMN_CRTIME, &ts, islink); /* best-effort */
 }
 
-static void apply_rest(const char *target, const Item *it, int islink,
-                       size_t rootlen) {
+/* fx55: returns 1 iff the fd-arm open failed EACCES (meta caller
+ * prints the oracle stanza + counts); 0 otherwise incl. all other
+ * open failures (best-effort silent, unchanged). */
+static int apply_rest(const char *target, const Item *it, int islink,
+                      size_t rootlen) {
     const Entry *e_uid = NULL, *e_gid = NULL, *e_mod = NULL;
     const Entry *e_mtm = NULL, *e_ctm = NULL;
     for (size_t i = 0; i < it->nents; i++) {
@@ -1366,14 +1438,14 @@ static void apply_rest(const char *target, const Item *it, int islink,
         int fd = f_open_base_ro(target, rootlen);
         struct stat st;
         uid_t uid, gid;
-        if (fd < 0) return;
+        if (fd < 0) return errno == EACCES ? 1 : 0;
         if (fstat(fd, &st) ||
             !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode) ||
               S_ISFIFO(st.st_mode))) {
             /* FIFO included: fd ops apply identically (c-battery
              * ff-tree pins fifo MOD) — gate was REG/DIR only. */
             close(fd);
-            return;
+            return 0;
         }
         uid = e_uid && e_uid->num <= 0xFFFFFFFFull
             ? (uid_t)e_uid->num : (uid_t)-1;
@@ -1381,8 +1453,16 @@ static void apply_rest(const char *target, const Item *it, int islink,
             ? (gid_t)e_gid->num : (gid_t)-1;
         if (e_uid || e_gid) (void)fchown(fd, uid, gid);
         if (e_mod && (e_mod->st == '1' || e_mod->st == '2' ||
-                      e_mod->st == '4' || e_mod->st == '8'))
-            (void)fchmod(fd, (mode_t)(e_mod->num & 07777));
+                      e_mod->st == '4' || e_mod->st == '8')) {
+            mode_t mm = (mode_t)(e_mod->num & 07777);
+            /* fx55 #5: suid/sgid-carrying modes via setattrlist
+             * (fchmod strips on nosuid); normal modes unchanged.
+             * set_mode_fd returns raw fsetattrlist rc (0 = ok). */
+            if ((mm & 06000) && set_mode_fd(fd, mm) != 0)
+                (void)fchmod(fd, mm);
+            else if (!(mm & 06000))
+                (void)fchmod(fd, mm);
+        }
         if (e_mtm && (e_mtm->rawlen == 8 || e_mtm->rawlen == 12)) {
             struct timespec ts;
             struct timespec both[2];
@@ -1397,13 +1477,20 @@ static void apply_rest(const char *target, const Item *it, int islink,
             (void)set_one_time_fd(fd, ATTR_CMN_CRTIME, &ts);
         }
         close(fd);
-        return;
+        return 0;
     }
     /* links: every op below is a NOFOLLOW form (lchown,
      * FSOPT_NOFOLLOW setattrlist) — never follows. */
     apply_uidgid(target, 1, e_uid, e_gid);
+    /* fx55 (r38fs9 #7): symlink lstat mode = archive MOD exactly
+     * (oracle probed 0644/0777 under umask 077); symlink() alone
+     * yields 0777 & ~umask. lchmod is the NOFOLLOW form. */
+    if (e_mod && (e_mod->st == '1' || e_mod->st == '2' ||
+                  e_mod->st == '4' || e_mod->st == '8'))
+        (void)lchmod(target, (mode_t)(e_mod->num & 07777));
     apply_time_key(target, e_mtm, islink, 1);
     apply_time_key(target, e_ctm, islink, 0);
+    return 0;
 }
 
 
@@ -2649,8 +2736,7 @@ static int mkdirs_parent(const char *path, Repl *repl, PCache *cache,
         }
         if (!ok) { close(fd); return -1; }
         {
-            int nfd = openat(fd, seg, O_RDONLY | O_DIRECTORY |
-                             (above ? 0 : O_NOFOLLOW));
+            int nfd = openat_dir(fd, seg, !above);
             int e = errno;
             close(fd);
             if (nfd < 0) { errno = e; return -1; }
@@ -2748,6 +2834,34 @@ static const char *hlc_first(const Hlc *hlcs, size_t nhlcs,
         if (hlc_same(&hlcs[i], e))
             return parena + hlcs[i].off;
     return NULL;
+}
+/* fx55 fix8 (r38fs9 F6-collateral, timeboxed S): clusters whose
+ * donor-designate F failed before registration (modal-blocked
+ * parent / EISDIR occupant). Later members are refused standalone
+ * extraction; oracle prints one "no valid DAT entry for cluster
+ * 0/<num>" line per such cluster after the modal/EISDIR flushes
+ * (probe-proven shapes). UINT HLC groups only (oracle rejects
+ * HASH HLC outright, different family). The DAT-less-first-member
+ * shape (oracle links it from a later DAT member) is NOT marked
+ * here — documented residual, see report. */
+typedef struct { uint64_t gnum; int refused; } BadHlc;
+static int hlc_bad_find(const BadHlc *bads, size_t nbads,
+                        const Entry *e) {
+    for (size_t i = 0; i < nbads; i++)
+        if (bads[i].gnum == e->num) return (int)i + 1;
+    return 0;
+}
+static void hlc_bad_mark(BadHlc *bads, size_t *nbads,
+                         const Entry *e) {
+    if (hlc_bad_find(bads, *nbads, e)) return;
+    bads[*nbads].gnum = e->num;
+    bads[*nbads].refused = 0;
+    (*nbads)++;
+}
+static void hlc_bad_refuse(BadHlc *bads, size_t nbads,
+                           const Entry *e) {
+    int i = hlc_bad_find(bads, nbads, e);
+    if (i) bads[i - 1].refused = 1;
 }
 typedef struct { uint32_t off; size_t idx; } Hln;
 static int pa_push(char **arena, size_t *len, size_t *cap,
@@ -2852,8 +2966,14 @@ static int safe_join(const char *root, size_t rootlen,
     if (rel[rlen - 1] == '/') return -2;
     /* fx53 (r36fs8 F1'): PAT exactly ".." (sole component) is the
      * oracle modal-continue class (-3), distinct from other '..'
-     * segments (-1 abort). Caller prints the modal stanza. */
+     * segments (-1 abort). Caller prints the modal stanza.
+     * fx55 (r38fs9 #3): "./.." also modal (sole '..' after the
+     * leading "./" the walk strips); "././.." stays abort-class
+     * (oracle-probed), as do all trailing-slash spellings (-2
+     * above takes precedence). */
     if (rlen == 2 && rel[0] == '.' && rel[1] == '.') return -3;
+    if (rlen == 4 && rel[0] == '.' && rel[1] == '/' &&
+        rel[2] == '.' && rel[3] == '.') return -3;
     size_t o = rootlen;
     if (o + 1 + rlen + 1 > outcap) return -1;
     memcpy(out, root, o);
@@ -2953,10 +3073,37 @@ static void meta_apply(const char *path, const Item *it, int islink,
                        int shortcut, int *hdr, unsigned *fails,
                        unsigned *sfails, int *dirfail, size_t rootlen) {
     if (shortcut) {
-        apply_rest(path, it, islink, rootlen); /* XAT cut */
+        /* XAT cut; fx55 #1: fd-open EACCES still counts + stanza */
+        if (apply_rest(path, it, islink, rootlen) && !islink) {
+            if (dirfail) {
+                eacces_dir_err(hdr, path);
+                fprintf(stderr, "applyEntryAttributes failed\n");
+                *dirfail = 1;
+            } else {
+                eacces_file_err(hdr, it, path);
+                (*sfails)++;
+            }
+            (*fails)++;
+        }
         return;
     }
-    if (apply_xattr_only(path, it, islink, rootlen)) {
+    {
+        int xr = apply_xattr_only(path, it, islink, rootlen);
+        if (xr == -2 && !islink) {
+            /* fx55 #1: skip remaining meta for this entry only */
+            if (dirfail) {
+                eacces_dir_err(hdr, path);
+                fprintf(stderr, "applyEntryAttributes failed\n");
+                *dirfail = 1;
+                (*fails)++;
+            } else {
+                eacces_file_err(hdr, it, path);
+                (*sfails)++;
+                (*fails)++;
+            }
+            return;
+        }
+        if (xr) {
         print_hdr(hdr, 0xe8012000);
         fprintf(stderr, "invalid XAT blob\ninvalid XAT blob\n");
         if (dirfail) {
@@ -2974,8 +3121,19 @@ static void meta_apply(const char *path, const Item *it, int islink,
             (*sfails)++;
         }
         (*fails)++;
-    } else {
-        apply_rest(path, it, islink, rootlen);
+        } else {
+            if (apply_rest(path, it, islink, rootlen) && !islink) {
+                if (dirfail) {
+                    eacces_dir_err(hdr, path);
+                    fprintf(stderr, "applyEntryAttributes failed\n");
+                    *dirfail = 1;
+                } else {
+                    eacces_file_err(hdr, it, path);
+                    (*sfails)++;
+                }
+                (*fails)++;
+            }
+        }
     }
 }
 
@@ -3103,7 +3261,11 @@ static void extract_files_meta(const Item *items, const Rec *files,
                                      size_t shortidx, int *hdr,
                                      unsigned *fails, unsigned *sfails,
                                      size_t rootlen) {
-    for (size_t i = nfiles; i-- > 0;) {
+    /* fx55 (r38fs9 #1): ARCHIVE (forward) order, was reverse.
+     * Dirs pass stays last + reverse separately (children-first:
+     * a parent dir's restrictive mode must not block child dir
+     * meta opens) — extract_dirs_meta unchanged. */
+    for (size_t i = 0; i < nfiles; i++) {
         const Item *it = &items[files[i].idx];
         const char *fpath = parena + files[i].off;
         meta_apply(fpath, it, files[i].islink, files[i].idx == shortidx,
@@ -3115,7 +3277,7 @@ static void extract_flush_scols(const Item *items, const size_t *scols,
                                       size_t nscols, int *hdr) {
     for (size_t i = 0; i < nscols; i++) {
         const Entry *p = items[scols[i]].e_pat;
-        print_hdr(hdr, 0xc8055000);
+        print_hdr(hdr, 0xc8053000); /* fx55 #6: oracle DEV header */
         fprintf(stderr, "not implemented yet\ncreating fs object: %.*s\n",
                 (int)p->rawlen, p->raw);
     }
@@ -3602,12 +3764,14 @@ static void extract_dirs_meta(const Item *items, const Rec *dirs,
 static void extract_free_all(Rec *files, Rec *dirs, size_t *scols,
                                    size_t *fsts, Rec *eis, Hlc *hlcs,
                                    Hln *hlns, char *parena, PCache *cache,
-                                   Repl *repl, Cf *cfs, Hp *hts) {
+                                   Repl *repl, Cf *cfs, Hp *hts,
+                                   BadHlc *bads) {
     free(files);
     free(dirs);
     free(scols);
     free(fsts);
     free(eis);
+    free(bads);
     free(hlcs);
     free(hlns);
     free(parena);
@@ -3680,6 +3844,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
     /* HLC group -> first member path (hardlink restore) */
     Hlc *hlcs = (Hlc *)malloc(nalloc * sizeof *hlcs);
     size_t nhlcs = 0;
+    BadHlc *bads = (BadHlc *)malloc(nalloc * sizeof *bads);
+    size_t nbads = 0;
     Hln *hlns = (Hln *)malloc(nalloc * sizeof *hlns);
     size_t nhlns = 0;
     /* G9 modal child fails (Cf array); archive-order flush post phase-1 */
@@ -3690,9 +3856,9 @@ static int extract(const Item *items, size_t nitems, const char *root,
     Hp *hts = (Hp *)malloc(cfcap * sizeof *hts);
     size_t nhts = 0;
     if (!files || !dirs || !scols || !fsts || !eis || !hlcs || !hlns ||
-        !cfs || !hts) {
+        !bads || !cfs || !hts) {
         free(files); free(dirs); free(scols); free(fsts); free(eis);
-        free(hlcs); free(hlns); free(cfs); free(hts);
+        free(bads); free(hlcs); free(hlns); free(cfs); free(hts);
         free(parena); free(cache.arena); free(cache.off); free(cache.plen);
         free(cache.htab);
         free(repl->s); free(repl->ln); free(repl); free(nroot);
@@ -4029,15 +4195,23 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 FAIL("mkdir %s\n", target);
                 fails++; hdr = 1; aborted = 1; break;
             }
-            if (modal_child_check((ModalCk){
+            {
+                const Entry *hpre = it->e_hlc;
+                int mc = modal_child_check((ModalCk){
                     .target = target, .repl = repl, .hts = hts,
                     .nhts = nhts, .check_htarget = 1,
                     .raw = p->raw, .rawlen = p->rawlen, .islink = 0,
                     .cfs = cfs, .ncfs = &ncfs, .cfcap = cfcap,
                     .parena = &parena, .pa_len = &pa_len,
                     .pa_cap = &pa_cap, .fails = &fails,
-                    .sfails = &sfails }))
-                continue; /* H-target F: silent (A-027#2) */
+                    .sfails = &sfails });
+                /* fx55 F6: modal-blocked (recorded, mc==1) donor-
+                 * designate poisons its UINT cluster; H-target
+                 * silent (mc==2) does not mark (unprobed). */
+                if (mc == 1 && hpre && !hlc_byraw(hpre))
+                    hlc_bad_mark(bads, &nbads, hpre);
+                if (mc) continue;
+            }
             const Entry *h = it->e_hlc;
             const char *first = NULL;
             int closefail = 0; /* fx38: legacy fclose flush failed */
@@ -4090,6 +4264,13 @@ static int extract(const Item *items, size_t nitems, const char *root,
                         fails++; hdr = 1; aborted = 1; break;
                     }
                 }
+            } else if (h && !hlc_byraw(h) &&
+                       hlc_bad_find(bads, nbads, h)) {
+                /* fx55 F6: poisoned cluster — refuse standalone
+                 * (no file, no registration; line flushed once
+                 * per cluster after EIS flush, fails++ only). */
+                hlc_bad_refuse(bads, nbads, h);
+                fails++; closefail = 1;
             } else {
                 size_t dl = 0;
                 int hasdat_f = item_dat_len(it, &dl);
@@ -4123,6 +4304,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
                                 k, 0), &fails, &hdr, &aborted))
                         break;
                     neis++;
+                    if (h && !hlc_byraw(h))
+                        hlc_bad_mark(bads, &nbads, h); /* fx55 F6 */
                     fails++; sfails++; continue;
                 }
                 if (!use_tmp && f_break_occupant(target, &fst, have_fst,
@@ -4207,6 +4390,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
                                     k, 0), &fails, &hdr, &aborted))
                             break;
                         neis++;
+                        if (h && !hlc_byraw(h))
+                            hlc_bad_mark(bads, &nbads, h); /* fx55 F6 */
                         fails++; sfails++; continue;
                     }
                     FAIL("open %s\n", target);
@@ -4433,13 +4618,20 @@ static int extract(const Item *items, size_t nitems, const char *root,
                          &hdr);
     /* M1 tails: emitted in main (midchain path only), never here:
      * modal x2 unless short-whole or kcut1 (TIP2e). */
-    /* phase 2: files meta, strict reverse (bad2, Q1 re-probe) */
+    /* phase 2: files meta, ARCHIVE forward (fx55 r38fs9 #1;
+     * was strict reverse — dup0000 proved oracle order) */
     extract_files_meta(items, files, nfiles, parena, shortidx, &hdr,
                          &fails, &sfails, rootlen);
     /* S-flush, forward (S2; after files-meta per E4/E5) */
     extract_flush_scols(items, scols, nscols, &hdr);
     /* EISDIR flush, forward (es/ne: after S-flush, before nodat) */
     extract_flush_eis(eis, neis, parena, &hdr);
+    /* fx55 F6: poisoned-cluster DAT line, once per cluster, after
+     * modal+EISDIR flushes (oracle order), before no-DAT flush */
+    for (size_t bi = 0; bi < nbads; bi++)
+        if (bads[bi].refused)
+            fprintf(stderr, "no valid DAT entry for cluster 0/%llu\n",
+                    (unsigned long long)bads[bi].gnum);
     /* F-no-DAT flush, forward (nh2: after EISDIR-flush, before H-pass) */
     extract_flush_fsts(items, fsts, nfsts, &hdr);
     /* H pass (runs even on abort per HAB; trailer iff failure) */
@@ -4462,7 +4654,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
     if (sfails && !midchain)
         fprintf(stderr, "%u entries failed to extract\n", sfails);
     extract_free_all(files, dirs, scols, fsts, eis, hlcs, hlns, parena,
-                     &cache, repl, cfs, hts);
+                     &cache, repl, cfs, hts, bads);
     free(seen.tab);
     free(seen.itab);
     free(hlc_idx);
