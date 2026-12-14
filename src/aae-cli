@@ -23,6 +23,7 @@ import fcntl
 import hashlib
 import os
 import platform
+import signal
 import stat
 import struct
 import subprocess
@@ -35,6 +36,16 @@ _NVME = "/Volumes/NVME/applearchive-cleanroom-ws"
 _AAD_DEFAULT = os.path.join(_NVME, "build", "decode-writer", "aad")
 _AEAD_PY_DEFAULT = os.path.join(_NVME, "writer2", ".venv", "bin", "python")
 _SUPPORTED_ALGS = ("raw", "lzfse", "zlib", "lzma", "lz4", "lzraven", "lzbitmap")
+
+# fx42 (r27 A1): CPython ignores SIGXFSZ at startup; reset to SIG_DFL
+# at top so over-limit writes here and in spawned children die by
+# signal like oracle/C default (parent-ignored case diverges:
+# py dies where C/oracle modal-continue -- accepted tradeoff).
+if hasattr(signal, "SIGXFSZ"):
+    try:
+        signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+    except (ValueError, OSError):
+        pass
 
 
 def _die(msg, code=2):

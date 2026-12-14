@@ -1171,6 +1171,33 @@ static void print_hdr(int *done, unsigned code) {
     if (!*done) { fprintf(stderr, "Error 0x%08x\n", code); *done = 1; }
 }
 
+/* fx42 (r27fs5 A1/A6): write-fail modal stanza budget. Oracle caps
+ * repeated error output at ~8KiB (probed pure shapes: write stops at
+ * 149 full groups + first 2 lines of #150 = 450 lines incl header,
+ * trailer still printed; cost = printed bytes incl newline + 2 per
+ * line, budget in [8111,8119) across write/G9/EISDIR/mixed probes).
+ * Scoped here to the write-fail stanza (the r27 A6 shape); the
+ * oracle budget is global across error classes (see report). Once a
+ * line does not fit, emission stops for the rest of the run. */
+#define WSTANZA_BUDGET 8115u
+static void wstanza_line(unsigned *used, const char *line) {
+    unsigned cost = (unsigned)strlen(line) + 2;
+    if (*used > WSTANZA_BUDGET) return;
+    if (*used + cost > WSTANZA_BUDGET) { *used = WSTANZA_BUDGET + 1; return; }
+    *used += cost;
+    fputs(line, stderr);
+}
+static void write_fail_stanza(int *hdr, unsigned *used, int e) {
+    char l1[512];
+    int was = *hdr;
+    print_hdr(hdr, 0xc302a81b);
+    if (*hdr && !was) *used += 18 + 2; /* "Error 0xc302a81b\n" */
+    snprintf(l1, sizeof l1, "%s: write\n", strerror(e ? e : EIO));
+    wstanza_line(used, l1);
+    wstanza_line(used, "flush buf\n");
+    wstanza_line(used, "write failed -1\n");
+}
+
 /* EISDIR shape: L1 = basename(arg), L2 = absolute target (epf2 probes).
  * A1-16/B4-20: no 4096 truncation of the path copy (basename and
  * trimmed length are computed on the original string); basename
@@ -3369,6 +3396,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
         hlc_cap *= 2;
     long *hlc_idx = (long *)calloc(hlc_cap, sizeof *hlc_idx);
     unsigned fails = 0, sfails = 0, nwarn = 0;
+    unsigned wused = 0; /* fx42: write-fail stanza budget used */
     int hdr = 0, dirfail = 0, aborted = 0, shortstop = 0;
     /* phase 1: create everything, forward. aborts stop creation only. */
     for (size_t k = 0; k < nitems && !aborted && !shortstop; k++) {
@@ -3576,6 +3604,12 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     FAIL("open %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
+                /* fx42 audit: short-twin fwrite/fclose arms keep the
+                 * abort+unlink disposition (terminal truncated item;
+                 * r27 A1/A6 evidence covers the normal F path only,
+                 * short-path XFSZ shape unprobed). Normal-path
+                 * fwrite sites: src_write_emit -2 (checked, modal
+                 * above) and the legacy fwrite at the wfail arm. */
                 if (dd && wlen && fwrite(dd, 1, wlen, f) != wlen) {
                     FAIL("write %s\n", target);
                     fclose(f);
@@ -3816,14 +3850,20 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     FAIL("open %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
-                int wfail = 0;
-                if (dl && it->streaming)
-                    wfail = src_write_range(src, it->blobs_off_inner +
+                int wfail = 0, werr = 0, wdec = 0;
+                if (dl && it->streaming) {
+                    /* fx42: -2 = write failure (modal below); -1 =
+                     * decode/read failure (abort, streaming fallback
+                     * to legacy as before). */
+                    int wrc = src_write_range(src, it->blobs_off_inner +
                                                      it->dat_off,
-                                             dl, f) != 0;
-                else if (dl && fwrite(dd, 1, dl, f) != dl)
-                    wfail = 1;
-                if (wfail) {
+                                              dl, f);
+                    if (wrc == -2) { wfail = 1; werr = errno; }
+                    else if (wrc != 0) wdec = 1;
+                } else if (dl && fwrite(dd, 1, dl, f) != dl) {
+                    wfail = 1; werr = errno;
+                }
+                if (wdec) {
                     fclose(f);
                     if (use_tmp) {
                         (void)unlinkat(tpfd, tmpname, 0);
@@ -3832,15 +3872,42 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     FAIL("write %s\n", target);
                     fails++; hdr = 1; aborted = 1; break;
                 }
-                if (use_tmp) {
-                    if (fclose(f) != 0 ||
-                        renameat(tpfd, tmpname, tpfd, tmpbase) != 0) {
+                if (wfail) {
+                    /* fx42 (r27 A1/A6): oracle modal-continues past a
+                     * write failure (SIGXFSZ ignored): stanza,
+                     * counted fail, trails still process, partial
+                     * stays (legacy: on disk; streaming: temp renamed
+                     * over target — probed oracle partial present and
+                     * pre-existing target replaced), NOT registered
+                     * (closefail, mirror fx38 fclose arm below). */
+                    fclose(f);
+                    if (use_tmp) {
+                        if (renameat(tpfd, tmpname, tpfd, tmpbase) != 0)
+                            (void)unlinkat(tpfd, tmpname, 0);
+                        close(tpfd);
+                    }
+                    write_fail_stanza(&hdr, &wused, werr);
+                    fails++; sfails++;
+                    closefail = 1;
+                } else if (use_tmp) {
+                    if (fclose(f) != 0) {
+                        /* fx42: streaming fclose-flush failure is the
+                         * same oracle modal class (probed: partial
+                         * temp renamed over target, trails run). */
+                        int e = errno;
+                        if (renameat(tpfd, tmpname, tpfd, tmpbase) != 0)
+                            (void)unlinkat(tpfd, tmpname, 0);
+                        close(tpfd);
+                        write_fail_stanza(&hdr, &wused, e);
+                        fails++; sfails++;
+                        closefail = 1;
+                    } else if (renameat(tpfd, tmpname, tpfd, tmpbase) != 0) {
                         (void)unlinkat(tpfd, tmpname, 0);
                         close(tpfd);
                         FAIL("write %s\n", target);
                         fails++; hdr = 1; aborted = 1; break;
-                    }
-                    close(tpfd);
+                    } else
+                        close(tpfd);
                 } else {
                     /* fx38 (r24fs4 A8c-C): legacy fclose flush was
                      * unchecked — fwrite buffered OK, fclose EFBIG
@@ -3855,9 +3922,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                      * archive-driven, not seen-driven). */
                     if (fclose(f) != 0) {
                         int e = errno;
-                        print_hdr(&hdr, 0xc302a81b);
-                        fprintf(stderr, "%s: write\nflush buf\n"
-                                "write failed -1\n", strerror(e));
+                        write_fail_stanza(&hdr, &wused, e);
                         fails++; sfails++;
                         closefail = 1;
                     }
