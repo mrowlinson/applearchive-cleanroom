@@ -15,8 +15,12 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 IMPL=${CLI_BIN:-$ROOT/src/aae-cli}
 ORACLE=$ROOT/tests/fuzz/oracle_timed.sh # fx27 C4: timed adapter wrapper (180s; ORACLE_TIMEOUT overrides)
-run_impl() {
-  if [ -n "${CLI_BIN:-}" ]; then "$IMPL" "$@"; else python3 "$IMPL" "$@"; fi
+TIMED="$HERE/fuzz/run_timed.py" # fx36 F3: ours legs timed via run_timed.py (rc124 on hang)
+[ -f "$TIMED" ] || { echo "HARNESS-ERROR no run_timed.py: $TIMED" >&2; exit 2; }
+TIMEOUT_SECS=${TIMEOUT_SECS:-300}
+case "$TIMEOUT_SECS" in ''|*[!0-9]*) echo "HARNESS-ERROR TIMEOUT_SECS='$TIMEOUT_SECS' not an unsigned integer" >&2; exit 2;; esac
+run_impl() { # fx36 F3: timed ours leg; hang => rc124 => cell FAIL (was untimed stall, no FAIL label)
+  if [ -n "${CLI_BIN:-}" ]; then python3 "$TIMED" "$TIMEOUT_SECS" -- "$IMPL" "$@"; else python3 "$TIMED" "$TIMEOUT_SECS" -- python3 "$IMPL" "$@"; fi
 }
 IS_C=0; [ -n "${CLI_BIN:-}" ] && IS_C=1
 NVME_WS=${NVME_WS:-/Volumes/NVME/applearchive-cleanroom-ws}
@@ -47,8 +51,7 @@ fi
 # legs time out via ORACLE=oracle_timed.sh above; bare `aea` legs via
 # the aea() function below (execvp straight to PATH aea, no recursion);
 # absolute /usr/bin/aa|aea legs via orun(). Hung oracle => rc124 FAIL.
-TIMED="$HERE/fuzz/run_timed.py"
-[ -f "$TIMED" ] || die "no run_timed.py: $TIMED"
+# fx36 F3: ours legs time out via run_impl above (TIMEOUT_SECS, 300 default).
 OTIMEOUT=${ORACLE_TIMEOUT:-180}
 case "$OTIMEOUT" in ''|*[!0-9]*) die "ORACLE_TIMEOUT='$OTIMEOUT' not an unsigned integer" ;; esac
 orun() { python3 "$TIMED" "$OTIMEOUT" -- "$@"; }
@@ -70,7 +73,9 @@ V=$ROOT/vectors/selfgen
 
 echo "== cell probe =="
 if run_impl probe >"$WORK/probe-impl.txt" 2>&1 && grep -q "^backend=" "$WORK/probe-impl.txt"; then pass "probe-impl-exit"; else fail "probe-impl-exit"; fi # A22-29 not exit-only
-if sh "$ORACLE" probe >/dev/null 2>&1; then pass "probe-oracle-exit"; else fail "probe-oracle-exit"; fi
+if sh "$ORACLE" probe >"$WORK/probe-oracle.txt" 2>&1 \
+   && orun "${AA:-/usr/bin/aa}" list -i "$V/aar/hello-lzfse.aar" >/dev/null 2>&1 \
+   && orun "${AEA:-/usr/bin/aea}" id -i "$V/aea/hello-p1-nopad.aea" >/dev/null 2>&1; then pass "probe-oracle-exit"; else fail "probe-oracle-exit"; fi # fx36 F1: adapter probe never execs oracle (stats/shasums shim file rc0 while shim sleeps); exec-prove both tools timed, hang=>124 FAIL
 
 echo "== fixture tree (frozen) =="
 mkdir -p "$WORK/src/sub"
@@ -87,10 +92,9 @@ for a in raw lzfse zlib lzma lz4; do
   if run_impl aar-encode --alg "$a" --threads 1 "$WORK/src" "$WORK/impl-$a.aar" 2>"$WORK/enc-$a.stderr"; then
     pass "encode-impl-exit-$a"
   else fail "encode-impl-exit-$a"; continue; fi
-  if sh "$ORACLE" aar-encode --alg "$a" --threads 1 "$WORK/src" "$WORK/ora-$a.aar" >/dev/null 2>&1; then
-    pass "encode-oracle-exit-$a"
-  else fail "encode-oracle-exit-$a"; continue; fi
-  if [ -f "$WORK/impl-$a.aar" ] && [ -f "$WORK/ora-$a.aar" ] && cmp -s "$WORK/impl-$a.aar" "$WORK/ora-$a.aar"; then pass "bytes-$a"; else fail "bytes-$a"; fi # A22-5 no stale cmp
+  sh "$ORACLE" aar-encode --alg "$a" --threads 1 "$WORK/src" "$WORK/ora-$a.aar" >/dev/null 2>&1; oe=$?
+  if [ "$oe" -eq 0 ]; then pass "encode-oracle-exit-$a"; else fail "encode-oracle-exit-$a"; continue; fi
+  if [ "$oe" -eq 0 ] && [ -f "$WORK/impl-$a.aar" ] && [ -f "$WORK/ora-$a.aar" ] && cmp -s "$WORK/impl-$a.aar" "$WORK/ora-$a.aar"; then pass "bytes-$a"; else fail "bytes-$a"; fi # A22-5 no stale cmp; fx36 F1 oe==0 gate before cmp
 done
 
 if [ "$IS_C" = 1 ]; then
@@ -124,7 +128,7 @@ for f in hello-lzfse empty-lzfse; do
   sh "$ORACLE" aar-list "$V/aar/$f.aar" >"$WORK/ol-$f.txt" 2>/dev/null; oe=$?
   [ "$ie" -eq "$oe" ] && pass "list-exit-$f" || fail "list-exit-$f"
   grep -v '^$' "$WORK/il-$f.txt" | sort >"$WORK/il-$f.n"; grep -v '^$' "$WORK/ol-$f.txt" | sort >"$WORK/ol-$f.n"
-  if cmp -s "$WORK/il-$f.n" "$WORK/ol-$f.n" && { [ "$f" = "empty-lzfse" ] || [ -s "$WORK/ol-$f.n" ]; }; then pass "list-bytes-$f"; else fail "list-bytes-$f"; fi # B6-3 both-empty PASS refused (except empty fixture)
+  if [ "$oe" -eq 0 ] && cmp -s "$WORK/il-$f.n" "$WORK/ol-$f.n" && { [ "$f" = "empty-lzfse" ] || [ -s "$WORK/ol-$f.n" ]; }; then pass "list-bytes-$f"; else fail "list-bytes-$f"; fi # B6-3 both-empty PASS refused (except empty fixture); fx36 F1 oe==0 gate before cmp (timeout124 empty-vs-empty was false PASS; exception kept for genuine oe==0 empty output)
 done
 
 echo "== cells aea-id (byte parity) =="
@@ -138,12 +142,14 @@ done
 echo "== cells aea-decrypt (byte parity impl vs oracle) =="
 KEYHEX=$(xxd -p "$V/aea/testkey.bin" | tr -d '\n')
 if run_impl aea-decrypt --key "hex:$KEYHEX" "$V/aea/hello-p1-nopad.aea" "$WORK/d-p1.bin" 2>/dev/null; then pass "dec-impl-exit-p1"; else fail "dec-impl-exit-p1"; fi
-if aea decrypt -key "$V/aea/testkey.bin" -i "$V/aea/hello-p1-nopad.aea" -o "$WORK/do-p1.bin" 2>/dev/null; then pass "dec-oracle-exit-p1"; else fail "dec-oracle-exit-p1"; fi
-if [ -f "$WORK/d-p1.bin" ] && [ -f "$WORK/do-p1.bin" ] && cmp -s "$WORK/d-p1.bin" "$WORK/do-p1.bin"; then pass "dec-bytes-p1"; else fail "dec-bytes-p1"; fi # A22-5 stale-cmp guard
+aea decrypt -key "$V/aea/testkey.bin" -i "$V/aea/hello-p1-nopad.aea" -o "$WORK/do-p1.bin" 2>/dev/null; oe=$?
+[ "$oe" -eq 0 ] && pass "dec-oracle-exit-p1" || fail "dec-oracle-exit-p1"
+if [ "$oe" -eq 0 ] && [ -f "$WORK/d-p1.bin" ] && [ -f "$WORK/do-p1.bin" ] && cmp -s "$WORK/d-p1.bin" "$WORK/do-p1.bin"; then pass "dec-bytes-p1"; else fail "dec-bytes-p1"; fi # A22-5 stale-cmp guard; fx36 F1 oe==0 gate before cmp
 PW='test-password-fixture'
 if run_impl aea-decrypt --password "$PW" "$V/aea/hello-p5.aea" "$WORK/d-p5.bin" 2>/dev/null; then pass "dec-impl-exit-p5"; else fail "dec-impl-exit-p5"; fi
-if aea decrypt -password-value "$PW" -i "$V/aea/hello-p5.aea" -o "$WORK/do-p5.bin" 2>/dev/null; then pass "dec-oracle-exit-p5"; else fail "dec-oracle-exit-p5"; fi
-if [ -f "$WORK/d-p5.bin" ] && [ -f "$WORK/do-p5.bin" ] && cmp -s "$WORK/d-p5.bin" "$WORK/do-p5.bin"; then pass "dec-bytes-p5"; else fail "dec-bytes-p5"; fi # A22-5
+aea decrypt -password-value "$PW" -i "$V/aea/hello-p5.aea" -o "$WORK/do-p5.bin" 2>/dev/null; oe=$?
+[ "$oe" -eq 0 ] && pass "dec-oracle-exit-p5" || fail "dec-oracle-exit-p5"
+if [ "$oe" -eq 0 ] && [ -f "$WORK/d-p5.bin" ] && [ -f "$WORK/do-p5.bin" ] && cmp -s "$WORK/d-p5.bin" "$WORK/do-p5.bin"; then pass "dec-bytes-p5"; else fail "dec-bytes-p5"; fi # A22-5; fx36 F1 oe==0 gate before cmp
 # stdio shape: IN=- OUT=- pipe parity
 if aea encrypt -profile 1 -key "$V/aea/testkey.bin" -a none -padding none -i "$V/aar/hello-raw.aar" -o "$WORK/p1-none.aea" 2>/dev/null; then
   pass "stdio-fixture-exit"
@@ -160,10 +166,9 @@ freeze "$WORK/ravdir"
 if run_impl aar-encode --alg lzraven --threads 1 "$WORK/ravdir" "$WORK/impl-rav.aar" 2>"$WORK/enc-rav.stderr"; then
   pass "encode-impl-exit-lzraven"
 else fail "encode-impl-exit-lzraven"; fi
-if sh "$ORACLE" aar-encode --alg lzraven --threads 1 "$WORK/ravdir" "$WORK/ora-rav.aar" >/dev/null 2>&1; then
-  pass "encode-oracle-exit-lzraven"
-else fail "encode-oracle-exit-lzraven"; fi
-if [ -f "$WORK/impl-rav.aar" ] && [ -f "$WORK/ora-rav.aar" ] && cmp -s "$WORK/impl-rav.aar" "$WORK/ora-rav.aar"; then pass "bytes-lzraven"; else fail "bytes-lzraven"; fi # A22-6
+sh "$ORACLE" aar-encode --alg lzraven --threads 1 "$WORK/ravdir" "$WORK/ora-rav.aar" >/dev/null 2>&1; oe=$?
+if [ "$oe" -eq 0 ]; then pass "encode-oracle-exit-lzraven"; else fail "encode-oracle-exit-lzraven"; fi
+if [ "$oe" -eq 0 ] && [ -f "$WORK/impl-rav.aar" ] && [ -f "$WORK/ora-rav.aar" ] && cmp -s "$WORK/impl-rav.aar" "$WORK/ora-rav.aar"; then pass "bytes-lzraven"; else fail "bytes-lzraven"; fi # A22-6; fx36 F1 oe==0 gate before cmp
 # non-default block size parity (mirrors sibling E2E e2e1k)
 if run_impl aar-encode --alg lzraven --block 1k --threads 1 "$WORK/ravdir" "$WORK/impl-rav1k.aar" 2>/dev/null \
    && sh "$ORACLE" aar-encode --alg lzraven --block 1k --threads 1 "$WORK/ravdir" "$WORK/ora-rav1k.aar" >/dev/null 2>&1 \
@@ -178,10 +183,9 @@ freeze "$WORK/emptybm"
 if run_impl aar-encode --alg lzbitmap --threads 1 "$WORK/emptybm" "$WORK/impl-lzbm.aar" 2>"$WORK/enc-lzbm.stderr"; then
   pass "encode-impl-exit-lzbitmap"
 else fail "encode-impl-exit-lzbitmap"; fi
-if sh "$ORACLE" aar-encode --alg lzbitmap --threads 1 "$WORK/emptybm" "$WORK/ora-lzbm.aar" >/dev/null 2>&1; then
-  pass "encode-oracle-exit-lzbitmap"
-else fail "encode-oracle-exit-lzbitmap"; fi
-if [ -f "$WORK/impl-lzbm.aar" ] && [ -f "$WORK/ora-lzbm.aar" ] && cmp -s "$WORK/impl-lzbm.aar" "$WORK/ora-lzbm.aar"; then pass "bytes-lzbitmap"; else fail "bytes-lzbitmap"; fi # A22-7 empty-dir cell guarded
+sh "$ORACLE" aar-encode --alg lzbitmap --threads 1 "$WORK/emptybm" "$WORK/ora-lzbm.aar" >/dev/null 2>&1; oe=$?
+if [ "$oe" -eq 0 ]; then pass "encode-oracle-exit-lzbitmap"; else fail "encode-oracle-exit-lzbitmap"; fi
+if [ "$oe" -eq 0 ] && [ -f "$WORK/impl-lzbm.aar" ] && [ -f "$WORK/ora-lzbm.aar" ] && cmp -s "$WORK/impl-lzbm.aar" "$WORK/ora-lzbm.aar"; then pass "bytes-lzbitmap"; else fail "bytes-lzbitmap"; fi # A22-7 empty-dir cell guarded; fx36 F1 oe==0 gate before cmp
 
 echo "== cells refusal propagation (honest backend errors -> CLI exit 2 + marker) =="
 mkdir -p "$WORK/zerosdir"
@@ -452,7 +456,7 @@ echo "== argv parity C vs Python (usage/error cases) =="
 parcase() { # desc mode -- cli-args...
   desc=$1; mode=$2; shift 2; [ "${1:-}" = "--" ] && shift
   run_impl "$@" >"$WORK/pc-c.out" 2>"$WORK/pc-c.err"; c=$?
-  python3 "$ROOT/src/aae-cli" "$@" >"$WORK/pc-p.out" 2>"$WORK/pc-p.err"; p=$?
+  python3 "$TIMED" "$TIMEOUT_SECS" -- python3 "$ROOT/src/aae-cli" "$@" >"$WORK/pc-p.out" 2>"$WORK/pc-p.err"; p=$? # fx36 F3: py reference leg timed like run_impl
   if [ "$c" -eq "$p" ] && { [ "$mode" = exit ] || { cmp -s "$WORK/pc-c.out" "$WORK/pc-p.out" && cmp -s "$WORK/pc-c.err" "$WORK/pc-p.err"; }; }; then
     pass "argv-$desc"
   else
