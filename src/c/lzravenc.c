@@ -2667,6 +2667,9 @@ done:
 #ifndef RV_FX91_BLEAN
 #define RV_FX91_BLEAN 1
 #endif
+#ifndef RV_FX92_IL2S
+#define RV_FX92_IL2S 1
+#endif
 #if RV_FX91_BLEAN && (RV_FX87_LLASC || RV_FX88_CHHOIST || RV_FX88_PPTR)
 #error RV_FX91_BLEAN requires RV_FX87_LLASC, RV_FX88_CHHOIST, RV_FX88_PPTR off
 #endif
@@ -2771,6 +2774,12 @@ typedef struct {
     int pair_count;
     int32_t cache_pos;
     int32_t cache_len;
+#if RV_FX92_IL2S
+    int32_t spec_pos;
+    int32_t spec_len;
+    int spec_count;
+    RvFx81Pair spec_pairs[332];
+#endif
 } RvFx81Find;
 static _Thread_local RvFx81Find rv_fx81_tls;
 #ifdef RV_FX81_STATS
@@ -2860,6 +2869,11 @@ static int rv_fx81_build(size_t n) {
     f->pair_count = 0;
     f->cache_pos = -1;
     f->cache_len = 0;
+#if RV_FX92_IL2S
+    f->spec_pos = -1;
+    f->spec_len = 0;
+    f->spec_count = 0;
+#endif
     return 0;
 }
 static inline void rv_fx81_hashes(uint32_t w, uint32_t *hA, uint32_t *hB,
@@ -3403,8 +3417,207 @@ static void rv_fx91_insert_pair(RvFx81Find *f, const uint8_t *restrict d, int32_
 #undef FX91_STEP
 #undef FX91_PF
 #endif
+#if RV_FX92_IL2S
+/* fx92 STEP1: branched 2-lane search interleave. Lane0 = search(pos) serial
+ * semantics, lane1 = speculative search(pos+1) (pairs cached in spec_*).
+ * Unified mode1 lanes (mode2 rep-full lane records nothing, best>=maxl;
+ * mode1/mode2 tree equality at default BW1=BINS=48 per fx92 STEP0 probe).
+ * noinline: register isolation from inlined cands context (measured).
+ * Hazard:
+ * exact hC buckets distinct + distinct heads + cross checks (wrapper), so
+ * walks touch disjoint slot sets. Tails sequential after both walks.
+ * insert_only(pos+1) later discards spec (wrapper) with tree already done:
+ * mode1/mode2 splice tree equivalence per fx92 STEP0 checksum probe. */
+#if RV_FX81_PF
+#define FX92_PF(K) \
+    if (scand##K > slow##K && scand##K < (uint32_t)spos##K) { \
+        __builtin_prefetch(&slots[2 * (scand##K & mask)], 0, RV_FX84_PFLOC); \
+        __builtin_prefetch(d + scand##K, 0, RV_FX84_PFLOC); \
+    }
+#else
+#define FX92_PF(K) ((void)0)
+#endif
+#define FX92_PRELUDE(K, PP) { \
+    int32_t pp = (PP); \
+    spos##K = pp; \
+    int32_t maxl = (int32_t)(f->limit - (uint32_t)pp); \
+    if (maxl > RV_FX81_MAXLEN) maxl = RV_FX81_MAXLEN; \
+    smaxl##K = maxl; \
+    uint32_t s0 = f->bank[pp & 3][0]; \
+    uint32_t s1 = f->bank[pp & 3][1]; \
+    scand##K = f->bank[pp & 3][2]; \
+    if (scand##K < (uint32_t)pp) { \
+        __builtin_prefetch(&slots[2 * (scand##K & mask)], 0, RV_FX84_PFLOC); \
+        __builtin_prefetch(d + scand##K, 0, RV_FX84_PFLOC); \
+    } \
+    sbest##K = 3; \
+    scnt##K = 0; \
+    int rep_path = 0; \
+    if (s0 != s1 && s0 < (uint32_t)pp && d[pp] == d[s0] && d[pp + 1] == d[s0 + 1]) { \
+        spair##K[scnt##K].dist = (uint32_t)pp - s0; \
+        spair##K[scnt##K].len = 2; \
+        scnt##K++; \
+        rep_path = 1; \
+        uint32_t extcand = s0; \
+        int extoff = 2; \
+        if (s1 < (uint32_t)pp && ((rv_rd32(d + pp) ^ rv_rd32(d + s1)) & 0xffffffu) == 0) { \
+            spair##K[scnt##K].dist = (uint32_t)pp - s1; \
+            spair##K[scnt##K].len = 3; \
+            scnt##K++; \
+            extcand = s1; \
+            extoff = 3; \
+        } \
+        sbest##K = rv_fx81_lcp(d, pp, (int32_t)extcand, extoff, maxl); \
+        spair##K[scnt##K - 1].len = (uint32_t)sbest##K; \
+    } else if (s1 < (uint32_t)pp && ((rv_rd32(d + pp) ^ rv_rd32(d + s1)) & 0xffffffu) == 0) { \
+        spair##K[scnt##K].dist = (uint32_t)pp - s1; \
+        spair##K[scnt##K].len = 3; \
+        scnt##K++; \
+        rep_path = 1; \
+        sbest##K = rv_fx81_lcp(d, pp, (int32_t)s1, 3, maxl); \
+        spair##K[scnt##K - 1].len = (uint32_t)sbest##K; \
+    } \
+    if (!rep_path) sbest##K = 3; \
+    slow##K = (uint32_t)pp > mask ? (uint32_t)pp - mask : 0; \
+    sbud##K = RV_FX89_BW1; \
+    sbndA##K = 0; \
+    sbndB##K = 0; \
+    uint32_t *entry = &slots[2 * ((uint32_t)pp & mask)]; \
+    scur##K = entry; \
+    slink##K = &entry[1]; \
+    stail##K = entry[1]; \
+    shead##K = 0; \
+    sent##K = 0; \
+    sact##K = !(sbud##K == 0 || scand##K <= slow##K || scand##K >= (uint32_t)pp); \
+}
+#define FX92_STEP(K) { \
+    sent##K = 1; \
+    sbud##K--; \
+    uint32_t *e = &slots[2 * (scand##K & mask)]; \
+    uint32_t start = sbndA##K < sbndB##K ? sbndA##K : sbndB##K; \
+    int32_t l; \
+    { \
+        int32_t ll2 = (int32_t)start; \
+        int32_t rem2 = smaxl##K - ll2; \
+        while (rem2 >= 16) { \
+            uint64_t wa2, wb2, wa3, wb3; \
+            memcpy(&wa2, d + spos##K + ll2, 8); \
+            memcpy(&wb2, d + (int32_t)scand##K + ll2, 8); \
+            memcpy(&wa3, d + spos##K + ll2 + 8, 8); \
+            memcpy(&wb3, d + (int32_t)scand##K + ll2 + 8, 8); \
+            uint64_t x2 = wa2 ^ wb2; \
+            if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); rem2 = 0; break; } \
+            uint64_t x3 = wa3 ^ wb3; \
+            if (x3) { ll2 += 8 + (int32_t)(__builtin_ctzll(x3) >> 3); rem2 = 0; break; } \
+            ll2 += 16; \
+            rem2 -= 16; \
+        } \
+        if (ll2 < smaxl##K && rem2 >= 16) rem2 = 15; \
+        while (rem2 >= 8) { \
+            uint64_t wa2, wb2; \
+            memcpy(&wa2, d + spos##K + ll2, 8); \
+            memcpy(&wb2, d + (int32_t)scand##K + ll2, 8); \
+            uint64_t x2 = wa2 ^ wb2; \
+            if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); break; } \
+            ll2 += 8; \
+            rem2 -= 8; \
+        } \
+        if (ll2 < smaxl##K && rem2 < 8) { \
+            while (ll2 < smaxl##K && d[spos##K + ll2] == d[(int32_t)scand##K + ll2]) ll2++; \
+        } \
+        l = ll2; \
+    } \
+    if (l > sbest##K) { \
+        if (scnt##K < 332) { \
+            spair##K[scnt##K].dist = (uint32_t)spos##K - scand##K; \
+            spair##K[scnt##K].len = (uint32_t)l; \
+            scnt##K++; \
+        } \
+        sbest##K = l; \
+    } \
+    if (l >= smaxl##K) { \
+        *scur##K = e[0]; \
+        *slink##K = e[1]; \
+        stail##K = e[1]; \
+        shead##K = 1; \
+        sact##K = 0; \
+    } else { \
+        if (d[spos##K + l] < d[(int32_t)scand##K + l]) { \
+            *slink##K = scand##K; \
+            slink##K = &e[0]; \
+            sbndA##K = (uint32_t)l; \
+        } else { \
+            *scur##K = scand##K; \
+            e = &e[1]; \
+            scur##K = e; \
+            sbndB##K = (uint32_t)l; \
+        } \
+        if (sbud##K == 0) { \
+            sact##K = 0; \
+        } else { \
+            scand##K = e[0]; \
+            FX92_PF(K) \
+            if (scand##K <= slow##K || scand##K >= (uint32_t)spos##K) sact##K = 0; \
+        } \
+    } \
+}
+static __attribute__((noinline)) int32_t rv_fx92_search_pair(RvFx81Find *f, const uint8_t *restrict d, int32_t pos) {
+    uint32_t *restrict slots = f->slots;
+    uint32_t mask = RV_FX81_MASK;
+    RvFx81Pair *spair0 = f->pairs;
+    RvFx81Pair *spair1 = f->spec_pairs;
+    int32_t spos0, spos1, smaxl0, smaxl1, sbud0, sbud1, sbest0, sbest1;
+    uint32_t scand0, scand1, slow0, slow1;
+    uint32_t *scur0, *scur1, *slink0, *slink1;
+    uint32_t sbndA0, sbndB0, sbndA1, sbndB1, stail0, stail1;
+    int sact0, sact1, shead0, shead1, sent0, sent1, scnt0, scnt1;
+    f->next_insert = (uint32_t)pos + 1;
+    FX92_PRELUDE(0, pos)
+    FX92_PRELUDE(1, pos + 1)
+    f->next_insert = (uint32_t)pos + 2;
+    while (sact0 || sact1) {
+        if (sact0) FX92_STEP(0)
+        if (sact1) FX92_STEP(1)
+    }
+    if (sent0 && !shead0) { *scur0 = 0; *slink0 = stail0; }
+    if (sent1 && !shead1) { *scur1 = 0; *slink1 = stail1; }
+    rv_fx81_tail(f, d, (uint32_t)pos);
+    rv_fx81_tail(f, d, (uint32_t)(pos + 1));
+    FX81ST(4);
+    FX81ADD(6, scnt0);
+    int32_t result0 = 0;
+    if (scnt0 > 0 && (int32_t)spair0[scnt0 - 1].len >= 64) {
+        int32_t cap = (int32_t)f->limit - pos;
+        if (cap > 332) cap = 332;
+        int32_t dist = (int32_t)spair0[scnt0 - 1].dist;
+        spair0[scnt0 - 1].len = (uint32_t)rv_mlen(d, pos, dist, cap, (int32_t)f->slice_n);
+    }
+    if (scnt0 > 0) result0 = (int32_t)spair0[scnt0 - 1].len;
+    f->pair_count = scnt0;
+    f->cache_pos = pos;
+    f->cache_len = result0;
+    int32_t result1 = 0;
+    if (scnt1 > 0 && (int32_t)spair1[scnt1 - 1].len >= 64) {
+        int32_t cap = (int32_t)f->limit - (pos + 1);
+        if (cap > 332) cap = 332;
+        int32_t dist = (int32_t)spair1[scnt1 - 1].dist;
+        spair1[scnt1 - 1].len = (uint32_t)rv_mlen(d, pos + 1, dist, cap, (int32_t)f->slice_n);
+    }
+    if (scnt1 > 0) result1 = (int32_t)spair1[scnt1 - 1].len;
+    f->spec_count = scnt1;
+    f->spec_len = result1;
+    f->spec_pos = pos + 1;
+    return result0;
+}
+#undef FX92_PRELUDE
+#undef FX92_STEP
+#undef FX92_PF
+#endif
 static void rv_fx81_insert_only(RvFx81Find *f, const uint8_t *d, int32_t p) {
     FX81ST(5);
+#if RV_FX92_IL2S
+    if (f->spec_pos == p) { f->spec_pos = -1; return; }
+#endif
     if (p < 1 || (uint32_t)p >= f->limit) return;
     int32_t maxl = (int32_t)(f->limit - (uint32_t)p);
     if (maxl > RV_FX81_MAXLEN) maxl = RV_FX81_MAXLEN;
@@ -3442,8 +3655,38 @@ static void rv_fx81_catchup(RvFx81Find *f, const uint8_t *d, int32_t pos) {
 }
 static int32_t rv_fx81_search(RvFx81Find *f, const uint8_t *d, int32_t pos) {
     FX81ST(0);
+#if RV_FX92_IL2S
+    if (pos == f->spec_pos) {
+        int32_t r = f->spec_len;
+        memcpy(f->pairs, f->spec_pairs, sizeof f->spec_pairs[0] * (size_t)f->spec_count);
+        f->pair_count = f->spec_count;
+        f->spec_pos = -1;
+        f->spec_count = 0;
+        f->cache_pos = pos;
+        f->cache_len = r;
+        return r;
+    }
+#endif
     if (pos == f->cache_pos) return f->cache_len;
     rv_fx81_catchup(f, d, pos);
+#if RV_FX92_IL2S
+    if (pos > 0 && (uint32_t)(pos + 1) < f->limit && f->spec_pos != pos + 1) {
+        int32_t mx0 = (int32_t)f->limit - pos;
+        if (mx0 > RV_FX81_MAXLEN) mx0 = RV_FX81_MAXLEN;
+        int32_t mx1 = (int32_t)f->limit - (pos + 1);
+        if (mx1 > RV_FX81_MAXLEN) mx1 = RV_FX81_MAXLEN;
+        uint32_t head0 = f->bank[pos & 3][2];
+        uint32_t head1 = f->bank[(pos + 1) & 3][2];
+        uint32_t w0, w1, ha, hb, hc0, hc1;
+        memcpy(&w0, d + pos, 4);
+        memcpy(&w1, d + pos + 1, 4);
+        rv_fx81_hashes(w0, &ha, &hb, &hc0);
+        rv_fx81_hashes(w1, &ha, &hb, &hc1);
+        if (mx0 > 0 && mx1 > 0 && hc0 != hc1 && head0 != head1 &&
+            head1 != (uint32_t)pos && head0 != (uint32_t)(pos + 1))
+            return rv_fx92_search_pair(f, d, pos);
+    }
+#endif
     f->next_insert = (uint32_t)pos + 1;
     f->pair_count = 0;
     int32_t result = 0;
