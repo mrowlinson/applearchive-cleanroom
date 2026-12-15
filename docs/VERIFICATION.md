@@ -1155,3 +1155,116 @@ exhausted. Master f9a275b9 stands as landed above: aa pooled
 footprint ~138 MiB on dir16 default threads. Follow-up queue
 moves to RAM (fx96 census dispatched in parallel with this
 docs lane).
+
+## RAM pass (fx96 census + fx98 retention second cut) + convergence (2026-12-15)
+
+RAM follow-up to the fx93-fx95 perf-frontier closure above:
+fx96fin ran a fresh ours-vs-oracle RAM census, fx98decmeta
+closed its sole WATCH cell with a decode-retention cut, and
+the RAM queue is converged at master `66cfeea2` (no further
+RAM lane opened; reopen only on a new flagged census cell).
+
+### fx96fin census: method and ranked result
+
+- Method: `/usr/bin/time -l` maxrss (bytes to MiB), median3
+  interleaved ours-vs-oracle with alternating start, oracle
+  `/usr/bin/aa` + `/usr/bin/aea`; load1 per rep min/med/max
+  4.7/5.35/7.42. 106 timed reps, 18 cells, rc=0 all. AAR
+  decode ran the SAME oracle-made archive on both sides;
+  python legs median5 via `$AEAD_PY src/encode.py`.
+- Flag rule: delta >20 MiB AND ratio >1.25. Result: 0 flagged
+  of 16 ours-vs-oracle cells. Max delta is the sole WATCH:
+  dec-lz4-flat100000 ours 32.062 vs oracle 23.469 MiB,
+  +8.593 MiB / 1.366x (delta <20, so WATCH not FLAG); entry
+  slope ours 2.910 vs oracle 1.693 MiB/10k (fx85 reproduced).
+- All other cells ours leaner, 0.26-0.99x. Headline cells:
+  enc-lzraven-dir16-def 137.125 vs 192.453 MiB (0.71x; t1
+  36.422 vs 49.109, 0.74x); AEA enc p0/p3 11.375/12.438 vs
+  44.688/44.891 MiB (0.255x/0.277x), AEA dec 0.64-0.71x;
+  dec-dir16 lz4 13.297 vs 29.547 (0.45x) and lzraven 7.469
+  vs 27.062 (0.28x); raw/lz4 enc 0.93-0.99x both thread modes.
+- lzma parity is the format floor: enc-def 229.359 vs
+  227.281 MiB (+2.078, 1.009x), delta inside the rep spread
+  (ours reps 208-229 MiB); enc-t1 0.990x. No candidate.
+- Python legs (median5): py-enc-lz4-dir16 18.984 MiB,
+  py-enc-lzraven-dir16 62.938 MiB. The fx82-era spike class
+  was absent 5/5 this run; the intermittent class stands
+  (n=5 does not disprove it), but the medians justify no
+  lazy-import candidate.
+
+### Alloc audit: presize already exact, no candidate opened
+
+Grep audit of malloc/calloc/realloc/memset found 181 sites
+across `src/c/lzravenc.c`, `src/c/aae.c`, `src/c/aeadc.c`,
+`src/aad.c`. Presize-exact sites (current master lines):
+
+- Deferred dir metadata presized `nalloc = nitems`
+  (`src/aad.c:4440`; `Rec` is `src/aad.c:2995`). The
+  dec-flat100k WATCH was already presize-exact, so its
+  residual lever was retention, not presize and not a pool.
+- Slot dst presized by algorithm cap: `encode_presized`
+  (`src/c/aae.c:1443`), `cap = alg_block_cap(st->ak, n)`
+  (`src/c/aae.c:1446`). Covers the T=1 buffer question:
+  every t1 cell was already leaner (raw 0.927x, lz4 0.956x,
+  lzma 0.990x, lzraven 0.742x).
+- lzraven finder buffers grow-once on `cap_n`
+  (`src/c/lzravenc.c:961`); per-worker charge is exact-bound
+  via `lzraven_workspace_bytes` (`src/c/lzravenc.c:5450`)
+  into `per_job_bytes` (`src/c/aae.c:1366`, charge at
+  `src/c/aae.c:1390`, 32 MiB `fixed_est` at
+  `src/c/aae.c:1397`).
+
+Verdicts: flagged cells none, so no presize candidate was
+opened anywhere; leaner cells already carry presize shapes.
+
+### fx98decmeta: retention second cut (sole WATCH closed)
+
+Decode-only cut in `src/aad.c`, merged `66cfeea2`:
+
+- Compact streaming index `SItem` 32B (`src/aad.c:2275`),
+  replacing the 128B `Item` on the streaming path only;
+  `parse_stream_pass` (`src/aad.c:2414`) fills it.
+- `lazy_load2` (`src/aad.c:2290`) loads an `SItem` into the
+  caller's scratch `Item`; `load_item` resolver at
+  `src/aad.c:2389` (streaming uses scratch, legacy path
+  untouched).
+- Seen packs: `SeenEnt` 12B->8B (`src/aad.c:3783`, assert
+  `src/aad.c:3784`); `SeenInoEnt` 24B->16B
+  (`src/aad.c:3795`, asserts `src/aad.c:3796`-`3797`).
+
+Gates (median3, same fx96fin archives):
+
+| cell | base ours | fix ours | oracle |
+|---|---|---|---|
+| dec-flat10000 | 5.875 MiB | 4.453 MiB | 8.078 MiB |
+| dec-flat100000 | 33.484 MiB | 18.500 MiB | 23.469 MiB |
+
+FP@100k 33.484 -> 18.5 MiB PASS <=28 (margin 9.5 MiB);
+slope 3.068 -> 1.561 MiB/10k PASS <=2.2, now below the
+same-session oracle slope 1.71. Parent first-hand spots
+land in the same 17.8-20.5 MiB class (branch-build reps
+18677760/19349504 B; merged-build 21544960/20545536 B),
+all leaner than oracle 23.469 MiB. Wall paired-median
+1.071x informational only (ABAB, loads 7.1-8.6, no gate).
+
+Batteries: lane c-battery 1128 GREEN and test_cli 146/146
+GREEN, and parent first-hand verification GREEN on both
+trees (c-battery on the fx98 tree; `make test` on both
+pristine master and the fx98 tree; merged test_cli
+146/146). The lane `make test` leg3 (lzraven parity) RED
+in the detached lane worktree was adjudicated an
+invocation artifact; parity pins unchanged (stream
+118/8, corpus 26/11). No pin changes from this cut.
+
+### Convergence declaration
+
+Zero flagged cells (fx96) + sole WATCH closed leaner than
+oracle (fx98 FP and slope, parent spots corroborating) =
+RAM converged. The remaining Opus queue items are measured
+moot by the fx96 matrix: AEA seek-back (AEA enc already
+0.26-0.28x, dec 0.64-0.71x -- no seek-back-sized retention
+to reclaim); lzma window (1.009x parity = format floor);
+T=1 buffer (presized dst audit above, all t1 cells leaner);
+py lazy imports (medians 18.984/62.938 MiB; spike remains
+intermittent-class, absent 5/5, not disproven and not a
+median problem).
