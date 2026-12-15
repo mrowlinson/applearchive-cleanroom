@@ -1160,6 +1160,9 @@ static int rv_mlen(const uint8_t *d, int32_t pos, int32_t dist, int32_t cap,
                    int32_t endpos) {
     int32_t lim = cap < endpos - pos ? cap : endpos - pos;
     int32_t l = 0;
+#if RV_FX89_MLENFB
+    if (lim >= 16 && d[pos] != d[pos - dist]) return 0;
+#endif
     /* word-at-a-time lcp (little-endian ctz gives first diff byte);
      * loads stay within [0,endpos) as l+8<=lim<=endpos-pos. */
     while (l + 16 <= lim) {
@@ -2498,6 +2501,2742 @@ done:
     return payload;
 }
 
+
+/* --- fx81 oracle-spec finder/parse (clauses2, rea2-ravev) ---
+ * Finder: tables A u16[8192] / B u16[65536] / C u32[1048576]
+ * (clauses2 sec.2, mult 0x97654321, word@pos+3 registered pos+2,
+ * epoch-extended u16 heads), 4 rep banks literal cycle (sec.3),
+ * suffix-ordered chain splice budget 48/walk window 2^23
+ * (sec.4), search rep len2/len3 fast paths + walk1 recording
+ * preset best=3 (sec.5), insert-every-position catch-up (sec.6).
+ * Parse (sec.7-8): best_rep>=64 rep commit, hashlen>=64 hash
+ * commit, else full DP relax. DP in 0x1000 chunks (4096 class),
+ * frozen pricing per chunk refreshed along committed best path
+ * (sec.9 cadence adaptation). Pricing: exact -log2 CDF table =
+ * closed form of sec.9 curve cumdiff (512 entries measured);
+ * literal integer builders not replicable (X3 unknown).
+ * Short blocks <=63B raw via existing dispatch (sec.12).
+ * Backend rv_sim_encode/rv_reverse_encode unchanged. */
+#ifndef RV_USE_ONLINE
+#define RV_USE_ONLINE 1
+#endif
+#if RV_USE_ONLINE
+#ifndef RV_FX81_MASK
+/* fx89: finder slot window right-sized to 2MiB (slots 16MiB/slice
+ * vs 32MiB at 8MiB window): FP per-thread peak halves, walk budget
+ * spends on nearer candidates (dir4/dir16 sizes improve slightly,
+ * planted <=2MiB-window cells unchanged). */
+#define RV_FX81_MASK 0x1fffffu
+#endif
+#ifndef RV_FX81_BUDGET
+#define RV_FX81_BUDGET 48
+#endif
+#define RV_FX81_MAXLEN 64
+#ifndef RV_FX81_THR
+#define RV_FX81_THR 64
+#endif
+#ifndef RV_FX81_HASHMIN_BR
+#define RV_FX81_HASHMIN_BR 1
+#endif
+#ifndef RV_FX81_TMP
+#define RV_FX81_TMP 16384
+#endif
+#ifndef RV_FX81_AUG
+#define RV_FX81_AUG 0
+#endif
+#ifndef RV_FX81_CONT
+#define RV_FX81_CONT 0
+#endif
+#ifndef RV_FX81_CLEAN
+#define RV_FX81_CLEAN 0
+#endif
+#ifndef RV_FX81_TAILMODE
+#define RV_FX81_TAILMODE 0
+#endif
+#ifndef RV_FX81_WALK1B
+#define RV_FX81_WALK1B 0
+#endif
+#ifndef RV_FX81_BMODE
+#define RV_FX81_BMODE 0
+#endif
+#ifndef RV_FX81_SKIPFIND
+#define RV_FX81_SKIPFIND 1000000
+#endif
+#ifndef RV_FX81_COMP
+#define RV_FX81_COMP 1
+#endif
+#ifndef RV_FX81_LAZY
+#define RV_FX81_LAZY 1
+#endif
+#ifndef RV_FX81_NOSPLICEINS
+#define RV_FX81_NOSPLICEINS 0
+#endif
+#ifndef RV_FX81_BADV
+#define RV_FX81_BADV 0
+#endif
+#ifndef RV_FX81_PF
+#define RV_FX81_PF 1
+#endif
+#ifndef RV_FX81_MEMO
+#define RV_FX81_MEMO 0
+#endif
+#ifndef RV_FX81_COMP3
+#define RV_FX81_COMP3 0
+#endif
+#ifndef RV_FX81_FORCE
+#define RV_FX81_FORCE 0
+#endif
+#ifndef RV_FX81_S16
+#define RV_FX81_S16 0
+#endif
+#ifndef RV_FX81_S16MASK
+#define RV_FX81_S16MASK 0u
+#endif
+#ifndef RV_FX81_REFRESH
+#define RV_FX81_REFRESH 2048
+#endif
+#ifndef RV_FX81_CHUNK
+#define RV_FX81_CHUNK 4096
+#endif
+#define RV_FX81_WIN (RV_FX81_CHUNK + 512)
+#ifndef RV_FX84_PF1
+#define RV_FX84_PF1 0
+#endif
+#ifndef RV_FX88_PFBOTH
+#define RV_FX88_PFBOTH 0
+#endif
+#ifndef RV_FX88_LCP16
+#define RV_FX88_LCP16 1
+#endif
+#ifndef RV_FX88_EXTGATE
+/* fx91: baked on (bound-skip in ext_relax, byte-identical; paired
+ * vs fx91 ARM B base 0.9898 kept12). */
+#define RV_FX88_EXTGATE 1
+#endif
+#ifndef RV_FX88_CHHOIST
+#define RV_FX88_CHHOIST 0
+#endif
+#ifndef RV_FX88_PPTR
+#define RV_FX88_PPTR 0
+#endif
+#ifndef RV_FX89_EARLY1
+#define RV_FX89_EARLY1 0
+#endif
+#ifndef RV_FX89_EARLY2
+#define RV_FX89_EARLY2 0
+#endif
+#ifndef RV_FX89_DRAIN
+#define RV_FX89_DRAIN 0
+#endif
+#ifndef RV_FX89_BW1
+#define RV_FX89_BW1 48
+#endif
+#ifndef RV_FX89_BINS
+#define RV_FX89_BINS 48
+#endif
+#ifndef RV_FX89_THR
+#define RV_FX89_THR 0
+#endif
+#ifndef RV_FX89_THRBOTH
+#define RV_FX89_THRBOTH 1
+#endif
+#ifndef RV_FX89_LCPH
+#define RV_FX89_LCPH 0
+#endif
+#ifndef RV_FX89_LCP8
+#define RV_FX89_LCP8 0
+#endif
+#ifndef RV_FX89_HOT
+#define RV_FX89_HOT 0
+#endif
+#ifndef RV_FX89_PFINS
+#define RV_FX89_PFINS 1
+#endif
+#ifndef RV_FX89_PF1INS
+#define RV_FX89_PF1INS 0
+#endif
+#ifndef RV_FX89_MEMGUARD
+#define RV_FX89_MEMGUARD 1
+#endif
+#ifndef RV_FX89_MLENFB
+#define RV_FX89_MLENFB 0
+#endif
+#ifndef RV_FX91_IL2
+#define RV_FX91_IL2 1
+#endif
+#ifndef RV_FX91_BLEAN
+#define RV_FX91_BLEAN 1
+#endif
+#ifndef RV_FX92_IL2S
+#define RV_FX92_IL2S 1
+#endif
+#if RV_FX91_BLEAN && (RV_FX87_LLASC || RV_FX88_CHHOIST || RV_FX88_PPTR)
+#error RV_FX91_BLEAN requires RV_FX87_LLASC, RV_FX88_CHHOIST, RV_FX88_PPTR off
+#endif
+#ifndef RV_FX84_PF2
+#define RV_FX84_PF2 0
+#endif
+#ifndef RV_FX84_TAILPF
+#define RV_FX84_TAILPF 0
+#endif
+#ifndef RV_FX84_NOGUARD
+#define RV_FX84_NOGUARD 0
+#endif
+#ifndef RV_FX84_PFLOC
+#define RV_FX84_PFLOC 3
+#endif
+#ifndef RV_FX84_UNROLL2
+#define RV_FX84_UNROLL2 0
+#endif
+#ifndef RV_FX84_HCFAST
+#define RV_FX84_HCFAST 0
+#endif
+#ifndef RV_FX84_FINLINE
+#define RV_FX84_FINLINE 0
+#endif
+#ifndef RV_FX87_PRICING
+#define RV_FX87_PRICING 1
+#endif
+#ifndef RV_FX87_FORCEC
+#define RV_FX87_FORCEC 1
+#endif
+#ifndef RV_FX87_EXTCAP
+#define RV_FX87_EXTCAP 1
+#endif
+#ifndef RV_FX87_EXT
+#define RV_FX87_EXT 1
+#endif
+#ifndef RV_FX87_LAZYGATE
+#define RV_FX87_LAZYGATE 1
+#endif
+#ifndef RV_FX87_INFINIT
+#define RV_FX87_INFINIT 1
+#endif
+#ifndef RV_FX87_LLASC
+#define RV_FX87_LLASC 0
+#endif
+#if RV_FX87_EXT && RV_FX87_PRICING == 1
+#define RV_FX87_MARGIN 420
+#else
+#define RV_FX87_MARGIN 640
+#endif
+#ifndef RV_FX87_REP1CNT
+#define RV_FX87_REP1CNT 0
+#endif
+#ifndef RV_FX87_EXT1
+#define RV_FX87_EXT1 1
+#endif
+#ifndef RV_FX88_U32
+#define RV_FX88_U32 1
+#endif
+#if RV_FX88_U32 && RV_FX87_PRICING != 1
+#error RV_FX88_U32 requires RV_FX87_PRICING==1
+#endif
+#if RV_FX88_U32
+typedef uint32_t Fx88Cost;
+#define FX88_INF ((Fx88Cost)0xffffffffu)
+#define FX88_LT(a, b) ((a) < (b))
+#else
+typedef double Fx88Cost;
+#define FX88_INF INFINITY
+#define FX88_LT(a, b) ((a) < (b) - 1e-12)
+#endif
+#if RV_FX84_FINLINE
+#define RV84_SPLICE_ATTR inline __attribute__((always_inline))
+#elif RV_FX89_HOT
+#define RV84_SPLICE_ATTR __attribute__((hot))
+#else
+#define RV84_SPLICE_ATTR
+#endif
+typedef struct { uint32_t dist; uint32_t len; } RvFx81Pair;
+typedef struct {
+    uint16_t *tabA;
+    uint16_t *tabB;
+    uint32_t *tabC;
+    uint32_t bank[4][3];
+    uint32_t *slots;
+    size_t slots_cap;
+    uint32_t limit;
+    uint32_t next_insert;
+    size_t slice_n;
+    RvFx81Pair pairs[332];
+#if RV_FX81_S16
+    uint32_t *s16tab;
+    uint32_t s16epoch;
+    int32_t h16pos;
+    uint32_t h16val;
+#endif
+#if RV_FX81_AUG
+    int32_t *heads2;
+    uint32_t *ex4;
+    uint32_t *ex3;
+#endif
+    int pair_count;
+    int32_t cache_pos;
+    int32_t cache_len;
+#if RV_FX92_IL2S
+    int32_t spec_pos;
+    int32_t spec_len;
+    int spec_count;
+    RvFx81Pair spec_pairs[332];
+#endif
+} RvFx81Find;
+static _Thread_local RvFx81Find rv_fx81_tls;
+#ifdef RV_FX81_STATS
+static long rv_fx81_st[16];
+#define FX81ST(i) rv_fx81_st[i]++
+#define FX81ADD(i,v) do{rv_fx81_st[i]+=(v);}while(0)
+#else
+#define FX81ST(i) ((void)0)
+#define FX81ADD(i,v) ((void)0)
+#endif
+static _Thread_local RvTokNode *rv_fx81_nodes_tls;
+typedef struct {
+    int32_t prev;
+    RvTok tok;
+    int32_t reps[4];
+    uint8_t state;
+    int32_t cmid;
+    int32_t cprev;
+    RvTok ctok;
+} RvFx81Back;
+typedef struct {
+    RvLad mat[7][4];
+    uint8_t mv[7][4];
+    RvLad rep[4];
+    uint8_t rv_[4];
+    double repRS[4][16];
+    uint8_t rrs[4];
+} RvFx81LadCache;
+typedef struct {
+    int32_t memo_dist[4];
+    int32_t memo_len[4];
+    int32_t memo_pos1;
+    int memo_mask;
+} RvFx81Memo;
+static int rv_fx81_build(size_t n) {
+    RvFx81Find *f = &rv_fx81_tls;
+#if RV_FX81_AUG
+    if (!f->heads2) {
+        f->heads2 = malloc(65536 * sizeof(int32_t));
+        f->ex4 = malloc(262144 * sizeof(uint32_t));
+        f->ex3 = malloc(131072 * sizeof(uint32_t));
+        if (!f->heads2 || !f->ex4 || !f->ex3) return -1;
+    }
+    memset(f->heads2, 0xFF, 65536 * sizeof(int32_t));
+    memset(f->ex4, 0, 262144 * sizeof(uint32_t));
+    memset(f->ex3, 0, 131072 * sizeof(uint32_t));
+#endif
+#if RV_FX81_S16
+    if (!f->s16tab) {
+        f->s16tab = malloc(2 * (1u << 20) * sizeof(uint32_t));
+        if (!f->s16tab) return -1;
+        memset(f->s16tab, 0, 2 * (1u << 20) * sizeof(uint32_t));
+        f->s16epoch = 0;
+    }
+    f->s16epoch++;
+    if (f->s16epoch >= 255) {
+        memset(f->s16tab, 0, 2 * (1u << 20) * sizeof(uint32_t));
+        f->s16epoch = 1;
+    }
+    f->h16pos = -1;
+#endif
+    if (!f->tabA) {
+        f->tabA = malloc(8192 * sizeof(uint16_t));
+        f->tabB = malloc(65536 * sizeof(uint16_t));
+        f->tabC = malloc(1048576 * sizeof(uint32_t));
+        if (!f->tabA || !f->tabB || !f->tabC) return -1;
+    }
+    size_t entries = n > 32 ? n - 32 : 0;
+    if (entries > (size_t)(RV_FX81_MASK + 1u)) entries = (size_t)(RV_FX81_MASK + 1u);
+#if RV_FX81_CLEAN
+    entries += 4;
+#endif
+    if (f->slots_cap < 2 * entries) {
+        uint32_t *np = realloc(f->slots, 2 * entries * sizeof(uint32_t));
+        if (!np) return -1;
+        f->slots = np;
+        f->slots_cap = 2 * entries;
+    }
+    if (entries) memset(f->slots, 0, 2 * entries * sizeof(uint32_t));
+    memset(f->tabA, 0, 8192 * sizeof(uint16_t));
+    memset(f->tabB, 0, 65536 * sizeof(uint16_t));
+    memset(f->tabC, 0, 1048576 * sizeof(uint32_t));
+    memset(f->bank, 0, sizeof f->bank);
+    f->limit = n > 32 ? (uint32_t)(n - 32) : 0;
+    f->next_insert = 1;
+    f->slice_n = n;
+    f->pair_count = 0;
+    f->cache_pos = -1;
+    f->cache_len = 0;
+#if RV_FX92_IL2S
+    f->spec_pos = -1;
+    f->spec_len = 0;
+    f->spec_count = 0;
+#endif
+    return 0;
+}
+static inline void rv_fx81_hashes(uint32_t w, uint32_t *hA, uint32_t *hB,
+                                  uint32_t *hC) {
+    *hA = ((w >> 8) & 0xffu) ^ (((w & 0xffu) * 0x97654321u) >> 19);
+    *hB = ((w >> 8) & 0xffffu) ^ (((w & 0xffu) * 0x97654321u) >> 16);
+    *hC = (((w & 0xffffu) * 0x97654321u) >> 12) ^ (w >> 16);
+}
+static inline uint32_t rv_fx81_ext(uint32_t v, uint32_t entry) {
+    uint32_t ext = (v & 0xffff0000u) | entry;
+    if (ext >= v) ext -= 0x10000u;
+    if (ext > v) ext = 0;
+    return ext;
+}
+static void rv_fx81_tail(RvFx81Find *f, const uint8_t *d, uint32_t p) {
+    uint32_t v = p + 2;
+    int b = (int)((p & 3u) ^ 2u);
+    uint32_t hA = f->bank[b][0], hB = f->bank[b][1], hC = f->bank[b][2];
+    f->bank[b][0] = rv_fx81_ext(v, f->tabA[hA]);
+    f->bank[b][1] = rv_fx81_ext(v, f->tabB[hB]);
+    f->bank[b][2] = f->tabC[hC];
+#if RV_FX81_CLEAN
+    f->slots[2 * (v & RV_FX81_MASK)] = v;
+    f->slots[2 * (v & RV_FX81_MASK) + 1] = f->bank[b][2];
+#endif
+    f->tabA[hA] = (uint16_t)v;
+    f->tabB[hB] = (uint16_t)v;
+    f->tabC[hC] = v;
+    uint32_t w;
+    memcpy(&w, d + p + 3, 4);
+    uint32_t nA, nB, nC;
+    rv_fx81_hashes(w, &nA, &nB, &nC);
+#if RV_FX81_PF
+    __builtin_prefetch(&f->tabA[nA], 1, RV_FX84_PFLOC);
+    __builtin_prefetch(&f->tabB[nB], 1, RV_FX84_PFLOC);
+    __builtin_prefetch(&f->tabC[nC], 1, RV_FX84_PFLOC);
+#endif
+    int wb = (int)((p - 1) & 3u);
+    f->bank[wb][0] = nA;
+    f->bank[wb][1] = nB;
+    f->bank[wb][2] = nC;
+#if RV_FX81_AUG
+    if ((size_t)p + 2 <= f->slice_n)
+        f->heads2[(uint32_t)d[p] | ((uint32_t)d[p + 1] << 8)] = (int32_t)p;
+    if ((size_t)p + 3 <= f->slice_n) {
+        uint32_t k3 = (uint32_t)d[p] | ((uint32_t)d[p + 1] << 8) |
+                      ((uint32_t)d[p + 2] << 16);
+        f->ex3[(size_t)rv_hash32(k3) & 131071u] = p + 1;
+    }
+    if ((size_t)p + 4 <= f->slice_n) {
+        uint32_t w4;
+        memcpy(&w4, d + p, 4);
+        uint32_t *e2 = &f->ex4[((size_t)rv_hash32(w4) & 131071u) << 1];
+        e2[1] = e2[0];
+        e2[0] = p + 1;
+    }
+#endif
+#if RV_FX81_S16
+    if ((size_t)p + 16 <= f->slice_n) {
+        uint32_t h16;
+        if (f->h16pos == (int32_t)p) {
+            h16 = f->h16val;
+        } else {
+            uint64_t a16, b16;
+            memcpy(&a16, d + p, 8);
+            memcpy(&b16, d + p + 8, 8);
+            h16 = rv_khash(a16, b16);
+        }
+        if ((h16 & RV_FX81_S16MASK) == 0) {
+            size_t bk = (size_t)(h16 >> 2) & ((1u << 20) - 1);
+            uint32_t *e2 = &f->s16tab[bk << 1];
+            e2[1] = e2[0];
+            e2[0] = (f->s16epoch << 24) | ((p + 1) & 0xFFFFFFu);
+        }
+    }
+#endif
+#if RV_FX84_TAILPF
+    if (p + 1 < f->limit) {
+        uint32_t cn = f->bank[(p + 1) & 3u][2];
+        if (cn <= p) {
+            __builtin_prefetch(&f->slots[2 * (cn & RV_FX81_MASK)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + cn, 0, RV_FX84_PFLOC);
+        }
+    }
+#endif
+}
+static int rv_fx81_lcp(const uint8_t *d, int32_t pos, int32_t cand,
+                       int32_t start, int32_t maxl) {
+    int32_t cap = maxl - start;
+    if (cap <= 0) return start;
+    return start + rv_mlen(d, pos + start, pos - cand, cap, pos + maxl);
+}
+static inline int32_t rv_fx84_lcp0(const uint8_t *restrict d, int32_t pos,
+                                   uint32_t cand, int32_t maxl) {
+    int32_t ll = 0;
+    int32_t rem = maxl;
+    while (rem >= 8) {
+        uint64_t wa, wb;
+        memcpy(&wa, d + pos + ll, 8);
+        memcpy(&wb, d + (int32_t)cand + ll, 8);
+        uint64_t x = wa ^ wb;
+        if (x) { ll += (int32_t)(__builtin_ctzll(x) >> 3); return ll; }
+        ll += 8;
+        rem -= 8;
+    }
+    while (ll < maxl && d[pos + ll] == d[(int32_t)cand + ll]) ll++;
+    return ll;
+}
+static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restrict d, int32_t pos,
+                           int32_t cand0, int32_t maxl, int mode,
+                           int32_t *best_io) {
+#if RV_FX81_CLEAN
+    if (mode != 1) return;
+    {
+        uint32_t low2 = (uint32_t)pos > RV_FX81_MASK ? (uint32_t)pos - RV_FX81_MASK : 0;
+        int32_t budget2 = RV_FX81_BUDGET;
+        uint32_t cand2 = (uint32_t)cand0;
+        while (budget2-- > 0 && cand2 > low2 && cand2 < (uint32_t)pos) {
+            int32_t l = rv_fx81_lcp(d, pos, (int32_t)cand2, 0, maxl);
+            if (best_io && l > *best_io) {
+                if (f->pair_count < 332) {
+                    f->pairs[f->pair_count].dist = (uint32_t)pos - cand2;
+                    f->pairs[f->pair_count].len = (uint32_t)l;
+                    f->pair_count++;
+                }
+                *best_io = l;
+                if (l >= maxl) break;
+            }
+            cand2 = f->slots[2 * (cand2 & RV_FX81_MASK) + 1];
+        }
+    }
+    return;
+#endif
+    uint32_t mask = RV_FX81_MASK;
+    uint32_t *restrict slots = f->slots;
+    uint32_t low = (uint32_t)pos > mask ? (uint32_t)pos - mask : 0;
+    int32_t budget = (mode == 1 ? RV_FX89_BW1 : RV_FX89_BINS);
+    uint32_t cand = (uint32_t)cand0;
+    if (budget == 0 || cand <= low || cand >= (uint32_t)pos) return;
+    uint32_t *entry = &f->slots[2 * ((uint32_t)pos & mask)];
+    uint32_t *linkp = &entry[1];
+    uint32_t *curE = entry;
+    uint32_t tail_saved = entry[1];
+    uint32_t tail_live = entry[1];
+    uint32_t boundA = 0, boundB = 0;
+#if RV_FX89_EARLY1 || RV_FX89_EARLY2 || RV_FX89_THR
+    int fx89_seenA = 0, fx89_seenB = 0;
+    int32_t fx89_since = 0;
+#endif
+    int32_t pend_lcp =
+#if RV_FX84_UNROLL2
+        rv_fx84_lcp0(d, pos, cand, maxl);
+#else
+        -2;
+#endif
+    uint32_t *e = NULL;
+    int head_copy = 0;
+#if RV_FX84_HCFAST
+    {
+        int32_t l0 =
+#if RV_FX84_UNROLL2
+            pend_lcp;
+#else
+            rv_fx84_lcp0(d, pos, cand, maxl);
+#endif
+        if (l0 >= maxl) {
+            uint32_t *e0 = &slots[2 * (cand & mask)];
+            if (mode == 1 && best_io && l0 > *best_io) {
+                if (f->pair_count < 332) {
+                    f->pairs[f->pair_count].dist = (uint32_t)pos - cand;
+                    f->pairs[f->pair_count].len = (uint32_t)l0;
+                    f->pair_count++;
+                }
+                *best_io = l0;
+            }
+            entry[0] = e0[0];
+            entry[1] = e0[1];
+            return;
+        }
+    }
+#endif
+    for (;;) {
+        FX81ST(7);
+        FX81ADD(mode == 1 ? 12 : 13, 1);
+#if RV_FX89_EARLY1 || RV_FX89_EARLY2
+        if (fx89_seenA && fx89_seenB &&
+            ((mode == 1 && RV_FX89_EARLY1) || (mode != 1 && RV_FX89_EARLY2)) &&
+            fx89_since >= RV_FX89_DRAIN)
+            break;
+#endif
+#if RV_FX89_THR
+        if (mode == 1 && best_io && *best_io >= RV_FX89_THR &&
+            (!RV_FX89_THRBOTH || (fx89_seenA && fx89_seenB)))
+            break;
+#endif
+        budget--;
+        e = &slots[2 * (cand & mask)];
+        tail_live = e[1];
+        int32_t spec_a = -1, spec_b = -1;
+#if RV_FX84_UNROLL2
+        {
+            uint32_t na2 = e[0], nb2 = e[1];
+            if (na2 > low && na2 < (uint32_t)pos) {
+                __builtin_prefetch(&slots[2 * (na2 & mask)], 0, RV_FX84_PFLOC);
+                spec_a = rv_fx84_lcp0(d, pos, na2, maxl);
+            }
+            if (nb2 > low && nb2 < (uint32_t)pos) {
+                __builtin_prefetch(&slots[2 * (nb2 & mask)], 0, RV_FX84_PFLOC);
+                spec_b = rv_fx84_lcp0(d, pos, nb2, maxl);
+            }
+        }
+#elif RV_FX84_PF1
+        if (!RV_FX89_PF1INS || mode != 1) {
+            uint32_t na = e[0], nb = e[1];
+            if (na > low && na < (uint32_t)pos) {
+                __builtin_prefetch(&slots[2 * (na & mask)], 0, RV_FX84_PFLOC);
+                __builtin_prefetch(d + na, 0, RV_FX84_PFLOC);
+            }
+            if (nb > low && nb < (uint32_t)pos) {
+                __builtin_prefetch(&slots[2 * (nb & mask)], 0, RV_FX84_PFLOC);
+                __builtin_prefetch(d + nb, 0, RV_FX84_PFLOC);
+            }
+#if RV_FX84_PF2
+            if (na > low && na < (uint32_t)pos) {
+                uint32_t a0 = slots[2 * (na & mask)];
+                uint32_t a1 = slots[2 * (na & mask) + 1];
+                if (a0 > low && a0 < (uint32_t)pos) {
+                    __builtin_prefetch(&slots[2 * (a0 & mask)], 0, RV_FX84_PFLOC);
+                    __builtin_prefetch(d + a0, 0, RV_FX84_PFLOC);
+                }
+                if (a1 > low && a1 < (uint32_t)pos) {
+                    __builtin_prefetch(&slots[2 * (a1 & mask)], 0, RV_FX84_PFLOC);
+                    __builtin_prefetch(d + a1, 0, RV_FX84_PFLOC);
+                }
+            }
+            if (nb > low && nb < (uint32_t)pos) {
+                uint32_t b0 = slots[2 * (nb & mask)];
+                uint32_t b1 = slots[2 * (nb & mask) + 1];
+                if (b0 > low && b0 < (uint32_t)pos) {
+                    __builtin_prefetch(&slots[2 * (b0 & mask)], 0, RV_FX84_PFLOC);
+                    __builtin_prefetch(d + b0, 0, RV_FX84_PFLOC);
+                }
+                if (b1 > low && b1 < (uint32_t)pos) {
+                    __builtin_prefetch(&slots[2 * (b1 & mask)], 0, RV_FX84_PFLOC);
+                    __builtin_prefetch(d + b1, 0, RV_FX84_PFLOC);
+                }
+            }
+#endif
+        }
+#endif
+        uint32_t start = boundA < boundB ? boundA : boundB;
+        int32_t l;
+#if RV_FX84_UNROLL2
+        if (pend_lcp >= (int32_t)start) {
+            l = pend_lcp;
+        } else
+#endif
+        {
+            int32_t ll2 = (int32_t)start;
+            int32_t rem2 = maxl - ll2;
+#if RV_FX88_LCP16
+#if RV_FX89_LCPH
+            if (rem2 >= 8) {
+                uint64_t wh1, wh2;
+                memcpy(&wh1, d + pos + ll2, 8);
+                memcpy(&wh2, d + (int32_t)cand + ll2, 8);
+                uint64_t xh = wh1 ^ wh2;
+                if (xh) { ll2 += (int32_t)(__builtin_ctzll(xh) >> 3); rem2 = 0; }
+                else { ll2 += 8; rem2 -= 8; }
+            }
+#endif
+#if RV_FX89_LCP8
+            while (rem2 >= 8) {
+                uint64_t wa2, wb2;
+                memcpy(&wa2, d + pos + ll2, 8);
+                memcpy(&wb2, d + (int32_t)cand + ll2, 8);
+                uint64_t x2 = wa2 ^ wb2;
+                if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); rem2 = 0; break; }
+                ll2 += 8; rem2 -= 8;
+            }
+            if (ll2 < maxl && rem2 < 8) {
+                while (ll2 < maxl && d[pos + ll2] == d[(int32_t)cand + ll2]) ll2++;
+            }
+#else
+            while (rem2 >= 16) {
+                uint64_t wa2, wb2, wa3, wb3;
+                memcpy(&wa2, d + pos + ll2, 8);
+                memcpy(&wb2, d + (int32_t)cand + ll2, 8);
+                memcpy(&wa3, d + pos + ll2 + 8, 8);
+                memcpy(&wb3, d + (int32_t)cand + ll2 + 8, 8);
+                uint64_t x2 = wa2 ^ wb2;
+                if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); rem2 = 0; break; }
+                uint64_t x3 = wa3 ^ wb3;
+                if (x3) { ll2 += 8 + (int32_t)(__builtin_ctzll(x3) >> 3); rem2 = 0; break; }
+                ll2 += 16;
+                rem2 -= 16;
+            }
+#endif
+            if (ll2 < maxl && rem2 >= 16) rem2 = 15;
+            while (rem2 >= 8) {
+                uint64_t wa2, wb2;
+                memcpy(&wa2, d + pos + ll2, 8);
+                memcpy(&wb2, d + (int32_t)cand + ll2, 8);
+                uint64_t x2 = wa2 ^ wb2;
+                if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); break; }
+                ll2 += 8;
+                rem2 -= 8;
+            }
+            if (ll2 < maxl && rem2 < 8) {
+                while (ll2 < maxl && d[pos + ll2] == d[(int32_t)cand + ll2]) ll2++;
+            }
+#endif
+            l = ll2;
+        }
+        FX81ADD(14, l - (int32_t)start);
+        if (mode == 1 && best_io && l > *best_io) {
+            if (f->pair_count < 332) {
+                f->pairs[f->pair_count].dist = (uint32_t)pos - cand;
+                f->pairs[f->pair_count].len = (uint32_t)l;
+                f->pair_count++;
+            }
+            *best_io = l;
+#if RV_FX89_EARLY1 || RV_FX89_EARLY2
+            fx89_since = 0;
+        } else if (mode == 1) fx89_since++;
+        if (mode != 1 && fx89_seenA && fx89_seenB) fx89_since++;
+#else
+        }
+#endif
+        if (l >= maxl) {
+            *curE = e[0];
+            *linkp = e[1];
+            tail_saved = e[1];
+            head_copy = 1;
+            break;
+        }
+        if (d[pos + l] < d[(int32_t)cand + l]) {
+#if RV_FX89_EARLY1 || RV_FX89_EARLY2 || RV_FX89_THR
+            fx89_seenA = 1;
+#endif
+            *linkp = cand;
+            linkp = &e[0];
+            boundA = (uint32_t)l;
+#if RV_FX84_UNROLL2
+            pend_lcp = spec_a;
+#endif
+#if RV_FX81_BADV
+            e = &e[1];
+#endif
+        } else {
+#if RV_FX89_EARLY1 || RV_FX89_EARLY2 || RV_FX89_THR
+            fx89_seenB = 1;
+#endif
+            *curE = cand;
+            e = &e[1];
+            curE = e;
+            if (mode == 1) boundB = (uint32_t)l;
+#if RV_FX84_UNROLL2
+            pend_lcp = spec_b;
+#endif
+        }
+        if (budget == 0) break;
+        cand = e[0];
+#if RV_FX81_PF && (!RV_FX84_PF1 || RV_FX88_PFBOTH)
+        if (cand > low && cand < (uint32_t)pos) {
+            __builtin_prefetch(&slots[2 * (cand & mask)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + cand, 0, RV_FX84_PFLOC);
+        }
+#endif
+#if RV_FX81_BMODE == 1
+        (void)start;
+#elif RV_FX81_WALK1B
+        boundB = start;
+#else
+        if (mode != 1) boundB = start;
+#endif
+#if RV_FX84_NOGUARD
+        if (cand <= low) break;
+#else
+        if (cand <= low || cand >= (uint32_t)pos) break;
+#endif
+    }
+    if (!head_copy) {
+        *curE = 0;
+#if RV_FX81_TAILMODE == 1
+        tail_saved = tail_live;
+#endif
+    }
+    *linkp = tail_saved;
+}
+#if RV_FX91_IL2 && (RV_FX84_UNROLL2 || RV_FX81_BADV || !RV_FX88_LCP16)
+#error RV_FX91_IL2 requires RV_FX84_UNROLL2 and RV_FX81_BADV off, RV_FX88_LCP16 on
+#endif
+#if RV_FX91_IL2
+/* fx91 ARM A: branched 2-lane insert-only interleave. Per-lane body is the
+ * mode-2 rv_fx81_splice loop verbatim (direction branch kept so speculative
+ * child loads supply MLP, scalar LCP tail); scalar lane state in registers.
+ * Byte-identical by hazard checks in catchup: distinct heads + cross
+ * exclusion => disjoint bucket trees. */
+#if RV_FX81_PF
+#define FX91_PF(K) \
+    if (icand##K > ilow##K && icand##K < (uint32_t)ipos##K) { \
+        __builtin_prefetch(&slots[2 * (icand##K & mask)], 0, RV_FX84_PFLOC); \
+        __builtin_prefetch(d + icand##K, 0, RV_FX84_PFLOC); \
+    }
+#else
+#define FX91_PF(K) ((void)0)
+#endif
+#define FX91_STEP(K) { \
+    ient##K = 1; \
+    ibud##K--; \
+    uint32_t *e = &slots[2 * (icand##K & mask)]; \
+    uint32_t start = ibndA##K < ibndB##K ? ibndA##K : ibndB##K; \
+    int32_t l; \
+    { \
+        int32_t ll2 = (int32_t)start; \
+        int32_t rem2 = imaxl##K - ll2; \
+        while (rem2 >= 16) { \
+            uint64_t wa2, wb2, wa3, wb3; \
+            memcpy(&wa2, d + ipos##K + ll2, 8); \
+            memcpy(&wb2, d + (int32_t)icand##K + ll2, 8); \
+            memcpy(&wa3, d + ipos##K + ll2 + 8, 8); \
+            memcpy(&wb3, d + (int32_t)icand##K + ll2 + 8, 8); \
+            uint64_t x2 = wa2 ^ wb2; \
+            if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); rem2 = 0; break; } \
+            uint64_t x3 = wa3 ^ wb3; \
+            if (x3) { ll2 += 8 + (int32_t)(__builtin_ctzll(x3) >> 3); rem2 = 0; break; } \
+            ll2 += 16; \
+            rem2 -= 16; \
+        } \
+        if (ll2 < imaxl##K && rem2 >= 16) rem2 = 15; \
+        while (rem2 >= 8) { \
+            uint64_t wa2, wb2; \
+            memcpy(&wa2, d + ipos##K + ll2, 8); \
+            memcpy(&wb2, d + (int32_t)icand##K + ll2, 8); \
+            uint64_t x2 = wa2 ^ wb2; \
+            if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); break; } \
+            ll2 += 8; \
+            rem2 -= 8; \
+        } \
+        if (ll2 < imaxl##K && rem2 < 8) { \
+            while (ll2 < imaxl##K && d[ipos##K + ll2] == d[(int32_t)icand##K + ll2]) ll2++; \
+        } \
+        l = ll2; \
+    } \
+    if (l >= imaxl##K) { \
+        *icur##K = e[0]; \
+        *ilink##K = e[1]; \
+        itail##K = e[1]; \
+        ihead##K = 1; \
+        iact##K = 0; \
+    } else { \
+        if (d[ipos##K + l] < d[(int32_t)icand##K + l]) { \
+            *ilink##K = icand##K; \
+            ilink##K = &e[0]; \
+            ibndA##K = (uint32_t)l; \
+        } else { \
+            *icur##K = icand##K; \
+            e = &e[1]; \
+            icur##K = e; \
+        } \
+        if (ibud##K == 0) { \
+            iact##K = 0; \
+        } else { \
+            icand##K = e[0]; \
+            FX91_PF(K) \
+            ibndB##K = start; \
+            if (icand##K <= ilow##K || icand##K >= (uint32_t)ipos##K) iact##K = 0; \
+        } \
+    } \
+}
+static void rv_fx91_insert_pair(RvFx81Find *f, const uint8_t *restrict d, int32_t p) {
+    uint32_t *restrict slots = f->slots;
+    uint32_t mask = RV_FX81_MASK;
+    int32_t ipos0, ipos1, imaxl0, imaxl1, ibud0, ibud1;
+    uint32_t icand0, icand1, ilow0, ilow1;
+    uint32_t *icur0, *icur1, *ilink0, *ilink1;
+    uint32_t ibndA0, ibndA1, ibndB0, ibndB1, itail0, itail1;
+    int iact0, iact1, ihead0, ihead1, ient0, ient1;
+    {
+        int32_t pp = p + 0;
+        FX81ST(5);
+        ipos0 = pp;
+        int32_t maxl = (int32_t)(f->limit - (uint32_t)pp);
+        if (maxl > RV_FX81_MAXLEN) maxl = RV_FX81_MAXLEN;
+        imaxl0 = maxl;
+        icand0 = f->bank[pp & 3][2];
+#if RV_FX89_PFINS
+        if (icand0 < (uint32_t)pp) {
+            __builtin_prefetch(&slots[2 * (icand0 & mask)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + icand0, 0, RV_FX84_PFLOC);
+        }
+#endif
+        ilow0 = (uint32_t)pp > mask ? (uint32_t)pp - mask : 0;
+        ibud0 = RV_FX89_BINS;
+        ibndA0 = 0;
+        ibndB0 = 0;
+        uint32_t *entry = &slots[2 * ((uint32_t)pp & mask)];
+        icur0 = entry;
+        ilink0 = &entry[1];
+        itail0 = entry[1];
+        ihead0 = 0;
+        ient0 = 0;
+        iact0 = !(ibud0 == 0 || icand0 <= ilow0 || icand0 >= (uint32_t)pp);
+    }
+    {
+        int32_t pp = p + 1;
+        FX81ST(5);
+        ipos1 = pp;
+        int32_t maxl = (int32_t)(f->limit - (uint32_t)pp);
+        if (maxl > RV_FX81_MAXLEN) maxl = RV_FX81_MAXLEN;
+        imaxl1 = maxl;
+        icand1 = f->bank[pp & 3][2];
+#if RV_FX89_PFINS
+        if (icand1 < (uint32_t)pp) {
+            __builtin_prefetch(&slots[2 * (icand1 & mask)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + icand1, 0, RV_FX84_PFLOC);
+        }
+#endif
+        ilow1 = (uint32_t)pp > mask ? (uint32_t)pp - mask : 0;
+        ibud1 = RV_FX89_BINS;
+        ibndA1 = 0;
+        ibndB1 = 0;
+        uint32_t *entry = &slots[2 * ((uint32_t)pp & mask)];
+        icur1 = entry;
+        ilink1 = &entry[1];
+        itail1 = entry[1];
+        ihead1 = 0;
+        ient1 = 0;
+        iact1 = !(ibud1 == 0 || icand1 <= ilow1 || icand1 >= (uint32_t)pp);
+    }
+    while (iact0 || iact1) {
+        if (iact0) FX91_STEP(0)
+        if (iact1) FX91_STEP(1)
+    }
+    if (ient0 && !ihead0) { *icur0 = 0; *ilink0 = itail0; }
+    if (ient1 && !ihead1) { *icur1 = 0; *ilink1 = itail1; }
+    rv_fx81_tail(f, d, (uint32_t)p);
+    rv_fx81_tail(f, d, (uint32_t)(p + 1));
+}
+#undef FX91_STEP
+#undef FX91_PF
+#endif
+#if RV_FX92_IL2S
+/* fx92 STEP1: branched 2-lane search interleave. Lane0 = search(pos) serial
+ * semantics, lane1 = speculative search(pos+1) (pairs cached in spec_*).
+ * Unified mode1 lanes (mode2 rep-full lane records nothing, best>=maxl;
+ * mode1/mode2 tree equality at default BW1=BINS=48 per fx92 STEP0 probe).
+ * noinline: register isolation from inlined cands context (measured).
+ * Hazard:
+ * exact hC buckets distinct + distinct heads + cross checks (wrapper), so
+ * walks touch disjoint slot sets. Tails sequential after both walks.
+ * insert_only(pos+1) later discards spec (wrapper) with tree already done:
+ * mode1/mode2 splice tree equivalence per fx92 STEP0 checksum probe. */
+#if RV_FX81_PF
+#define FX92_PF(K) \
+    if (scand##K > slow##K && scand##K < (uint32_t)spos##K) { \
+        __builtin_prefetch(&slots[2 * (scand##K & mask)], 0, RV_FX84_PFLOC); \
+        __builtin_prefetch(d + scand##K, 0, RV_FX84_PFLOC); \
+    }
+#else
+#define FX92_PF(K) ((void)0)
+#endif
+#define FX92_PRELUDE(K, PP) { \
+    int32_t pp = (PP); \
+    spos##K = pp; \
+    int32_t maxl = (int32_t)(f->limit - (uint32_t)pp); \
+    if (maxl > RV_FX81_MAXLEN) maxl = RV_FX81_MAXLEN; \
+    smaxl##K = maxl; \
+    uint32_t s0 = f->bank[pp & 3][0]; \
+    uint32_t s1 = f->bank[pp & 3][1]; \
+    scand##K = f->bank[pp & 3][2]; \
+    if (scand##K < (uint32_t)pp) { \
+        __builtin_prefetch(&slots[2 * (scand##K & mask)], 0, RV_FX84_PFLOC); \
+        __builtin_prefetch(d + scand##K, 0, RV_FX84_PFLOC); \
+    } \
+    sbest##K = 3; \
+    scnt##K = 0; \
+    int rep_path = 0; \
+    if (s0 != s1 && s0 < (uint32_t)pp && d[pp] == d[s0] && d[pp + 1] == d[s0 + 1]) { \
+        spair##K[scnt##K].dist = (uint32_t)pp - s0; \
+        spair##K[scnt##K].len = 2; \
+        scnt##K++; \
+        rep_path = 1; \
+        uint32_t extcand = s0; \
+        int extoff = 2; \
+        if (s1 < (uint32_t)pp && ((rv_rd32(d + pp) ^ rv_rd32(d + s1)) & 0xffffffu) == 0) { \
+            spair##K[scnt##K].dist = (uint32_t)pp - s1; \
+            spair##K[scnt##K].len = 3; \
+            scnt##K++; \
+            extcand = s1; \
+            extoff = 3; \
+        } \
+        sbest##K = rv_fx81_lcp(d, pp, (int32_t)extcand, extoff, maxl); \
+        spair##K[scnt##K - 1].len = (uint32_t)sbest##K; \
+    } else if (s1 < (uint32_t)pp && ((rv_rd32(d + pp) ^ rv_rd32(d + s1)) & 0xffffffu) == 0) { \
+        spair##K[scnt##K].dist = (uint32_t)pp - s1; \
+        spair##K[scnt##K].len = 3; \
+        scnt##K++; \
+        rep_path = 1; \
+        sbest##K = rv_fx81_lcp(d, pp, (int32_t)s1, 3, maxl); \
+        spair##K[scnt##K - 1].len = (uint32_t)sbest##K; \
+    } \
+    if (!rep_path) sbest##K = 3; \
+    slow##K = (uint32_t)pp > mask ? (uint32_t)pp - mask : 0; \
+    sbud##K = RV_FX89_BW1; \
+    sbndA##K = 0; \
+    sbndB##K = 0; \
+    uint32_t *entry = &slots[2 * ((uint32_t)pp & mask)]; \
+    scur##K = entry; \
+    slink##K = &entry[1]; \
+    stail##K = entry[1]; \
+    shead##K = 0; \
+    sent##K = 0; \
+    sact##K = !(sbud##K == 0 || scand##K <= slow##K || scand##K >= (uint32_t)pp); \
+}
+#define FX92_STEP(K) { \
+    sent##K = 1; \
+    sbud##K--; \
+    uint32_t *e = &slots[2 * (scand##K & mask)]; \
+    uint32_t start = sbndA##K < sbndB##K ? sbndA##K : sbndB##K; \
+    int32_t l; \
+    { \
+        int32_t ll2 = (int32_t)start; \
+        int32_t rem2 = smaxl##K - ll2; \
+        while (rem2 >= 16) { \
+            uint64_t wa2, wb2, wa3, wb3; \
+            memcpy(&wa2, d + spos##K + ll2, 8); \
+            memcpy(&wb2, d + (int32_t)scand##K + ll2, 8); \
+            memcpy(&wa3, d + spos##K + ll2 + 8, 8); \
+            memcpy(&wb3, d + (int32_t)scand##K + ll2 + 8, 8); \
+            uint64_t x2 = wa2 ^ wb2; \
+            if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); rem2 = 0; break; } \
+            uint64_t x3 = wa3 ^ wb3; \
+            if (x3) { ll2 += 8 + (int32_t)(__builtin_ctzll(x3) >> 3); rem2 = 0; break; } \
+            ll2 += 16; \
+            rem2 -= 16; \
+        } \
+        if (ll2 < smaxl##K && rem2 >= 16) rem2 = 15; \
+        while (rem2 >= 8) { \
+            uint64_t wa2, wb2; \
+            memcpy(&wa2, d + spos##K + ll2, 8); \
+            memcpy(&wb2, d + (int32_t)scand##K + ll2, 8); \
+            uint64_t x2 = wa2 ^ wb2; \
+            if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); break; } \
+            ll2 += 8; \
+            rem2 -= 8; \
+        } \
+        if (ll2 < smaxl##K && rem2 < 8) { \
+            while (ll2 < smaxl##K && d[spos##K + ll2] == d[(int32_t)scand##K + ll2]) ll2++; \
+        } \
+        l = ll2; \
+    } \
+    if (l > sbest##K) { \
+        if (scnt##K < 332) { \
+            spair##K[scnt##K].dist = (uint32_t)spos##K - scand##K; \
+            spair##K[scnt##K].len = (uint32_t)l; \
+            scnt##K++; \
+        } \
+        sbest##K = l; \
+    } \
+    if (l >= smaxl##K) { \
+        *scur##K = e[0]; \
+        *slink##K = e[1]; \
+        stail##K = e[1]; \
+        shead##K = 1; \
+        sact##K = 0; \
+    } else { \
+        if (d[spos##K + l] < d[(int32_t)scand##K + l]) { \
+            *slink##K = scand##K; \
+            slink##K = &e[0]; \
+            sbndA##K = (uint32_t)l; \
+        } else { \
+            *scur##K = scand##K; \
+            e = &e[1]; \
+            scur##K = e; \
+            sbndB##K = (uint32_t)l; \
+        } \
+        if (sbud##K == 0) { \
+            sact##K = 0; \
+        } else { \
+            scand##K = e[0]; \
+            FX92_PF(K) \
+            if (scand##K <= slow##K || scand##K >= (uint32_t)spos##K) sact##K = 0; \
+        } \
+    } \
+}
+static __attribute__((noinline)) int32_t rv_fx92_search_pair(RvFx81Find *f, const uint8_t *restrict d, int32_t pos) {
+    uint32_t *restrict slots = f->slots;
+    uint32_t mask = RV_FX81_MASK;
+    RvFx81Pair *spair0 = f->pairs;
+    RvFx81Pair *spair1 = f->spec_pairs;
+    int32_t spos0, spos1, smaxl0, smaxl1, sbud0, sbud1, sbest0, sbest1;
+    uint32_t scand0, scand1, slow0, slow1;
+    uint32_t *scur0, *scur1, *slink0, *slink1;
+    uint32_t sbndA0, sbndB0, sbndA1, sbndB1, stail0, stail1;
+    int sact0, sact1, shead0, shead1, sent0, sent1, scnt0, scnt1;
+    f->next_insert = (uint32_t)pos + 1;
+    FX92_PRELUDE(0, pos)
+    FX92_PRELUDE(1, pos + 1)
+    f->next_insert = (uint32_t)pos + 2;
+    while (sact0 || sact1) {
+        if (sact0) FX92_STEP(0)
+        if (sact1) FX92_STEP(1)
+    }
+    if (sent0 && !shead0) { *scur0 = 0; *slink0 = stail0; }
+    if (sent1 && !shead1) { *scur1 = 0; *slink1 = stail1; }
+    rv_fx81_tail(f, d, (uint32_t)pos);
+    rv_fx81_tail(f, d, (uint32_t)(pos + 1));
+    FX81ST(4);
+    FX81ADD(6, scnt0);
+    int32_t result0 = 0;
+    if (scnt0 > 0 && (int32_t)spair0[scnt0 - 1].len >= 64) {
+        int32_t cap = (int32_t)f->limit - pos;
+        if (cap > 332) cap = 332;
+        int32_t dist = (int32_t)spair0[scnt0 - 1].dist;
+        spair0[scnt0 - 1].len = (uint32_t)rv_mlen(d, pos, dist, cap, (int32_t)f->slice_n);
+    }
+    if (scnt0 > 0) result0 = (int32_t)spair0[scnt0 - 1].len;
+    f->pair_count = scnt0;
+    f->cache_pos = pos;
+    f->cache_len = result0;
+    int32_t result1 = 0;
+    if (scnt1 > 0 && (int32_t)spair1[scnt1 - 1].len >= 64) {
+        int32_t cap = (int32_t)f->limit - (pos + 1);
+        if (cap > 332) cap = 332;
+        int32_t dist = (int32_t)spair1[scnt1 - 1].dist;
+        spair1[scnt1 - 1].len = (uint32_t)rv_mlen(d, pos + 1, dist, cap, (int32_t)f->slice_n);
+    }
+    if (scnt1 > 0) result1 = (int32_t)spair1[scnt1 - 1].len;
+    f->spec_count = scnt1;
+    f->spec_len = result1;
+    f->spec_pos = pos + 1;
+    return result0;
+}
+#undef FX92_PRELUDE
+#undef FX92_STEP
+#undef FX92_PF
+#endif
+static void rv_fx81_insert_only(RvFx81Find *f, const uint8_t *d, int32_t p) {
+    FX81ST(5);
+#if RV_FX92_IL2S
+    if (f->spec_pos == p) { f->spec_pos = -1; return; }
+#endif
+    if (p < 1 || (uint32_t)p >= f->limit) return;
+    int32_t maxl = (int32_t)(f->limit - (uint32_t)p);
+    if (maxl > RV_FX81_MAXLEN) maxl = RV_FX81_MAXLEN;
+#if RV_FX89_PFINS
+    {
+        uint32_t hd = f->bank[p & 3][2];
+        if (hd < (uint32_t)p) {
+            __builtin_prefetch(&f->slots[2 * (hd & RV_FX81_MASK)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + hd, 0, RV_FX84_PFLOC);
+        }
+    }
+#endif
+#if !RV_FX81_NOSPLICEINS
+    rv_fx81_splice(f, d, p, (int32_t)f->bank[p & 3][2], maxl, 2, NULL);
+#endif
+    rv_fx81_tail(f, d, (uint32_t)p);
+}
+static void rv_fx81_catchup(RvFx81Find *f, const uint8_t *d, int32_t pos) {
+    while (f->next_insert < (uint32_t)pos) {
+#if RV_FX91_IL2
+        {
+            uint32_t p = f->next_insert;
+            if (p >= 1 && p + 1 < (uint32_t)pos && p < f->limit &&
+                p + 1 < f->limit && f->bank[p & 3][2] != f->bank[(p + 1) & 3][2] &&
+                f->bank[(p + 1) & 3][2] != p && f->bank[p & 3][2] != p + 1) {
+                rv_fx91_insert_pair(f, d, (int32_t)p);
+                f->next_insert += 2;
+                continue;
+            }
+        }
+#endif
+        rv_fx81_insert_only(f, d, (int32_t)f->next_insert);
+        f->next_insert++;
+    }
+}
+static int32_t rv_fx81_search(RvFx81Find *f, const uint8_t *d, int32_t pos) {
+    FX81ST(0);
+#if RV_FX92_IL2S
+    if (pos == f->spec_pos) {
+        int32_t r = f->spec_len;
+        memcpy(f->pairs, f->spec_pairs, sizeof f->spec_pairs[0] * (size_t)f->spec_count);
+        f->pair_count = f->spec_count;
+        f->spec_pos = -1;
+        f->spec_count = 0;
+        f->cache_pos = pos;
+        f->cache_len = r;
+        return r;
+    }
+#endif
+    if (pos == f->cache_pos) return f->cache_len;
+    rv_fx81_catchup(f, d, pos);
+#if RV_FX92_IL2S
+    if (pos > 0 && (uint32_t)(pos + 1) < f->limit && f->spec_pos != pos + 1) {
+        int32_t mx0 = (int32_t)f->limit - pos;
+        if (mx0 > RV_FX81_MAXLEN) mx0 = RV_FX81_MAXLEN;
+        int32_t mx1 = (int32_t)f->limit - (pos + 1);
+        if (mx1 > RV_FX81_MAXLEN) mx1 = RV_FX81_MAXLEN;
+        uint32_t head0 = f->bank[pos & 3][2];
+        uint32_t head1 = f->bank[(pos + 1) & 3][2];
+        uint32_t w0, w1, ha, hb, hc0, hc1;
+        memcpy(&w0, d + pos, 4);
+        memcpy(&w1, d + pos + 1, 4);
+        rv_fx81_hashes(w0, &ha, &hb, &hc0);
+        rv_fx81_hashes(w1, &ha, &hb, &hc1);
+        if (mx0 > 0 && mx1 > 0 && hc0 != hc1 && head0 != head1 &&
+            head1 != (uint32_t)pos && head0 != (uint32_t)(pos + 1))
+            return rv_fx92_search_pair(f, d, pos);
+    }
+#endif
+    f->next_insert = (uint32_t)pos + 1;
+    f->pair_count = 0;
+    int32_t result = 0;
+    int32_t maxl = (int32_t)f->limit - pos;
+    if (maxl > RV_FX81_MAXLEN) maxl = RV_FX81_MAXLEN;
+    if (maxl > 0 && pos > 0) {
+        uint32_t s0 = f->bank[pos & 3][0];
+        uint32_t s1 = f->bank[pos & 3][1];
+        uint32_t s2 = f->bank[pos & 3][2];
+#if RV_FX81_PF
+        if (s2 < (uint32_t)pos) {
+            __builtin_prefetch(&f->slots[2 * (s2 & RV_FX81_MASK)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + s2, 0, RV_FX84_PFLOC);
+        }
+        if (s0 < (uint32_t)pos) __builtin_prefetch(d + s0, 0, RV_FX84_PFLOC);
+        if (s1 < (uint32_t)pos) __builtin_prefetch(d + s1, 0, RV_FX84_PFLOC);
+#endif
+        int32_t best = 3;
+        int rep_path = 0;
+        if (s0 != s1 && s0 < (uint32_t)pos &&
+            d[pos] == d[s0] && d[pos + 1] == d[s0 + 1]) {
+            f->pairs[f->pair_count].dist = (uint32_t)pos - s0;
+            f->pairs[f->pair_count].len = 2;
+            f->pair_count++;
+            rep_path = 1;
+            uint32_t extcand = s0;
+            int extoff = 2;
+            if (s1 < (uint32_t)pos &&
+                ((rv_rd32(d + pos) ^ rv_rd32(d + s1)) & 0xffffffu) == 0) {
+                f->pairs[f->pair_count].dist = (uint32_t)pos - s1;
+                f->pairs[f->pair_count].len = 3;
+                f->pair_count++;
+                extcand = s1;
+                extoff = 3;
+            }
+            best = rv_fx81_lcp(d, pos, (int32_t)extcand, extoff, maxl);
+            f->pairs[f->pair_count - 1].len = (uint32_t)best;
+        } else if (s1 < (uint32_t)pos &&
+                   ((rv_rd32(d + pos) ^ rv_rd32(d + s1)) & 0xffffffu) == 0) {
+            f->pairs[f->pair_count].dist = (uint32_t)pos - s1;
+            f->pairs[f->pair_count].len = 3;
+            f->pair_count++;
+            rep_path = 1;
+            best = rv_fx81_lcp(d, pos, (int32_t)s1, 3, maxl);
+            f->pairs[f->pair_count - 1].len = (uint32_t)best;
+        }
+        if (rep_path) {
+            if (best >= maxl)
+                rv_fx81_splice(f, d, pos, (int32_t)s2, maxl, 2, NULL);
+            else
+                rv_fx81_splice(f, d, pos, (int32_t)s2, maxl, 1, &best);
+        } else {
+            best = 3;
+            rv_fx81_splice(f, d, pos, (int32_t)s2, maxl, 1, &best);
+        }
+        rv_fx81_tail(f, d, (uint32_t)pos);
+        if (f->pair_count > 0 &&
+            (int32_t)f->pairs[f->pair_count - 1].len >= 64) {
+            int32_t cap = (int32_t)f->limit - pos;
+            if (cap > 332) cap = 332;
+            int32_t dist = (int32_t)f->pairs[f->pair_count - 1].dist;
+            f->pairs[f->pair_count - 1].len =
+                (uint32_t)rv_mlen(d, pos, dist, cap, (int32_t)f->slice_n);
+        }
+        result = f->pair_count ? (int32_t)f->pairs[f->pair_count - 1].len : 0;
+    }
+    FX81ST(4);
+    FX81ADD(6, f->pair_count);
+#ifdef RV_FX81_TRACEPOS
+    if (pos == RV_FX81_TRACEPOS) {
+        fprintf(stderr, "TRACE pos=%d pairs=", pos);
+        for (int i2 = 0; i2 < f->pair_count; i2++)
+            fprintf(stderr, "(%u,%u) ", f->pairs[i2].dist, f->pairs[i2].len);
+        fprintf(stderr, "\n");
+    }
+#endif
+    f->cache_pos = pos;
+    f->cache_len = result;
+    return result;
+}
+/* --- fx87 integer pricing (rea3-price clauses3; builders/cadence
+ * ported from fx86 a95b682f, adapted to chunk-live state: chunked
+ * 4096 clamp+reset parse, force-commit segment breaks, single live
+ * pm model aliased as fm during each segment sweep) ---
+ * CURVE[i]=floor(1024*log2(512/(i+0.5))), i<512 else 0 (2048 u16).
+ * term(a,b)=CURVE[((u32)(a-(b&0x3fff))>>5)&0x7ff]. Len builder rows:
+ * Tneg=rep_short[pc], Tmid=rep_r1[pc], Thigh[pc]=rep_r2[pc],
+ * Thigh[4]=rep_e10. Dist builder: Tmain=mat_r1[cc][pc],
+ * Tsecond[pc]=mat_r2[pc], Tsecond[4]=mat_e10. Price region layout
+ * oracle: len classes pc*0x80B (256 u16), dist classes at 256 u16
+ * +cc*256+pc*64; flat reads spill within region (len<=348 rep,
+ * len<=332 hash), slack zeroed past 0x1000B region (clauses3 U4
+ * finder-sub garbage unknowable; zero = documented deviation).
+ * Cadence: build32 per >63B block from current cumdists; per
+ * emitted token entry0 countdown -> single-class rebuild at 0,
+ * else inline entry[len] recompute for len<=63 (len>63 stale).
+ * All fx81 DP terms in CURVE units (1/1024 bit). */
+static uint16_t rv_fx87_curve[2048];
+static pthread_once_t rv_fx87_once = PTHREAD_ONCE_INIT;
+static void rv_fx87_curve_init(void) {
+    for (int i = 0; i < 2048; i++)
+        rv_fx87_curve[i] = i < 512 ? (uint16_t)(1024.0 * log2(512.0 / (i + 0.5))) : 0;
+}
+static inline uint32_t rv_fx87_term(uint32_t a, uint32_t b) {
+    uint32_t diff = a - (b & 0x3fffu);
+    return rv_fx87_curve[(diff >> 5) & 0x7ff];
+}
+static inline Fx88Cost rv_fx87_symint_raw(const uint16_t cdf[16], int sym) {
+    return (Fx88Cost)rv_fx87_term(cdf[sym], cdf[(sym - 1) & 15]);
+}
+static inline Fx88Cost rv_fx87_bitint_raw(int p, int sym) {
+    int f = sym ? 16384 - p : p;
+    if (f < 0) f = 0;
+    if (f > 16384) f = 16384;
+    return (Fx88Cost)rv_fx87_curve[(f >> 5) & 0x7ff];
+}
+/* mode1: all terms CURVE-integer; mode2: builders integer (/1024
+ * via lenp/distp), other terms exact -log2; mode0: all exact. */
+static inline Fx88Cost rv_fx87_symc(const uint16_t cdf[16], int sym) {
+#if RV_FX87_PRICING == 1
+    return rv_fx87_symint_raw(cdf, sym);
+#else
+    return rv_symcost(cdf, sym);
+#endif
+}
+static inline Fx88Cost rv_fx87_bitc(int p, int sym) {
+#if RV_FX87_PRICING == 1
+    return rv_fx87_bitint_raw(p, sym);
+#else
+    return rv_bitcost(p, sym);
+#endif
+}
+#define RV_FX87_PW 2560
+typedef struct { uint16_t w[RV_FX87_PW]; } RvFx87Price;
+static _Thread_local RvFx87Price rv_fx87_price_tls;
+static inline Fx88Cost rv_fx87_lenp(int pc, int32_t len) {
+    int idx = pc * 64 + (int)len;
+    Fx88Cost v = (Fx88Cost)((idx >= 0 && idx < RV_FX87_PW) ? rv_fx87_price_tls.w[idx] : 0);
+#if RV_FX87_PRICING == 2
+    return v * (1.0 / 1024.0);
+#else
+    return v;
+#endif
+}
+static inline Fx88Cost rv_fx87_distp(int cc, int pc, int32_t len) {
+    int idx = 256 + cc * 256 + pc * 64 + (int)len;
+    Fx88Cost v = (Fx88Cost)((idx >= 0 && idx < RV_FX87_PW) ? rv_fx87_price_tls.w[idx] : 0);
+#if RV_FX87_PRICING == 2
+    return v * (1.0 / 1024.0);
+#else
+    return v;
+#endif
+}
+static uint32_t rv_fx87_len_entry(const RvModel *m, int pc, int len) {
+    int s = len - 18;
+    if (s < 0)
+        return rv_fx87_term(m->rep_short[pc][s + 16], m->rep_short[pc][(s - 1) & 15]);
+    if (s < 10)
+        return rv_fx87_term(m->rep_r1[pc][s], m->rep_r1[pc][(s - 1) & 15]);
+    int x = s - 10;
+    uint32_t t1 = rv_fx87_term(m->rep_r1[pc][(x >> 4) + 10],
+                               m->rep_r1[pc][((x >> 4) + 9) & 15]);
+    const uint16_t *Th = x < 16 ? m->rep_e10 : m->rep_r2[pc];
+    uint32_t t2 = rv_fx87_term(Th[x & 15], Th[(s + 0x15) & 15]);
+    return (t1 + t2) & 0xffffu;
+}
+static uint32_t rv_fx87_dist_entry(const RvModel *m, int cc, int pc, int len) {
+    int s = len - 2;
+    if (s < 10)
+        return rv_fx87_term(m->mat_r1[cc][pc][s], m->mat_r1[cc][pc][(s - 1) & 15]);
+    int x = s - 10;
+    int q = ((x >> 3) & ~1) >> 1;
+    uint32_t t1 = rv_fx87_term(m->mat_r1[cc][pc][10 + q], m->mat_r1[cc][pc][9 + q]);
+    const uint16_t *Ts = x < 16 ? m->mat_e10 : m->mat_r2[pc];
+    uint32_t t2 = rv_fx87_term(Ts[x & 15], Ts[(s + 5) & 15]);
+    return (t1 + t2) & 0xffffu;
+}
+static void rv_fx87_build_len_cls(RvFx87Price *p, const RvModel *m, int pc) {
+    uint16_t *o = &p->w[pc * 64];
+    o[0] = 16; o[1] = 0;
+    for (int len = 2; len < 64; len++) o[len] = (uint16_t)rv_fx87_len_entry(m, pc, len);
+}
+static void rv_fx87_build_dist_cls(RvFx87Price *p, const RvModel *m, int cc, int pc) {
+    uint16_t *o = &p->w[256 + cc * 256 + pc * 64];
+    o[0] = 16; o[1] = 0;
+    for (int len = 2; len < 64; len++) o[len] = (uint16_t)rv_fx87_dist_entry(m, cc, pc, len);
+}
+static void rv_fx87_build32(const RvModel *m) {
+    RvFx87Price *p = &rv_fx87_price_tls;
+    pthread_once(&rv_fx87_once, rv_fx87_curve_init);
+    memset(p, 0, sizeof *p);
+    for (int pc = 0; pc < 4; pc++) rv_fx87_build_len_cls(p, m, pc);
+    for (int cc = 0; cc < 7; cc++)
+        for (int pc = 0; pc < 4; pc++) rv_fx87_build_dist_cls(p, m, cc, pc);
+}
+/* emitter cadence per applied token (m already advanced by rv_apply) */
+static void rv_fx87_price_apply(const RvModel *m, const RvTok *t, int32_t pos) {
+#if RV_FX87_PRICING
+    RvFx87Price *p = &rv_fx87_price_tls;
+    if (t->kind == RV_REP || (RV_FX87_REP1CNT && t->kind == RV_REP1)) {
+        int pc = (int)(pos & 3);
+        uint16_t *o = &p->w[pc * 64];
+        uint16_t c = (uint16_t)(o[0] - 1);
+        o[0] = c;
+        if (c == 0) rv_fx87_build_len_cls(p, m, pc);
+        else if (t->len >= 2 && t->len <= 63)
+            o[t->len] = (uint16_t)rv_fx87_len_entry(m, pc, (int)t->len);
+    } else if (t->kind == RV_NEW) {
+        int cc = t->cmd;
+        int pc = (int)(pos & 3);
+        uint16_t *o = &p->w[256 + cc * 256 + pc * 64];
+        uint16_t c = (uint16_t)(o[0] - 1);
+        o[0] = c;
+        if (c == 0) rv_fx87_build_dist_cls(p, m, cc, pc);
+        else if (t->len >= 2 && t->len <= 63)
+            o[t->len] = (uint16_t)rv_fx87_dist_entry(m, cc, pc, (int)t->len);
+    }
+#else
+    (void)m; (void)t; (void)pos;
+#endif
+}
+static Fx88Cost rv_fx87_lit_cost(const RvModel *fm, const uint8_t *d, int32_t pos,
+                               int st, const int32_t *reps) {
+    uint8_t byte = d[pos];
+    int ps = (int)(pos & 3);
+    int hi = byte >> 4, lo = byte & 15;
+    int prev2 = d[pos - 1] >> 6;
+    int lc = kLamCtx[st];
+    Fx88Cost c = rv_fx87_bitint_raw(fm->is_match[st][ps], 1);
+    if (lc >= 3) {
+        c += rv_fx87_symint_raw(fm->lit_hi[ps][prev2], hi);
+        c += rv_fx87_symint_raw(fm->lit_lo[ps][prev2][hi], lo);
+    } else {
+        int mb = d[pos - reps[0]];
+        c += rv_fx87_symint_raw(fm->lam_hi[lc][prev2][mb >> 4], hi);
+        if (hi == (mb >> 4))
+            c += rv_fx87_symint_raw(fm->lam_lo[lc][mb & 15], lo);
+        else
+            c += rv_fx87_symint_raw(fm->lit_lo[ps][prev2][hi], lo);
+    }
+    return c;
+}
+static Fx88Cost rv_fx87_lit_any(const RvModel *fm, const uint8_t *d, int32_t pos,
+                              int st, const int32_t *reps) {
+#if RV_FX87_PRICING == 1
+    return rv_fx87_lit_cost(fm, d, pos, st, reps);
+#else
+    return rv_lit_cost74(fm, d, pos, st, reps);
+#endif
+}
+static _Thread_local Fx88Cost rv_fx81_dp_tls[RV_FX81_WIN];
+static _Thread_local RvFx81Back rv_fx81_back_tls[RV_FX81_WIN];
+static _Thread_local RvTokNode rv_fx81_tmp_tls[RV_FX81_TMP];
+#if RV_FX88_CHHOIST
+typedef struct { int32_t reps[4]; uint8_t st; int done; } Fx88Ch;
+/* relax_len with lazy-cached child reps/state: within one rep-k or
+ * hash-pair length loop the child node depends only on (kind, idx)
+ * resp. (kind, dist), so compute it on first improvement only. */
+static inline int rv_fx88_relax_ch(Fx88Cost *dp, RvFx81Back *back,
+                                   int32_t base, int32_t pos,
+                                   Fx88Cost basecost, const int32_t *preps,
+                                   int pst, uint8_t kind, uint8_t cmd,
+                                   uint8_t idx, int32_t dist, int32_t len,
+                                   Fx88Cost cost, int32_t cend, Fx88Ch *ch) {
+    int32_t np = pos + len;
+    if (np > cend) return 0;
+    Fx88Cost nc = basecost + cost;
+    Fx88Cost *slot = &dp[np - base];
+    if (FX88_LT(nc, *slot)) {
+        *slot = nc;
+        RvFx81Back *bk = &back[np - base];
+        if (!ch->done) {
+            RvTok tt;
+            ch->done = 1;
+            tt.dist = dist; tt.len = len; tt.kind = kind;
+            tt.cmd = cmd; tt.idx = idx; tt.byte = 0;
+            rv_child_node(preps, pst, &tt, ch->reps, &ch->st);
+        }
+        bk->prev = pos;
+        bk->tok.dist = dist; bk->tok.len = len; bk->tok.kind = kind;
+        bk->tok.cmd = cmd; bk->tok.idx = idx; bk->tok.byte = 0;
+        memcpy(bk->reps, ch->reps, sizeof ch->reps);
+        bk->state = ch->st;
+        bk->cmid = 0;
+        return 1;
+    }
+    return 0;
+}
+#endif
+static inline int rv_fx81_relax_len(Fx88Cost *dp, RvFx81Back *back,
+                                    int32_t base, int32_t pos,
+                                    Fx88Cost basecost, const int32_t *preps,
+                                    int pst, uint8_t kind, uint8_t cmd,
+                                    uint8_t idx, int32_t dist, int32_t len,
+                                    Fx88Cost cost, int32_t cend) {
+    int32_t np = pos + len;
+    if (np > cend) return 0;
+    Fx88Cost nc = basecost + cost;
+    Fx88Cost *slot = &dp[np - base];
+    if (FX88_LT(nc, *slot)) {
+        RvTok t;
+        t.dist = dist; t.len = len; t.kind = kind;
+        t.cmd = cmd; t.idx = idx; t.byte = 0;
+        *slot = nc;
+        RvFx81Back *bk = &back[np - base];
+        bk->prev = pos; bk->tok = t;
+        rv_child_node(preps, pst, &t, bk->reps, &bk->state);
+        bk->cmid = 0;
+        return 1;
+    }
+    return 0;
+}
+static inline int rv_fx81_relax(Fx88Cost *dp, RvFx81Back *back, int32_t base,
+                                int32_t pos, const RvTok *t, Fx88Cost cost,
+                                const int32_t *preps, int pst, int32_t cend) {
+    int32_t ln = (t->kind == RV_LIT || t->kind == RV_REP1) ? 1 : t->len;
+    int imp = rv_fx81_relax_len(dp, back, base, pos, dp[pos - base], preps,
+                                pst, t->kind, t->cmd, t->idx, t->dist, ln,
+                                cost, cend);
+    if (imp && t->kind == RV_LIT) back[pos + ln - base].tok.byte = t->byte;
+    return imp;
+}
+static void rv_fx81_composite(const RvModel *fm, const uint8_t *d,
+                              int32_t q, int32_t cend, Fx88Cost *dp,
+                              RvFx81Back *back, int32_t base,
+                              const int32_t *reps, int pst,
+                              const RvTok *ft, Fx88Cost matchcost,
+                              RvFx81LadCache *lc) {
+    int32_t distd = ft->dist;
+    int32_t e = q + ft->len;
+    if (e >= cend || distd <= 0) return;
+#if RV_FX87_EXTCAP
+    if (ft->kind == RV_REP) {
+        uint32_t u1, u2;
+        if (distd + 4 > q) return;
+        memcpy(&u1, d + q - 4, 4);
+        memcpy(&u2, d + q - 4 - distd, 4);
+        if (u1 == u2) return;
+    }
+#endif
+    Fx88Cost basecost = dp[q - base];
+    int32_t reps2[4];
+    uint8_t st2;
+    int have2 = 0;
+#if RV_FX87_EXTCAP
+    int gmax = ft->kind == RV_REP ? 3 : 2;
+#else
+    int gmax = (RV_FX81_COMP3 && ft->kind == RV_REP) ? 3 : 2;
+#endif
+    for (int g = 1; g <= gmax; g++) {
+        int32_t qq = e + g;
+        if (qq >= cend) break;
+#if RV_FX87_EXTCAP
+        int32_t capv = cend - qq < 63 ? cend - qq : 63;
+#else
+        int32_t capv = 256;
+#endif
+        int c;
+        if (qq + 8 <= cend) {
+            uint64_t wa, wb;
+            memcpy(&wa, d + qq, 8);
+            memcpy(&wb, d + qq - distd, 8);
+            uint64_t x = wa ^ wb;
+            if (x) { c = (int)(__builtin_ctzll(x) >> 3); if (c < 2) continue; }
+            else c = rv_mlen_k(d, qq, distd, capv, cend, 8);
+        } else {
+            if (d[qq] != d[qq - distd]) continue;
+            c = rv_mlen(d, qq, distd, capv, cend);
+            if (c < 2) continue;
+        }
+        if (!have2) { rv_child_node(reps, pst, ft, reps2, &st2); have2 = 1; }
+        int stc = st2;
+        Fx88Cost cost = matchcost;
+        for (int i2 = 0; i2 < g; i2++) {
+#if RV_FX87_PRICING
+            cost += rv_fx87_lit_any(fm, d, e + i2, stc, reps2);
+#else
+            cost += rv_lit_cost74(fm, d, e + i2, stc, reps2);
+#endif
+            stc = kLitNext[stc];
+        }
+        int ps = (int)(qq & 3);
+#if RV_FX87_PRICING
+        Fx88Cost rc = rv_fx87_bitc(fm->is_match[stc][ps], 0);
+        RvTok rt;
+        rt.dist = distd; rt.len = c; rt.kind = RV_REP; rt.idx = 0; rt.byte = 0;
+        (void)lc;
+        if (c <= 17) {
+            rt.cmd = 8;
+            rc += rv_fx87_symc(fm->cmd[stc], 8) + rv_fx87_lenp(ps, c);
+        } else {
+            rt.cmd = 12;
+            rc += rv_fx87_symc(fm->cmd[stc], 12) + rv_fx87_lenp(ps, c);
+        }
+#else
+        Fx88Cost rc = rv_bitcost(fm->is_match[stc][ps], 0);
+        RvTok rt;
+        rt.dist = distd; rt.len = c; rt.kind = RV_REP; rt.idx = 0; rt.byte = 0;
+        if (c <= 17) {
+            rt.cmd = 8;
+            rc += rv_symcost(fm->cmd[stc], 8) + rv_symcost(fm->rep_short[ps], c - 2);
+        } else {
+            rt.cmd = 12;
+            if (!lc->rv_[ps]) { rv_lad_pre(fm->rep_r1[ps], fm->rep_e10, fm->rep_e14, fm->rep_r2[ps], &lc->rep[ps]); lc->rv_[ps] = 1; }
+            rc += rv_symcost(fm->cmd[stc], 12) + rv_lad_v(&lc->rep[ps], c - 18);
+        }
+#endif
+        cost += rc;
+        int32_t np = qq + c;
+        if (np > cend) continue;
+        Fx88Cost nc = basecost + cost;
+        Fx88Cost *slot = &dp[np - base];
+        if (FX88_LT(nc, *slot)) {
+            *slot = nc;
+            RvFx81Back *bk = &back[np - base];
+            int32_t creps[4];
+            uint8_t cst;
+            rv_child_node(reps2, (uint8_t)stc, &rt, creps, &cst);
+            bk->prev = qq; bk->tok = rt;
+            memcpy(bk->reps, creps, sizeof creps);
+            bk->state = cst;
+            bk->cmid = e; bk->cprev = q; bk->ctok = *ft;
+        }
+    }
+}
+/* Hash dist price (oracle dec hash section + clauses2 sec8):
+ * bit(cum>>4) + cmd kind cumdiff(cc) + two @0x4830 cumdiffs
+ * (dist[cc][0][s1], dist[cc][1][s2]; sidx formula there reduces
+ * exactly to (cc,s1) here) + magnitude term
+ * mag=(31-clz(d-1))*1024-1536, zero if d-1<256.  mag equals
+ * (kk-2)*1024 for d-1>=256 (kk=B-5, B=bitlen(d-1)) and 0 below,
+ * i.e. exactly the bypass extra-bit count coded by rv_apply
+ * (rv_dist_enc kk-2 bits); priced once below, not double-counted. */
+static inline Fx88Cost rv_fx81_new_cost0(const RvModel *m, int st, int ps,
+                                       int32_t dist, int *cc_out) {
+    int cc, s1, s2, extra, kk;
+    rv_dist_enc(dist, &cc, &s1, &s2, &extra, &kk);
+    if (cc_out) *cc_out = cc;
+#if RV_FX87_PRICING
+    return rv_fx87_bitc(m->is_match[st][ps], 0) + rv_fx87_symc(m->cmd[st], cc) +
+           rv_fx87_symc(m->dist[cc][0], s1) + rv_fx87_symc(m->dist[cc][1], s2) +
+           (cc >= 1 ? (Fx88Cost)(kk - 2) * (Fx88Cost)(RV_FX87_PRICING == 1 ? 1024 : 1) : (Fx88Cost)0);
+#else
+    return rv_bitcost(m->is_match[st][ps], 0) + rv_symcost(m->cmd[st], cc) +
+           rv_symcost(m->dist[cc][0], s1) + rv_symcost(m->dist[cc][1], s2) +
+           (cc >= 1 ? (double)(kk - 2) : 0.0);
+#endif
+}
+/* fx87 oracle ext token (clauses2 sec8 + clauses3 sec6): after a
+ * first match of length ft->len (rep k or hash pair), if a gap of
+ * 1..3 (rep) / 1..2 (hash) bytes then re-matches at same dist,
+ * relax ft + gap literals + rep0 ext match (extlen 1..63 cap63
+ * snapshot). Rep gate: dist+4<=q && u32@q-4 != u32@q-4-dist &&
+ * q+len<cend. Hash gate: q+ll1<cend. Pricing (integer mode):
+ * fcost already includes first-match price; gap literals priced
+ * under child state of ft; ext match priced as rep0 (bit+kind
+ * cumdiff+static lenp, kind7 form for extlen==1). Node stored
+ * composite-style (cmid=q+ft->len, ctok=ft) for backtrace. */
+/* fx91 ARM B: exact ext_relax gap pre-gate. ext_relax finds a gap iff
+ * byte0 mismatches and a later byte (1..2 hash / 1..3 rep) matches;
+ * u32 xor test decides may-gap without the byte scan. Returns 1
+ * (maybe) whenever the fixed-size probe is out of range. */
+static inline int rv_fx91_ext_maybe(const uint8_t *d, int32_t e, int32_t dist,
+                                    int32_t cend, int isrep) {
+    if (dist <= 0 || e + 4 > cend) return 1;
+    uint32_t va, vb;
+    memcpy(&va, d + e, 4);
+    memcpy(&vb, d + e - dist, 4);
+    uint32_t x = va ^ vb;
+    if ((x & 0xffu) == 0) return 0;
+    uint32_t m = x >> 8;
+    if ((m & 0xffu) == 0) return 1;
+    if ((m & 0xff00u) == 0) return 1;
+    if (isrep && (m & 0xff0000u) == 0) return 1;
+    return 0;
+}
+static inline void rv_fx87_ext_relax(const RvModel *fm, const uint8_t *d,
+                              int32_t q, int32_t cend, int32_t fend,
+                              Fx88Cost *dp, RvFx81Back *back, int32_t base,
+                              const int32_t *reps, int pst,
+                              const RvTok *ft, Fx88Cost fcost) {
+    (void)fend;
+    int32_t dist = ft->dist;
+    int32_t e = q + ft->len;
+    int isrep = (ft->kind == RV_REP || ft->kind == RV_REP1);
+    if (e >= cend || dist <= 0) return;
+    int gap = -1;
+    int gmax_scan = isrep ? 2 : 1;
+    for (int i = 0; i <= gmax_scan + 1; i++) {
+        if (d[e + i] == d[e + i - dist]) { if (i > 0) gap = i; break; }
+        if (!(e + i + 1 < cend && i <= gmax_scan)) break;
+    }
+    if (gap < 0) return;
+    if (isrep) {
+        uint32_t u1, u2;
+        if (dist + 4 > q) return;
+        memcpy(&u1, d + q - 4, 4);
+        memcpy(&u2, d + q - 4 - dist, 4);
+        if (u1 == u2) return;
+    }
+    int32_t qq = e + gap;
+    int32_t capv = cend - qq < 63 ? cend - qq : 63;
+    if (capv < 1) return;
+    int32_t extlen;
+    if (qq + 8 <= cend) {
+        uint64_t wa, wb;
+        memcpy(&wa, d + qq, 8);
+        memcpy(&wb, d + qq - dist, 8);
+        uint64_t x = wa ^ wb;
+        if (x) extlen = (int)(__builtin_ctzll(x) >> 3);
+        else extlen = rv_mlen_k(d, qq, dist, capv, cend, 8);
+    } else {
+        extlen = rv_mlen(d, qq, dist, capv, cend);
+    }
+    if (extlen < 1) return;
+    if (extlen > capv) extlen = capv;
+#if RV_FX88_EXTGATE
+    { /* optimistic bound: gap-literal costs are >=0 (integer curve
+       * terms), so true nc >= dp[q]+fcost+rc. Skip lit pricing and
+       * child-node work when even the bound cannot improve slot. */
+        int st2g;
+        if (ft->kind == RV_LIT) st2g = kLitNext[pst];
+        else if (ft->kind == RV_REP1) st2g = pst <= 8 ? 9 : 12;
+        else if (ft->kind == RV_NEW) st2g = pst <= 8 ? 11 : 13;
+        else st2g = pst <= 8 ? 10 : 12;
+        int stcg = st2g;
+        for (int i = 0; i < gap; i++) stcg = kLitNext[stcg];
+        int psxg = (int)(qq & 3);
+        Fx88Cost rcg = rv_fx87_bitc(fm->is_match[stcg][psxg], 0);
+        if (extlen == 1) rcg += rv_fx87_symc(fm->cmd[stcg], 7);
+        else if (extlen <= 17) rcg += rv_fx87_symc(fm->cmd[stcg], 8) + rv_fx87_lenp(psxg, extlen);
+        else rcg += rv_fx87_symc(fm->cmd[stcg], 12) + rv_fx87_lenp(psxg, extlen);
+        int32_t npg = qq + extlen;
+        if (npg > cend) return;
+        if (!FX88_LT(dp[q - base] + fcost + rcg, dp[npg - base])) return;
+    }
+#endif
+    int32_t reps2[4]; uint8_t st2;
+    rv_child_node(reps, pst, ft, reps2, &st2);
+    Fx88Cost cost = fcost;
+    int stc = st2;
+    for (int i = 0; i < gap; i++) {
+        cost += rv_fx87_lit_any(fm, d, e + i, (uint8_t)stc, reps2);
+        stc = kLitNext[stc];
+    }
+    int psx = (int)(qq & 3);
+    RvTok rt;
+    rt.dist = dist; rt.len = extlen; rt.kind = RV_REP; rt.idx = 0; rt.byte = 0;
+    Fx88Cost rc = rv_fx87_bitc(fm->is_match[stc][psx], 0);
+    if (extlen == 1) {
+        rt.kind = RV_REP1; rt.cmd = 7;
+        rc += rv_fx87_symc(fm->cmd[stc], 7);
+    } else if (extlen <= 17) {
+        rt.cmd = 8;
+        rc += rv_fx87_symc(fm->cmd[stc], 8) + rv_fx87_lenp(psx, extlen);
+    } else {
+        rt.cmd = 12;
+        rc += rv_fx87_symc(fm->cmd[stc], 12) + rv_fx87_lenp(psx, extlen);
+    }
+    cost += rc;
+    int32_t np = qq + extlen;
+    if (np > cend) return;
+    Fx88Cost nc = dp[q - base] + cost;
+    Fx88Cost *slot = &dp[np - base];
+    if (FX88_LT(nc, *slot)) {
+        *slot = nc;
+        RvFx81Back *bk = &back[np - base];
+        int32_t creps[4]; uint8_t cst;
+        rv_child_node(reps2, (uint8_t)stc, &rt, creps, &cst);
+        bk->prev = qq; bk->tok = rt;
+        memcpy(bk->reps, creps, sizeof creps);
+        bk->state = cst;
+        bk->cmid = e; bk->cprev = q; bk->ctok = *ft;
+    }
+}
+static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
+                             const uint8_t *d, int32_t q, int32_t cend,
+                             int32_t fend, Fx88Cost *dp, RvFx81Back *back,
+                             int32_t base, const int32_t *reps, int pst,
+                             RvFx81LadCache *lc, RvFx81Memo *memo) {
+    int32_t chunk_rem = cend - q;
+    int32_t repdist[4];
+    int32_t replen[4];
+    int32_t rep0_len = 0;
+    int32_t best_rep = 0;
+    int bestk = -1;
+    int32_t repcap = chunk_rem < 348 ? chunk_rem : 348;
+    int memo_use = RV_FX81_MEMO && memo && q > base && memo->memo_pos1 == q - 1;
+    int memo_mask = 0;
+    int32_t prev_dist_m = -1;
+    int32_t prev_len_m = 0;
+    for (int k = 0; k < 4; k++) {
+        int32_t dist = reps[k];
+        repdist[k] = dist;
+        replen[k] = 0;
+        if (dist <= 0 || dist > q) continue;
+        int32_t l;
+        if (dist == prev_dist_m) {
+            l = prev_len_m;
+        } else {
+            if (memo_use && (memo->memo_mask & (1 << k)) &&
+                memo->memo_dist[k] == dist && memo->memo_len[k] >= 1 &&
+                memo->memo_len[k] <= repcap && memo->memo_len[k] < 348)
+                l = memo->memo_len[k] - 1;
+            else
+                l = rv_mlen(d, q, dist, repcap, fend);
+            prev_dist_m = dist;
+            prev_len_m = l;
+        }
+#if RV_FX89_MEMGUARD
+        if (memo && RV_FX81_MEMO) { memo->memo_dist[k] = dist; memo->memo_len[k] = l; memo_mask |= (1 << k); }
+#else
+        if (memo) { memo->memo_dist[k] = dist; memo->memo_len[k] = l; memo_mask |= (1 << k); }
+#endif
+        if (k == 0) rep0_len = l;
+        if (l == 1 && k > 0) l = 0;
+        replen[k] = l;
+        if (l > best_rep) { best_rep = l; bestk = k; }
+    }
+    if (memo && memo_mask) { memo->memo_mask = memo_mask; memo->memo_pos1 = q; }
+    int ps = (int)(q & 3);
+#if RV_FX87_PRICING
+    Fx88Cost bit0 = rv_fx87_bitc(fm->is_match[pst][ps], 0);
+#else
+    Fx88Cost bit0 = rv_bitcost(fm->is_match[pst][ps], 0);
+#endif
+    Fx88Cost basecost = dp[q - base];
+    if (best_rep >= RV_FX81_THR) {
+        FX81ST(1);
+        int32_t len = best_rep;
+#if RV_FX87_PRICING
+        Fx88Cost c = bit0 + rv_fx87_symc(fm->cmd[pst], 12 + bestk) +
+                   rv_fx87_lenp(ps, len);
+#else
+        if (!lc->rv_[ps]) { rv_lad_pre(fm->rep_r1[ps], fm->rep_e10, fm->rep_e14, fm->rep_r2[ps], &lc->rep[ps]); lc->rv_[ps] = 1; }
+        Fx88Cost c = bit0 + rv_symcost(fm->cmd[pst], 12 + bestk) +
+                   rv_lad_v(&lc->rep[ps], len - 18);
+#endif
+#if RV_FX87_FORCEC
+        (void)c;
+        {
+            RvTok t;
+            int32_t creps[4];
+            uint8_t cst;
+            RvFx81Back *bk = &back[q + len - base];
+            t.dist = repdist[bestk]; t.len = len; t.kind = RV_REP;
+            t.cmd = (uint8_t)(12 + bestk); t.idx = (uint8_t)bestk; t.byte = 0;
+            rv_child_node(reps, pst, &t, creps, &cst);
+            bk->prev = q; bk->tok = t;
+            memcpy(bk->reps, creps, sizeof creps);
+            bk->state = cst;
+            bk->cmid = 0;
+            dp[q + len - base] = basecost;
+        }
+        rv_fx81_insert_only(f, d, q);
+        f->next_insert = (uint32_t)q + 1;
+        return -(q + len);
+#else
+#if RV_FX81_FORCE
+        dp[q + len - base] = FX88_INF;
+#endif
+        int imp = rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                    RV_REP, (uint8_t)(12 + bestk),
+                                    (uint8_t)bestk, repdist[bestk], len, c,
+                                    cend);
+        rv_fx81_insert_only(f, d, q);
+        f->next_insert = (uint32_t)q + 1;
+        return imp ? q + len : 0;
+#endif
+    }
+    int32_t finder_ret = 0;
+    int32_t hashlen = 0;
+    if (best_rep >= RV_FX81_SKIPFIND) {
+        f->pair_count = 0;
+        rv_fx81_insert_only(f, d, q);
+        f->next_insert = (uint32_t)q + 1;
+    } else {
+        finder_ret = rv_fx81_search(f, d, q);
+        hashlen = finder_ret < chunk_rem ? finder_ret : chunk_rem;
+    }
+    if (hashlen >= RV_FX81_THR && f->pair_count > 0) {
+        FX81ST(2);
+        int32_t dist = (int32_t)f->pairs[f->pair_count - 1].dist;
+        int cc;
+        Fx88Cost c0 = rv_fx81_new_cost0(fm, pst, ps, dist, &cc);
+#if RV_FX87_PRICING
+        Fx88Cost c = c0 + rv_fx87_distp(cc, ps, hashlen);
+#else
+        if (!lc->mv[cc][ps]) {
+            rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10, fm->mat_e14,
+                        fm->mat_r2[ps], &lc->mat[cc][ps], 330);
+            lc->mv[cc][ps] = 1;
+        }
+        Fx88Cost c = c0 + rv_lad_v(&lc->mat[cc][ps], hashlen - 2);
+#endif
+#if RV_FX87_FORCEC
+        (void)c;
+        {
+            RvTok t;
+            int32_t creps[4];
+            uint8_t cst;
+            RvFx81Back *bk = &back[q + hashlen - base];
+            t.dist = dist; t.len = hashlen; t.kind = RV_NEW;
+            t.cmd = (uint8_t)cc; t.idx = 0; t.byte = 0;
+            rv_child_node(reps, pst, &t, creps, &cst);
+            bk->prev = q; bk->tok = t;
+            memcpy(bk->reps, creps, sizeof creps);
+            bk->state = cst;
+            bk->cmid = 0;
+            dp[q + hashlen - base] = basecost;
+        }
+        return -(q + hashlen);
+#else
+#if RV_FX81_FORCE
+        dp[q + hashlen - base] = FX88_INF;
+#endif
+        int imp = rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                    RV_NEW, (uint8_t)cc, 0, dist, hashlen, c,
+                                    cend);
+        return imp ? q + hashlen : 0;
+#endif
+    }
+    FX81ST(3);
+    int bestlen74 = 0;
+    RvTok besttok74;
+    Fx88Cost bestcost74 = 0;
+    {
+        RvTok t = {0};
+        t.kind = RV_LIT; t.byte = d[q]; t.len = 1;
+#if RV_FX87_PRICING
+        rv_fx81_relax(dp, back, base, q, &t,
+                      rv_fx87_lit_any(fm, d, q, pst, reps), reps, pst, cend);
+#else
+        rv_fx81_relax(dp, back, base, q, &t,
+                      rv_lit_cost74(fm, d, q, pst, reps), reps, pst, cend);
+#endif
+    }
+    if (rep0_len == 1) {
+        RvTok t = {0};
+        t.kind = RV_REP1; t.cmd = 7; t.len = 1; t.dist = reps[0];
+#if RV_FX87_PRICING
+        rv_fx81_relax(dp, back, base, q, &t,
+                      bit0 + rv_fx87_symc(fm->cmd[pst], 7), reps, pst, cend);
+#else
+        rv_fx81_relax(dp, back, base, q, &t,
+                      bit0 + rv_symcost(fm->cmd[pst], 7), reps, pst, cend);
+#endif
+    }
+    if (RV_FX81_LAZY && rep0_len == 0 && q > base && reps[0] > 0 && reps[0] <= q + 1 &&
+#if RV_FX87_LAZYGATE
+        back[q + 1 - base].tok.kind != RV_LIT && q + 1 < cend) {
+#else
+        back[q - base].tok.kind != RV_LIT && q + 1 < cend) {
+#endif
+        int32_t cap1 = chunk_rem - 1 < 63 ? chunk_rem - 1 : 63;
+        int32_t l1 = cap1 > 0 ? rv_mlen(d, q + 1, reps[0], cap1, fend) : 0;
+        if (l1 > 0) {
+            int st1 = kLitNext[pst];
+            int ps1 = (int)((q + 1) & 3);
+#if RV_FX87_PRICING
+            Fx88Cost c = rv_fx87_lit_any(fm, d, q, pst, reps) +
+                       rv_fx87_bitc(fm->is_match[st1][ps1], 0);
+#else
+            Fx88Cost c = rv_lit_cost74(fm, d, q, pst, reps) +
+                       rv_bitcost(fm->is_match[st1][ps1], 0);
+#endif
+            RvTok rt;
+            rt.dist = reps[0]; rt.len = l1; rt.kind = RV_REP; rt.idx = 0; rt.byte = 0;
+#if RV_FX87_PRICING
+            if (l1 == 1) {
+                rt.kind = RV_REP1; rt.cmd = 7;
+                c += rv_fx87_symc(fm->cmd[st1], 7);
+            } else if (l1 <= 17) {
+                rt.cmd = 8;
+                c += rv_fx87_symc(fm->cmd[st1], 8) + rv_fx87_lenp(ps1, l1);
+            } else {
+                rt.cmd = 12;
+                c += rv_fx87_symc(fm->cmd[st1], 12) + rv_fx87_lenp(ps1, l1);
+            }
+#else
+            if (l1 == 1) {
+                rt.kind = RV_REP1; rt.cmd = 7;
+                c += rv_symcost(fm->cmd[st1], 7);
+            } else if (l1 <= 17) {
+                rt.cmd = 8;
+                c += rv_symcost(fm->cmd[st1], 8) + rv_symcost(fm->rep_short[ps1], l1 - 2);
+            } else {
+                rt.cmd = 12;
+                if (!lc->rv_[ps1]) { rv_lad_pre(fm->rep_r1[ps1], fm->rep_e10, fm->rep_e14, fm->rep_r2[ps1], &lc->rep[ps1]); lc->rv_[ps1] = 1; }
+                c += rv_symcost(fm->cmd[st1], 12) + rv_lad_v(&lc->rep[ps1], l1 - 18);
+            }
+#endif
+            int32_t np = q + 1 + l1;
+            Fx88Cost nc = basecost + c;
+            Fx88Cost *slot = &dp[np - base];
+            if (FX88_LT(nc, *slot)) {
+                *slot = nc;
+                RvFx81Back *bk = &back[np - base];
+                int32_t creps[4];
+                uint8_t cst;
+                rv_child_node(reps, (uint8_t)st1, &rt, creps, &cst);
+                bk->prev = q + 1; bk->tok = rt;
+                memcpy(bk->reps, creps, sizeof creps);
+                bk->state = cst;
+                bk->cmid = q + 1; bk->cprev = q;
+                bk->ctok.dist = 0; bk->ctok.len = 1; bk->ctok.kind = RV_LIT;
+                bk->ctok.cmd = 0; bk->ctok.idx = 0; bk->ctok.byte = d[q];
+            }
+        }
+    }
+    {
+        int32_t minlen = rep0_len > 0 ? 1 : 2;
+        (void)minlen;
+#if !RV_FX87_PRICING
+        if (!lc->rrs[ps]) {
+            for (int si = 0; si < 16; si++)
+                lc->repRS[ps][si] = rv_symcost(fm->rep_short[ps], si);
+            lc->rrs[ps] = 1;
+        }
+#endif
+        for (int k = 0; k < 4; k++) {
+            int32_t l = replen[k];
+#if RV_FX87_EXT1 && RV_FX87_PRICING == 1
+            if (l == 1 && k == 0) {
+                RvTok ft;
+                ft.dist = repdist[k]; ft.len = 1; ft.kind = RV_REP1;
+                ft.cmd = 7; ft.idx = 0; ft.byte = 0;
+                if (rv_fx91_ext_maybe(d, q + 1, ft.dist, cend, 1))
+                rv_fx87_ext_relax(fm, d, q, cend, fend, dp, back, base, reps, pst,
+                                  &ft, bit0 + rv_fx87_symc(fm->cmd[pst], 7));
+                continue;
+            }
+#endif
+            if (l < 2) continue;
+#if RV_FX87_PRICING
+            Fx88Cost cshort = bit0 + rv_fx87_symc(fm->cmd[pst], 8 + k);
+            Fx88Cost clong = bit0 + rv_fx87_symc(fm->cmd[pst], 12 + k);
+#if RV_FX88_PPTR
+            const uint16_t *lpp88 = &rv_fx87_price_tls.w[ps * 64];
+#endif
+#if RV_FX88_CHHOIST
+            Fx88Ch chrep; chrep.done = 0;
+#endif
+#if RV_FX91_BLEAN
+            {
+                const uint16_t *lpt = &rv_fx87_price_tls.w[ps * 64];
+                Fx88Cost *dps = dp + (q - base);
+                int32_t ll = l;
+                for (; ll > 17; ll--) {
+                    Fx88Cost nc = basecost + clong + (Fx88Cost)lpt[ll];
+                    if (FX88_LT(nc, dps[ll])) {
+                        Fx88Cost c = clong + (Fx88Cost)lpt[ll];
+                        rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                          RV_REP, (uint8_t)(12 + k), (uint8_t)k,
+                                          repdist[k], ll, c, cend);
+                    }
+                }
+                for (; ll >= 2; ll--) {
+                    Fx88Cost nc = basecost + cshort + (Fx88Cost)lpt[ll];
+                    if (FX88_LT(nc, dps[ll])) {
+                        Fx88Cost c = cshort + (Fx88Cost)lpt[ll];
+                        rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                          RV_REP, (uint8_t)(8 + k), (uint8_t)k,
+                                          repdist[k], ll, c, cend);
+                    }
+                }
+            }
+#else
+#if RV_FX87_LLASC
+            for (int32_t ll = 2; ll <= l; ll++) {
+#else
+            for (int32_t ll = l; ll >= 2; ll--) {
+#endif
+#if RV_FX88_PPTR
+                Fx88Cost c = (ll <= 17 ? cshort : clong) + (Fx88Cost)lpp88[ll];
+#else
+                Fx88Cost c = (ll <= 17 ? cshort : clong) + rv_fx87_lenp(ps, ll);
+#endif
+#endif
+#else
+            Fx88Cost cshort = bit0 + rv_symcost(fm->cmd[pst], 8 + k);
+            Fx88Cost clong = bit0 + rv_symcost(fm->cmd[pst], 12 + k);
+            const RvLad *ladp = NULL;
+            if (l > 17) {
+                if (!lc->rv_[ps]) { rv_lad_pre(fm->rep_r1[ps], fm->rep_e10, fm->rep_e14, fm->rep_r2[ps], &lc->rep[ps]); lc->rv_[ps] = 1; }
+                ladp = &lc->rep[ps];
+            }
+            for (int32_t ll = 2; ll <= l; ll++) {
+                Fx88Cost c = ll <= 17 ? cshort + lc->repRS[ps][ll - 2]
+                                    : clong + rv_lad_v(ladp, ll - 18);
+#endif
+#if !RV_FX91_BLEAN || !RV_FX87_PRICING
+#if RV_FX88_CHHOIST
+                rv_fx88_relax_ch(dp, back, base, q, basecost, reps, pst,
+                                 RV_REP, (uint8_t)(ll <= 17 ? 8 + k : 12 + k),
+                                 (uint8_t)k, repdist[k], ll, c, cend, &chrep);
+#else
+                rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                  RV_REP, (uint8_t)(ll <= 17 ? 8 + k : 12 + k),
+                                  (uint8_t)k, repdist[k], ll, c, cend);
+#endif
+            }
+#endif
+#if RV_FX87_EXT && RV_FX87_PRICING == 1
+            { RvTok ft;
+              ft.dist = repdist[k]; ft.len = l; ft.kind = RV_REP;
+              ft.cmd = (uint8_t)(l <= 17 ? 8 + k : 12 + k);
+              ft.idx = (uint8_t)k; ft.byte = 0;
+              if (rv_fx91_ext_maybe(d, q + l, ft.dist, cend, 1))
+              rv_fx87_ext_relax(fm, d, q, cend, fend, dp, back, base, reps, pst,
+                                &ft, (l <= 17 ? cshort : clong) + rv_fx87_lenp(ps, l)); }
+#endif
+            if (l >= 10 && l > bestlen74) {
+                RvTok ft;
+                ft.dist = repdist[k]; ft.len = l; ft.kind = RV_REP;
+                ft.cmd = (uint8_t)(l <= 17 ? 8 + k : 12 + k);
+                ft.idx = (uint8_t)k; ft.byte = 0;
+                besttok74 = ft;
+#if RV_FX87_PRICING
+                bestcost74 = (l <= 17 ? cshort : clong) + rv_fx87_lenp(ps, l);
+#else
+                bestcost74 = l <= 17 ? cshort + lc->repRS[ps][l - 2]
+                                     : clong + rv_lad_v(ladp, l - 18);
+#endif
+                bestlen74 = l;
+            }
+        }
+    }
+    if (f->pair_count > 0 && hashlen > 1) {
+        int32_t ll0min = RV_FX81_HASHMIN_BR ? (best_rep + 1 < 2 ? 2 : best_rep + 1) : 2;
+        for (int ci = 0; ci < f->pair_count; ci++) {
+            int32_t dist = (int32_t)f->pairs[ci].dist;
+            int32_t Ld = (int32_t)f->pairs[ci].len;
+            if (dist <= 0 || dist > q) continue;
+            int32_t ll1 = Ld < hashlen ? Ld : hashlen;
+            if (ll1 < ll0min) continue;
+            int cc;
+            Fx88Cost c0 = rv_fx81_new_cost0(fm, pst, ps, dist, &cc);
+#if RV_FX88_CHHOIST
+            Fx88Ch chhash; chhash.done = 0;
+#endif
+#if RV_FX87_PRICING
+#if RV_FX88_PPTR
+            const uint16_t *dpp88 = &rv_fx87_price_tls.w[256 + cc * 256 + ps * 64];
+#endif
+#if RV_FX91_BLEAN
+            {
+                const uint16_t *dpt = &rv_fx87_price_tls.w[256 + cc * 256 + ps * 64];
+                Fx88Cost *dps = dp + (q - base);
+                for (int32_t ll = ll1; ll >= ll0min; ll--) {
+                    Fx88Cost nc = basecost + c0 + (Fx88Cost)dpt[ll];
+                    if (FX88_LT(nc, dps[ll])) {
+                        Fx88Cost c = c0 + (Fx88Cost)dpt[ll];
+                        rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                          RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend);
+                    }
+                }
+            }
+#else
+#if RV_FX87_LLASC
+            for (int32_t ll = ll0min; ll <= ll1; ll++) {
+#else
+            for (int32_t ll = ll1; ll >= ll0min; ll--) {
+#endif
+#if RV_FX88_PPTR
+                Fx88Cost c = c0 + (Fx88Cost)dpp88[ll];
+#else
+                Fx88Cost c = c0 + rv_fx87_distp(cc, ps, ll);
+#endif
+#endif
+#else
+            if (!lc->mv[cc][ps]) {
+                rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10, fm->mat_e14,
+                            fm->mat_r2[ps], &lc->mat[cc][ps], 330);
+                lc->mv[cc][ps] = 1;
+            }
+            const RvLad *ladp = &lc->mat[cc][ps];
+            for (int32_t ll = ll0min; ll <= ll1; ll++) {
+                Fx88Cost c = c0 + rv_lad_v(ladp, ll - 2);
+#endif
+#if !RV_FX91_BLEAN || !RV_FX87_PRICING
+#if RV_FX88_CHHOIST
+                rv_fx88_relax_ch(dp, back, base, q, basecost, reps, pst,
+                                 RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend, &chhash);
+#else
+                rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                  RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend);
+#endif
+            }
+#endif
+#if RV_FX87_EXT && RV_FX87_PRICING == 1
+            { RvTok ft;
+              ft.dist = dist; ft.len = ll1; ft.kind = RV_NEW;
+              ft.cmd = (uint8_t)cc; ft.idx = 0; ft.byte = 0;
+              if (rv_fx91_ext_maybe(d, q + ll1, ft.dist, cend, 0))
+              rv_fx87_ext_relax(fm, d, q, cend, fend, dp, back, base, reps, pst,
+                                &ft, c0 + rv_fx87_distp(cc, ps, ll1)); }
+#endif
+            if (ll1 >= 10 && ll1 > bestlen74) {
+                RvTok ft;
+                ft.dist = dist; ft.len = ll1; ft.kind = RV_NEW;
+                ft.cmd = (uint8_t)cc; ft.idx = 0; ft.byte = 0;
+                besttok74 = ft;
+#if RV_FX87_PRICING
+                bestcost74 = c0 + rv_fx87_distp(cc, ps, ll1);
+#else
+                bestcost74 = c0 + rv_lad_v(ladp, ll1 - 2);
+#endif
+                bestlen74 = ll1;
+            }
+        }
+    }
+#if RV_FX81_AUG
+    {
+        int32_t augd[4];
+        int augl[4];
+        int naug = 0;
+        if ((size_t)q + 4 <= f->slice_n) {
+            uint32_t w4;
+            memcpy(&w4, d + q, 4);
+            size_t bk4 = (size_t)rv_hash32(w4) & 131071u;
+            for (int wy = 0; wy < 2; wy++) {
+                uint32_t ep = f->ex4[(bk4 << 1) + (size_t)wy];
+                if (!ep) continue;
+                int32_t qq = (int32_t)ep - 1;
+                if (qq < 0 || qq >= q) continue;
+                if (rv_rd32(d + qq) != w4) continue;
+                int ll = rv_mlen(d, q, q - qq, 64, fend);
+                if (ll == 64) ll = rv_mlen_k(d, q, q - qq, 332, fend, 64);
+                if (ll >= 2) { augd[naug] = q - qq; augl[naug] = ll; naug++; }
+            }
+        }
+        if ((size_t)q + 2 <= f->slice_n) {
+            int32_t qq = f->heads2[(uint32_t)d[q] | ((uint32_t)d[q + 1] << 8)];
+            if (qq >= 0 && qq < q) {
+                int ll = rv_mlen(d, q, q - qq, 64, fend);
+                if (ll == 64) ll = rv_mlen_k(d, q, q - qq, 332, fend, 16);
+                if (ll >= 2) { augd[naug] = q - qq; augl[naug] = ll; naug++; }
+            }
+        }
+        if ((size_t)q + 3 <= f->slice_n) {
+            uint32_t k3 = (uint32_t)d[q] | ((uint32_t)d[q + 1] << 8) |
+                          ((uint32_t)d[q + 2] << 16);
+            uint32_t ep3 = f->ex3[(size_t)rv_hash32(k3) & 131071u];
+            if (ep3) {
+                int32_t qq = (int32_t)ep3 - 1;
+                if (qq >= 0 && qq < q && qq + 2 < q &&
+                    ((uint32_t)d[qq] | ((uint32_t)d[qq + 1] << 8) |
+                     ((uint32_t)d[qq + 2] << 16)) == k3) {
+                    int ll = rv_mlen(d, q, q - qq, 64, fend);
+                    if (ll == 64) ll = rv_mlen_k(d, q, q - qq, 332, fend, 16);
+                    if (ll >= 3) { augd[naug] = q - qq; augl[naug] = ll; naug++; }
+                }
+            }
+        }
+        for (int ai = 0; ai < naug; ai++) {
+            int32_t dist = augd[ai];
+            int32_t ll0 = augl[ai];
+            if (dist <= 0 || rv_in_rep_c(reps, dist)) continue;
+            int dup = 0;
+            for (int ci = 0; ci < f->pair_count; ci++)
+                if ((int32_t)f->pairs[ci].dist == dist) { dup = 1; break; }
+            if (dup) continue;
+            int cc;
+            Fx88Cost c0 = rv_fx81_new_cost0(fm, pst, ps, dist, &cc);
+#if RV_FX87_PRICING
+            int32_t llmax = ll0 < 64 ? ll0 : 64;
+            for (int32_t ll = 2; ll <= llmax; ll++) {
+                Fx88Cost c = c0 + rv_fx87_distp(cc, ps, ll);
+                rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                  RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend);
+            }
+            if (ll0 > 64) {
+                Fx88Cost c = c0 + rv_fx87_distp(cc, ps, ll0);
+#else
+            if (!lc->mv[cc][ps]) {
+                rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10, fm->mat_e14,
+                            fm->mat_r2[ps], &lc->mat[cc][ps], 330);
+                lc->mv[cc][ps] = 1;
+            }
+            const RvLad *ladp = &lc->mat[cc][ps];
+            int32_t llmax = ll0 < 64 ? ll0 : 64;
+            for (int32_t ll = 2; ll <= llmax; ll++) {
+                Fx88Cost c = c0 + rv_lad_v(ladp, ll - 2);
+                rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                  RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend);
+            }
+            if (ll0 > 64) {
+                Fx88Cost c = c0 + rv_lad_v(ladp, ll0 - 2);
+#endif
+                rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                  RV_NEW, (uint8_t)cc, 0, dist, ll0, c, cend);
+            }
+            if (ll0 >= 10 && ll0 > bestlen74) {
+                RvTok ft;
+                ft.dist = dist; ft.len = ll0; ft.kind = RV_NEW;
+                ft.cmd = (uint8_t)cc; ft.idx = 0; ft.byte = 0;
+                besttok74 = ft;
+#if RV_FX87_PRICING
+                bestcost74 = c0 + rv_fx87_distp(cc, ps, ll0);
+#else
+                bestcost74 = c0 + rv_lad_v(ladp, ll0 - 2);
+#endif
+                bestlen74 = ll0;
+            }
+        }
+    }
+#endif
+#if RV_FX81_S16
+    if (hashlen < 16 && bestlen74 < 16 && (size_t)q + 16 <= f->slice_n) {
+        uint64_t a16, b16;
+        memcpy(&a16, d + q, 8);
+        memcpy(&b16, d + q + 8, 8);
+        uint32_t h16 = rv_khash(a16, b16);
+        f->h16pos = q;
+        f->h16val = h16;
+        size_t bk = (size_t)(h16 >> 2) & ((1u << 20) - 1);
+        for (int way = 0; way < 2; way++) {
+            uint32_t e16 = f->s16tab[(bk << 1) + (size_t)way];
+            if ((e16 >> 24) != f->s16epoch) continue;
+            int32_t q16 = (int32_t)(e16 & 0xFFFFFFu) - 1;
+            if (q16 < 0 || q16 >= q) continue;
+            uint64_t qa, qb;
+            memcpy(&qa, d + q16, 8);
+            memcpy(&qb, d + q16 + 8, 8);
+            if (qa != a16 || qb != b16) continue;
+            int32_t dist16 = q - q16;
+            int flen = rv_mlen_k(d, q, dist16, 332, fend, 16);
+            int32_t bb = 0;
+            while (bb + 8 <= 63 && q - bb - 8 >= base && q16 - bb - 8 >= 0) {
+                uint64_t wa, wb;
+                memcpy(&wa, d + q - bb - 8, 8);
+                memcpy(&wb, d + q16 - bb - 8, 8);
+                uint64_t x = wa ^ wb;
+                if (!x) { bb += 8; continue; }
+                bb += 7 - ((63 - __builtin_clzll(x)) >> 3);
+                break;
+            }
+            while (bb < 63 && q - bb - 1 >= base && q16 - bb - 1 >= 0 &&
+                   d[q - bb - 1] == d[q16 - bb - 1]) bb++;
+            int32_t p2 = q - bb;
+            int total = bb + flen;
+            if (total > 332) total = 332;
+            if (dp[p2 - base] == FX88_INF) continue;
+            const int32_t *reps2p = back[p2 - base].reps;
+            if (rv_in_rep_c(reps2p, dist16)) continue;
+            int st2p = back[p2 - base].state;
+            int ps2 = (int)(p2 & 3);
+            int cc;
+            Fx88Cost c0 = rv_fx81_new_cost0(fm, st2p, ps2, dist16, &cc);
+#if !RV_FX87_PRICING
+            if (!lc->mv[cc][ps2]) {
+                rv_lad_pre2(fm->mat_r1[cc][ps2], fm->mat_e10, fm->mat_e14,
+                            fm->mat_r2[ps2], &lc->mat[cc][ps2], 330);
+                lc->mv[cc][ps2] = 1;
+            }
+            const RvLad *ladp = &lc->mat[cc][ps2];
+#else
+            const RvLad *ladp = NULL;
+            (void)ladp;
+#endif
+            int llmax = total < 64 ? total : 64;
+            Fx88Cost basecost2 = dp[p2 - base];
+            for (int ll = bb + 2; ll <= llmax; ll++) {
+#if RV_FX87_PRICING
+                Fx88Cost c = c0 + rv_fx87_distp(cc, ps2, ll);
+#else
+                Fx88Cost c = c0 + rv_lad_v(ladp, ll - 2);
+#endif
+                rv_fx81_relax_len(dp, back, base, p2, basecost2, reps2p, st2p,
+                                  RV_NEW, (uint8_t)cc, 0, dist16, ll, c, cend);
+            }
+            if (total > 64) {
+#if RV_FX87_PRICING
+                Fx88Cost c = c0 + rv_fx87_distp(cc, ps2, total);
+#else
+                Fx88Cost c = c0 + rv_lad_v(ladp, total - 2);
+#endif
+                rv_fx81_relax_len(dp, back, base, p2, basecost2, reps2p, st2p,
+                                  RV_NEW, (uint8_t)cc, 0, dist16, total, c, cend);
+            }
+            if (flen >= 10 && flen > bestlen74) {
+                Fx88Cost c0p = rv_fx81_new_cost0(fm, pst, ps, dist16, &cc);
+                RvTok ft;
+                ft.dist = dist16; ft.len = flen; ft.kind = RV_NEW;
+                ft.cmd = (uint8_t)cc; ft.idx = 0; ft.byte = 0;
+                besttok74 = ft;
+#if RV_FX87_PRICING
+                bestcost74 = c0p + rv_fx87_distp(cc, ps, flen);
+#else
+                bestcost74 = c0p + rv_lad_v(&lc->mat[cc][ps], flen - 2);
+#endif
+                bestlen74 = flen;
+            }
+        }
+    }
+#endif
+#if RV_FX87_EXT && RV_FX87_PRICING == 1
+    (void)bestlen74;
+#else
+    if (RV_FX81_COMP && bestlen74 >= 10)
+        rv_fx81_composite(fm, d, q, cend, dp, back, base, reps, pst,
+                          &besttok74, bestcost74, lc);
+#endif
+    return 0;
+}
+static int rv_fx81_parse(const uint8_t *d, RvFx81Find *f, int32_t fs,
+                         int32_t chunk, const RvModel *m_in, int at_start,
+                         RvTokNode **out, size_t *cnt_out) {
+    int32_t endpos = fs + chunk - 32;
+    int32_t startpos = at_start ? 1 : fs;
+    if (!rv_fx81_nodes_tls)
+        rv_fx81_nodes_tls = malloc(524288 * sizeof(RvTokNode));
+    if (!rv_fx81_nodes_tls) return -1;
+    RvTokNode *nodes = rv_fx81_nodes_tls;
+    size_t cnt = 0;
+    RvModel pm = *m_in;
+#if RV_FX87_PRICING
+    if (chunk > 63) rv_fx87_build32(m_in);
+#endif
+    int32_t chunk_start = startpos;
+    RvFx81Memo memo;
+    memo.memo_pos1 = -2; memo.memo_mask = 0;
+    for (int mi = 0; mi < 4; mi++) { memo.memo_dist[mi] = -1; memo.memo_len[mi] = 0; }
+    Fx88Cost *dp = rv_fx81_dp_tls;
+    RvFx81Back *back = rv_fx81_back_tls;
+    while (chunk_start < endpos) {
+        int32_t chunk_end = endpos < chunk_start + RV_FX81_CHUNK
+                                ? endpos : chunk_start + RV_FX81_CHUNK;
+#if RV_FX87_INFINIT
+        /* oracle-style incremental INF extension: furthest grows
+         * monotonically within a segment; init only [start, q+640]
+         * (max relax reach: rep348/ext414/composite607 < 640). */
+        int32_t clamp_end = chunk_end;
+        int32_t init_up = chunk_start + 1;
+        dp[0] = FX88_INF; back[0].cmid = 0;
+#else
+        size_t span = (size_t)(chunk_end - chunk_start) + 1;
+        for (size_t i = 0; i < span; i++) { dp[i] = FX88_INF; back[i].cmid = 0; }
+#endif
+        dp[0] = 0.0;
+        back[0].prev = chunk_start;
+        memcpy(back[0].reps, pm.rep, sizeof pm.rep);
+        back[0].state = pm.state;
+        back[0].cmid = 0;
+#if RV_FX87_INFINIT
+        RvModel *fmp = &pm; /* live single state: pm const during sweep */
+#else
+        RvModel fm = pm;
+        RvModel *fmp = &fm;
+#endif
+        RvFx81LadCache lc;
+        memset(lc.mv, 0, sizeof lc.mv);
+        memset(lc.rv_, 0, sizeof lc.rv_);
+        memset(lc.rrs, 0, sizeof lc.rrs);
+        int32_t cover = chunk_start;
+        for (int32_t q = chunk_start; q < chunk_end; q++) {
+#if RV_FX87_INFINIT
+            { int32_t want = q + RV_FX87_MARGIN + 1;
+              if (want > clamp_end + 1) want = clamp_end + 1;
+              while (init_up < want) {
+                  dp[init_up - chunk_start] = FX88_INF;
+                  back[init_up - chunk_start].cmid = 0;
+                  init_up++;
+              } }
+#endif
+            rv_fx81_catchup(f, d, q);
+            if (q < cover) {
+                rv_fx81_insert_only(f, d, q);
+                f->next_insert = (uint32_t)q + 1;
+                continue;
+            }
+            if (dp[q - chunk_start] == FX88_INF) {
+                rv_fx81_insert_only(f, d, q);
+                f->next_insert = (uint32_t)q + 1;
+                continue;
+            }
+            int32_t cov = rv_fx81_cands(f, fmp, d, q, chunk_end, endpos, dp,
+                                        back, chunk_start,
+                                        back[q - chunk_start].reps,
+                                        back[q - chunk_start].state, &lc,
+                                        &memo);
+#if RV_FX87_FORCEC
+            if (cov < 0) { chunk_end = -cov; break; }
+#endif
+            if (cov > cover) cover = cov;
+        }
+        if (dp[chunk_end - chunk_start] == FX88_INF) return -1;
+        int tc = 0;
+        int32_t qq = chunk_end;
+        while (qq > chunk_start) {
+            RvFx81Back *bq = &back[qq - chunk_start];
+            if (bq->cmid > 0) {
+                if (tc >= RV_FX81_TMP - 4) return -1;
+                rv_fx81_tmp_tls[tc].tok = bq->tok;
+                rv_fx81_tmp_tls[tc].pos = bq->prev; tc++;
+                for (int32_t li = bq->prev - 1; li >= bq->cmid; li--) {
+                    RvTok lt;
+                    lt.dist = 0; lt.len = 1; lt.kind = RV_LIT;
+                    lt.cmd = 0; lt.idx = 0; lt.byte = d[li];
+                    rv_fx81_tmp_tls[tc].tok = lt; rv_fx81_tmp_tls[tc].pos = li; tc++;
+                }
+                rv_fx81_tmp_tls[tc].tok = bq->ctok;
+                rv_fx81_tmp_tls[tc].pos = bq->cprev; tc++;
+                qq = bq->cprev;
+            } else {
+                if (tc >= RV_FX81_TMP) return -1;
+                rv_fx81_tmp_tls[tc].tok = bq->tok;
+                rv_fx81_tmp_tls[tc].pos = bq->prev; tc++;
+                qq = bq->prev;
+            }
+        }
+        if (qq != chunk_start) return -1;
+        if (cnt + (size_t)tc > 524288) return -1;
+        for (int ti = 0; ti < tc; ti++) {
+            RvTokNode *nd = &rv_fx81_tmp_tls[tc - 1 - ti];
+            FX81ST(8 + nd->tok.kind);
+            nodes[cnt] = *nd;
+            rv_apply(&pm, NULL, &nd->tok, d, nd->pos);
+            rv_fx87_price_apply(&pm, &nd->tok, nd->pos);
+            cnt++;
+        }
+        chunk_start = chunk_end;
+    }
+    rv_fx81_catchup(f, d, endpos);
+    *out = nodes;
+    *cnt_out = cnt;
+    return 0;
+}
+#if RV_FX81_CONT
+static double *rv_fx81_cdp_tls;
+static RvFx81Back *rv_fx81_cback_tls;
+static int rv_fx81_parse_cont(const uint8_t *d, RvFx81Find *f, int32_t fs,
+                              int32_t chunk, const RvModel *m_in,
+                              int at_start, RvTokNode **out,
+                              size_t *cnt_out) {
+    int32_t endpos = fs + chunk - 32;
+    int32_t startpos = at_start ? 1 : fs;
+    if (!rv_fx81_nodes_tls)
+        rv_fx81_nodes_tls = malloc(524288 * sizeof(RvTokNode));
+    if (!rv_fx81_cdp_tls) rv_fx81_cdp_tls = malloc(524288 * sizeof(double));
+    if (!rv_fx81_cback_tls) rv_fx81_cback_tls = calloc(524288, sizeof(RvFx81Back));
+    if (!rv_fx81_nodes_tls || !rv_fx81_cdp_tls || !rv_fx81_cback_tls) return -1;
+    RvTokNode *nodes = rv_fx81_nodes_tls;
+    double *dp = rv_fx81_cdp_tls;
+    RvFx81Back *back = rv_fx81_cback_tls;
+    size_t span = (size_t)(endpos - fs) + 1;
+    for (size_t i = 0; i < span; i++) dp[i] = INFINITY;
+    dp[startpos - fs] = 0.0;
+    {
+        RvFx81Back *b0 = &back[startpos - fs];
+        b0->prev = startpos;
+        memcpy(b0->reps, m_in->rep, sizeof m_in->rep);
+        b0->state = m_in->state;
+        b0->cmid = 0;
+    }
+    RvModel fm = *m_in;
+#if RV_FX87_PRICING
+    if (chunk > 63) rv_fx87_build32(m_in);
+#endif
+    RvFx81LadCache lc;
+    memset(lc.mv, 0, sizeof lc.mv);
+    memset(lc.rv_, 0, sizeof lc.rv_);
+    memset(lc.rrs, 0, sizeof lc.rrs);
+    int32_t chunk_start = startpos;
+    int32_t chunk_end = endpos < startpos + RV_FX81_REFRESH
+                            ? endpos : startpos + RV_FX81_REFRESH;
+    int32_t cover = startpos;
+    RvFx81Memo memo;
+    memo.memo_pos1 = -2; memo.memo_mask = 0;
+    for (int mi = 0; mi < 4; mi++) { memo.memo_dist[mi] = -1; memo.memo_len[mi] = 0; }
+    for (int32_t q = startpos; q < endpos; q++) {
+        if (q == chunk_end) {
+            if (dp[q - fs] == INFINITY) {
+                chunk_end = q + 1;
+            } else {
+                int tc = 0;
+                int32_t qq = q;
+                while (qq > chunk_start) {
+                    RvFx81Back *bq = &back[qq - fs];
+                    if (bq->cmid > 0) {
+                        if (tc >= RV_FX81_TMP - 4) return -1;
+                        rv_fx81_tmp_tls[tc].tok = bq->tok;
+                        rv_fx81_tmp_tls[tc].pos = bq->prev; tc++;
+                        for (int32_t li = bq->prev - 1; li >= bq->cmid; li--) {
+                            RvTok lt;
+                            lt.dist = 0; lt.len = 1; lt.kind = RV_LIT;
+                            lt.cmd = 0; lt.idx = 0; lt.byte = d[li];
+                            rv_fx81_tmp_tls[tc].tok = lt;
+                            rv_fx81_tmp_tls[tc].pos = li; tc++;
+                        }
+                        rv_fx81_tmp_tls[tc].tok = bq->ctok;
+                        rv_fx81_tmp_tls[tc].pos = bq->cprev; tc++;
+                        qq = bq->cprev;
+                    } else {
+                        if (tc >= RV_FX81_TMP) return -1;
+                        rv_fx81_tmp_tls[tc].tok = bq->tok;
+                        rv_fx81_tmp_tls[tc].pos = bq->prev; tc++;
+                        qq = bq->prev;
+                    }
+                }
+                for (int ti = tc - 1; ti >= 0; ti--) {
+                    rv_apply(&fm, NULL, &rv_fx81_tmp_tls[ti].tok, d,
+                             rv_fx81_tmp_tls[ti].pos);
+                    rv_fx87_price_apply(&fm, &rv_fx81_tmp_tls[ti].tok,
+                                        rv_fx81_tmp_tls[ti].pos);
+                }
+                memset(lc.mv, 0, sizeof lc.mv);
+                memset(lc.rv_, 0, sizeof lc.rv_);
+                memset(lc.rrs, 0, sizeof lc.rrs);
+                chunk_start = q;
+                chunk_end = endpos < q + RV_FX81_REFRESH ? endpos
+                                                         : q + RV_FX81_REFRESH;
+            }
+        }
+        rv_fx81_catchup(f, d, q);
+        if (q < cover) {
+            rv_fx81_insert_only(f, d, q);
+            f->next_insert = (uint32_t)q + 1;
+            continue;
+        }
+        if (dp[q - fs] == INFINITY) {
+            rv_fx81_insert_only(f, d, q);
+            f->next_insert = (uint32_t)q + 1;
+            continue;
+        }
+        int32_t cov = rv_fx81_cands(f, &fm, d, q, endpos, endpos, dp, back,
+                                    fs, back[q - fs].reps,
+                                    back[q - fs].state, &lc, &memo);
+#if RV_FX87_FORCEC
+        if (cov < 0) {
+            int32_t tend = -cov;
+            int tc = 0;
+            int32_t qq = q;
+            while (qq > chunk_start) {
+                RvFx81Back *bq = &back[qq - fs];
+                if (bq->cmid > 0) {
+                    if (tc >= RV_FX81_TMP - 4) return -1;
+                    rv_fx81_tmp_tls[tc].tok = bq->tok;
+                    rv_fx81_tmp_tls[tc].pos = bq->prev; tc++;
+                    for (int32_t li = bq->prev - 1; li >= bq->cmid; li--) {
+                        RvTok lt;
+                        lt.dist = 0; lt.len = 1; lt.kind = RV_LIT;
+                        lt.cmd = 0; lt.idx = 0; lt.byte = d[li];
+                        rv_fx81_tmp_tls[tc].tok = lt;
+                        rv_fx81_tmp_tls[tc].pos = li; tc++;
+                    }
+                    rv_fx81_tmp_tls[tc].tok = bq->ctok;
+                    rv_fx81_tmp_tls[tc].pos = bq->cprev; tc++;
+                    qq = bq->cprev;
+                } else {
+                    if (tc >= RV_FX81_TMP) return -1;
+                    rv_fx81_tmp_tls[tc].tok = bq->tok;
+                    rv_fx81_tmp_tls[tc].pos = bq->prev; tc++;
+                    qq = bq->prev;
+                }
+            }
+            /* CONT refresh walks tolerate chains crossing chunk_start
+             * (stale absolute-dp nodes from prior segments); mirror it. */
+            for (int ti = tc - 1; ti >= 0; ti--) {
+                rv_apply(&fm, NULL, &rv_fx81_tmp_tls[ti].tok, d,
+                         rv_fx81_tmp_tls[ti].pos);
+                rv_fx87_price_apply(&fm, &rv_fx81_tmp_tls[ti].tok,
+                                    rv_fx81_tmp_tls[ti].pos);
+            }
+            {
+                RvTok *ct = &back[tend - fs].tok;
+                rv_apply(&fm, NULL, ct, d, q);
+                rv_fx87_price_apply(&fm, ct, q);
+            }
+            memset(lc.mv, 0, sizeof lc.mv);
+            memset(lc.rv_, 0, sizeof lc.rv_);
+            memset(lc.rrs, 0, sizeof lc.rrs);
+            memo.memo_pos1 = -2; memo.memo_mask = 0;
+            for (int mi = 0; mi < 4; mi++) { memo.memo_dist[mi] = -1; memo.memo_len[mi] = 0; }
+            chunk_start = tend;
+            dp[tend - fs] = 0.0;
+            for (int32_t ci = tend + 1; ci <= tend + 348 && ci < endpos; ci++) {
+                dp[ci - fs] = INFINITY;
+                back[ci - fs].cmid = 0;
+            }
+            /* forced node at tend keeps prev=q + commit tok: final
+             * assembly walks through it; segment backtraces stop at
+             * chunk_start==tend before reading it, and cands at tend
+             * reads its child reps/state as root state. */
+            chunk_end = endpos < tend + RV_FX81_REFRESH ? endpos
+                                                        : tend + RV_FX81_REFRESH;
+            cover = tend;
+            continue;
+        }
+#endif
+        if (cov > cover) cover = cov;
+    }
+    if (dp[endpos - fs] == INFINITY) return -1;
+    size_t cnt = 0;
+    int32_t q = endpos;
+    while (q > startpos) {
+        RvFx81Back *bq = &back[q - fs];
+        if (bq->cmid > 0) { cnt += 2 + (size_t)(bq->prev - bq->cmid); q = bq->cprev; }
+        else { cnt++; q = bq->prev; }
+        if (cnt > 524288) return -1;
+    }
+    if (q != startpos) return -1;
+    size_t idx = cnt;
+    q = endpos;
+    while (q > startpos) {
+        RvFx81Back *bq = &back[q - fs];
+        idx--;
+        nodes[idx].tok = bq->tok; nodes[idx].pos = bq->prev;
+        if (bq->cmid > 0) {
+            for (int32_t li = bq->prev - 1; li >= bq->cmid; li--) {
+                idx--;
+                nodes[idx].tok.dist = 0; nodes[idx].tok.len = 1;
+                nodes[idx].tok.kind = RV_LIT; nodes[idx].tok.cmd = 0;
+                nodes[idx].tok.idx = 0; nodes[idx].tok.byte = d[li];
+                nodes[idx].pos = li;
+            }
+            idx--;
+            nodes[idx].tok = bq->ctok; nodes[idx].pos = bq->cprev;
+            q = bq->cprev;
+        } else q = bq->prev;
+    }
+    rv_fx81_catchup(f, d, endpos);
+    *out = nodes;
+    *cnt_out = cnt;
+    return 0;
+}
+#endif
+static uint8_t *rv_encode_frame_onl(const uint8_t *d, RvFx81Find *f0,
+                                    int32_t fs, int32_t chunk,
+                                    const RvModel *m_in, int32_t prev_size,
+                                    int at_start, RvModel *m_out,
+                                    size_t *plen, int *oom) {
+    RvTokNode *nodes = NULL;
+    size_t cnt = 0;
+    *oom = 0;
+#if RV_FX81_CONT
+    if (rv_fx81_parse_cont(d, f0, fs, chunk, m_in, at_start, &nodes, &cnt) != 0) {
+#else
+    if (rv_fx81_parse(d, f0, fs, chunk, m_in, at_start, &nodes, &cnt) != 0) {
+#endif
+        *oom = 1;
+        return NULL;
+    }
+    return rv_sim_encode(nodes, cnt, d, fs, chunk, m_in, prev_size,
+                         at_start, m_out, plen, oom);
+}
+#endif /* RV_USE_ONLINE */
+
+
 /* DP-parse + encode one frame chunk [fs, fs+chunk).
  * Forward parent-pointer DP (fx71 chunked frozen pricing; the
  * finder heads are maintained online as the sweep advances).
@@ -2604,10 +5343,17 @@ static uint8_t *rv_encode_general(const uint8_t *d, size_t n, size_t *on,
         for (size_t sub = 0; sub < n;) {
             size_t sub_n = n - sub > RV_FAST_MAX_N ? RV_FAST_MAX_N
                                                    : n - sub;
+#if RV_USE_ONLINE
+            if (rv_fx81_build(sub_n) != 0) {
+                snprintf(err, errcap, "lzraven: out of memory");
+                goto done;
+            }
+#else
             if (rv_occ_build(occ, d + sub, sub_n) != 0) {
                 snprintf(err, errcap, "lzraven: out of memory");
                 goto done;
             }
+#endif
             for (size_t fs = 0; fs < sub_n;) {
                 size_t chunk = sub_n - fs > 524288 ? 524288 : sub_n - fs;
                 int done_frame = 0;
@@ -2615,10 +5361,17 @@ static uint8_t *rv_encode_general(const uint8_t *d, size_t n, size_t *on,
                     RvModel m_out;
                     size_t plen = 0;
                     int frame_oom = 0;
+#if RV_USE_ONLINE
+                    uint8_t *pay = rv_encode_frame_onl(
+                        d + sub, &rv_fx81_tls, (int32_t)fs, (int32_t)chunk,
+                        &model, prev_size, sub == 0 && fs == 0, &m_out,
+                        &plen, &frame_oom);
+#else
                     uint8_t *pay = rv_encode_frame(
                         d + sub, occ, (int32_t)fs, (int32_t)chunk,
                         &model, prev_size, sub == 0 && fs == 0, &m_out,
                         &plen, &frame_oom);
+#endif
                     if (!pay && frame_oom) {
                         /* fx63cli P15-3: alloc failure = hard
                          * error (err -> rc1), never silent stored;
@@ -2658,6 +5411,9 @@ static uint8_t *rv_encode_general(const uint8_t *d, size_t n, size_t *on,
         snprintf(err, errcap, "lzraven: out of memory");
         goto done;
     }
+#ifdef RV_FX81_STATS
+    fprintf(stderr, "FX81ST searches=%ld pathR=%ld pathH=%ld pathF=%ld insert_only=%ld pairs=%ld splice_iters=%ld tokLIT=%ld tokREP1=%ld tokNEW=%ld tokREP=%ld walk1it=%ld insit=%ld lcpbytes=%ld repeatcand=%ld\n", rv_fx81_st[0],rv_fx81_st[1],rv_fx81_st[2],rv_fx81_st[3],rv_fx81_st[5],rv_fx81_st[6],rv_fx81_st[7],rv_fx81_st[8],rv_fx81_st[9],rv_fx81_st[10],rv_fx81_st[11],rv_fx81_st[12],rv_fx81_st[13],rv_fx81_st[14],rv_fx81_st[15]);
+#endif
     result = buf.p;
     buf.p = NULL;
     *on = buf.len;
@@ -2692,6 +5448,26 @@ static size_t rv_frame_resident_bytes(size_t n) {
            8192 * sizeof(RvTokNode);
 }
 size_t lzraven_workspace_bytes(size_t n) {
+#if RV_USE_ONLINE
+    if (n > RV_FAST_MAX_N) return lzraven_workspace_bytes(RV_FAST_MAX_N);
+    {
+        size_t chunk = n > 524288 ? 524288 : n;
+        size_t span = chunk >= 64 ? chunk - 31 : 0;
+        size_t entries = n > 32 ? n - 32 : 0;
+        if (entries > (size_t)(RV_FX81_MASK + 1u)) entries = (size_t)(RV_FX81_MASK + 1u);
+        size_t bytes = 8192 * sizeof(uint16_t) +
+                       65536 * sizeof(uint16_t) +
+                       1048576 * sizeof(uint32_t) + sizeof(RvFx81Find) +
+                       entries * 8;
+        if (chunk >= 64)
+            bytes += 524288 * sizeof(RvTokNode) +
+                     RV_FX81_WIN * (sizeof(double) + sizeof(RvFx81Back)) +
+                     16384 * sizeof(RvTokNode) +
+                     3 * span * sizeof(RvOp) + sizeof(RvModel) +
+                     (524288 + 436524);
+        return bytes;
+    }
+#endif
     /* fx40 (B2'): for n > RV_FAST_MAX_N the retained finder
      * workspace is the <=RV_FAST_MAX_N sub-slice set (occ rebuilt
      * per sub-slice over buffers retained at the first sub-slice
