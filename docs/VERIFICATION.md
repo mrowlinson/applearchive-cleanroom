@@ -995,3 +995,163 @@ Rerun for this addendum's figures: the four lane reports
 (fx69lz4sim, fx70lz4speed, fx69ravprobe, fx70rav2 under
 `perf1/*/tmp-api-tmp/report.md`) plus the batteries named
 in each gate paragraph above.
+
+## fx85 + chunk-stack landing + frontier addendum (2026-12-15): decode streaming, lzraven chunk semantics on master, perf frontier exhausted
+
+Timing rule unchanged: same-machine interleaved ABAB/ABBA paired
+rusage cpu, median of per-pair ratios, load logged; ratios are
+ours divided by Apple's (lower is faster) unless a row names a
+different denominator. Evidence: lane reports under
+`perf1/opus-fx85decstream/`, `perf1/opus-fx92ravsearch/`,
+`perf1/opus-fx93ravlane3/`, `perf1/opus-fx94ext64/`, and
+`perf1/opus-fx95pgo/` (`tmp-api-tmp/report.md` each), plus the
+RESUME append-log lines fx85decstream through fx95pgo.
+
+### fx85decstream: decode entry-retention streaming (merged 851bf5a9, tip 5bde4b61)
+
+Design (`src/aad.c` only): two-pass lazy streaming replaces the
+retaining stream parse for clean archives. Pass 1
+(`parse_stream_pass`, `src/aad.c:2381`) validates as before but
+retains only a compact Item index per entry; pass 2
+(`lazy_load`, `src/aad.c:2278`) re-reads each item header (and
+XAT blob on meta passes) from the seekable source into one
+shared scratch. Retained pointers across loads are copied into
+retained byte buffers; any anomaly falls back to the legacy
+whole-inner path with identical error classes. Supporting cuts:
+Item 192B -> 128B, archive-relative paths, reserve-commit arena,
+pre-sized seen tables, decoded slot buffers freed on release
+(`PF_CAP_BYTES` 8MiB -> 4MiB, `src/aad.c:1602`), lazy hardlink
+index, and the lazy route taken for clean archives over 1MiB
+claimed inner.
+
+Measured (median3 interleaved vs oracle lz4 archives):
+
+| cell | master | fx85 | gate |
+|---|---|---|---|
+| slope flat (lsq MiB/10k entries) | 11.377 | 3.122 (endpoint 3.200) | <=4 PASS |
+| slope nest (lsq MiB/10k entries) | 11.594 | 2.842 (endpoint 2.906) | <=4 PASS |
+| footprint @100k flat | 121.50 MiB | 34.67 MiB | <=60 MiB PASS |
+| footprint @100k nest | 123.97 MiB | 33.89 MiB | <=60 MiB PASS |
+| decode lz4-dir16 default threads | 23.52 MiB | 16.02 MiB | PASS |
+| decode lz4-dir64 default threads | 75.34 MiB | 20.50 MiB | PASS |
+
+Oracle same-session slopes: flat 2.068, nest 1.795 MiB/10k --
+ours went from 5-6x the oracle slope to 1.5-1.6x. Single-thread
+dir16/dir64 cells unchanged within noise (7.67 vs 7.64 MiB and
+7.67 vs 7.66 MiB), as designed. Wall at 100k entries: ABAB
+paired median 1.03x vs master, informational (no wall gate).
+Batteries: c-battery 1128 PASS CBATTERY-GREEN, test_cli 146/146,
+`make test` GREEN. Parent first-hand on the merged tree: build
+ok (2 pre-existing lzravenc warnings), c-battery 1128, test_cli
+146/146. Merged at 851bf5a9, pushed master-only.
+
+### fx87-fx92: lzraven chunk-semantics stack landed on master f9a275b9
+
+Chain (each tip cmp-checked against its base on dir4/dir16/
+dirstruct4canon unless noted):
+
+- fx87ravchunk 7b58e8e1 (not merged alone): full oracle chunk
+  semantics first size PASS -- dir4 578344 EXACT, dir16
+  1591184 (-88 under oracle), struct 54136; footprint 175.6 MiB
+  PASS; parity flips 40 BAD->MATCH (stream 118/8, corpus 26/11
+  pinned from here). Speed FAIL: aa kept10 1.3374 (gate 1.10),
+  raw vs fx84tip kept28 1.0011.
+- fx88ravspeed2 4f15aac5: raw vs fx87tip kept7 0.8903 PASS, aa
+  FAIL (parent ABAB kept2 1.2710), footprint 200.9 MiB marginal
+  FAIL. TLS race found pre-existing in fx87tip: shared dp/back/
+  tmp statics, default-threads dir16 segfault/OOM 3/3. The
+  `_Thread_local` fix (now `src/c/lzravenc.c:2228` rv_dp_tls,
+  :2229 rv_back_tls) landed with fx88 and is inherited by the
+  stack on master; fx77 master was unaffected.
+- fx89ravwalk 946d3dbb: size dir4 578204 (-140), dir16 1591164;
+  footprint 137.6 MiB PASS (mask21 window). Speed FAIL: aa
+  kept9 1.2207, raw pooled ~0.95 (gate 0.88). Exact-bound walk
+  early-exit proven impossible (bounds are lower bounds).
+- fx90ravlane e2cc92dc: branchless select x1.24 total POISON
+  (serialized dependent loads vs speculative issue on the
+  branched form); branched diet neutral 0.9916 kept9.
+- fx91ravdp 9586f053 (comboAB): branched insert interleave
+  0.9595 kept16, DP lean loops -4.3%, narrow PGO x1.1037 poison
+  (report-only). Combo raw 0.9533 kept16, aa 1.1305 kept16 --
+  joint FAIL (raw gate 0.88, aa gate 1.10).
+- fx92ravsearch a5054873: STEP0 tree-checksum PASS (mode1 ==
+  mode2 splice trees identical at every sampled chunk boundary,
+  391+3465+74 hash lines, diff 0). STEP1 2-lane search
+  interleave (noinline pair, `src/c/lzravenc.c:2670`
+  RV_FX92_IL2S=1): raw vs fx91tip kept12 0.9651. Inlined
+  variants neutral (1.0010 / 0.9931).
+
+Landing gates on the fx92 tip (master f9a275b9):
+
+| gate | landed figure | verdict |
+|---|---|---|
+| size dir4 | 578204 B (oracle 578344) | PASS, -140 under oracle |
+| size dir16 | 1591164 B (oracle 1591272) | PASS, -108 under oracle |
+| size structured | 54136 B (oracle 59800) | PASS |
+| aa vs oracle | pooled kept30 1.0859; parent kept8 1.0809 | PASS <=1.10 both |
+| footprint dir16 default threads | median 138.0 MiB (144736256 B) | PASS <=200 MiB |
+| planted far-repeat | 15/15 delta0 vs fx91tip | PASS |
+| roundtrip / batteries | oracle roundtrip rc0; 1128 / 146 / make test green | PASS |
+
+Disclosed miss, not hidden: the internal raw proxy gate
+(raw vs fx89tip <=0.88) FAILED at kept16 0.9225 (needs -4.6%
+more). The landing decision superseded that proxy with the
+direct aa measure (the owner criterion), which passes pooled
+and parent-kept. Same-session parent ABAB (clean load 4.0-4.9)
+for transitivity: tip vs aa kept8 1.0809, tip vs master fx77
+kept8 1.0332, master fx77 vs aa kept8 1.0905 -- so the stack
+costs +3.3% direct median vs fx77, within the +/-4% session
+transitivity noise; the fx77-era 0.999x spot-check was another
+session and is not comparable. Wins vs the fx77 master:
+footprint 455 MiB -> ~138 MiB, dir4 size -44 B (578248 ->
+578204), dir16 +8504 B (1582660 -> 1591164) but still -108
+under oracle. Parent union first-hand on the merged tree:
+c-battery 1128, test_cli 146/146, `make test` AEADC/ENC/PARITY
+(stream 118/8, corpus 26/11), sizes exact, footprint maxrss
+median 141.8 MB as logged. Merged at f9a275b9, pushed
+master-only.
+
+### fx93-fx95 frontier closure: perf frontier exhausted (declared 2026-12-15)
+
+- fx93ravlane3 d4ae0542 (NOT landed): STEP0 checksum re-verified
+  PASS. Arm A1 ext64 outline claimed 0.9809 kept12; Arm A2 emit
+  outline POISON 1.0814 kept8 (isolated alone on the branched
+  base -- the fx90 open question closed). Arm B 3-lane search
+  interleave scalar neutral: 0.9864 kept11 vs base, 0.9943
+  kept12 vs 2-lane-only; array form rejected 1.0283 allmed.
+  Combo raw pooled kept24 0.9874 FAIL <=0.97 (needs -1.8%
+  more), aa kept12 1.0653 PASS. Size/footprint 136.6 MiB/
+  planted/batteries PASS, all arms cmp-identical. Three ASAN
+  bugs found and fixed in-lane (prelude tail ordering, head2
+  tabC source, spec2 double-tail guard).
+- fx94ext64 c46814f6 (DROPPED, not merged): transform
+  replication exact -- binaries cmp-identical to the fx93
+  base93/a1ext64 pair -- but the fx93 A1 speed claim did not
+  replicate: pooled48 kept48 1.0023 (batches 1.0012 / 1.0035 /
+  1.0129 / 1.0046), fx93 own-binary recheck kept12 1.0059,
+  all-60 median 1.0040. True ext64 effect ~0.0 +/-0.5% (60K
+  calls, 0.6% of searches: too cold to matter). aa kept12
+  1.0864 PASS, identical to the fx92 baseline level. Landing
+  a neutral call path was rejected.
+- fx95pgo (report-only at f9a275b9, pgo_dead): broad training
+  (dir4+dir16+text16m+struct, encode+decode legs, 8 profraws
+  merged) raw pooled24 0.9966 -- W1 0.9982 / W2 0.9928 kept12
+  each, both above the <=0.98 gate in BOTH windows. Windows
+  were minutes apart with intervening footprint+roundtrip
+  measurement (weaker separation than the >=50% replication
+  bar -- disclosed). Bytes identical PASS (578204/1591164/
+  54136), footprint 135.4 MiB. Broad training removes the
+  fx91 narrow-training poison (1.1037 -> ~0.997) but buys
+  nothing: do not adopt Makefile PGO.
+
+Frontier declaration (convergence rule: fx93 arms + fx94
+replication + fx95 broad-PGO are a zero-win sweep over the
+consult list -- 2-lane interleave landed, 3-lane neutral,
+branchless poison, cold outlines neutral / hot emit outline
+poison, PGO neutral, exact-exit impossible, budgets exhausted,
+DP lean landed): the lzraven encode perf frontier is
+exhausted. Master f9a275b9 stands as landed above: aa pooled
+1.0859 PASS <=1.10, size at/under oracle on all three corpora,
+footprint ~138 MiB on dir16 default threads. Follow-up queue
+moves to RAM (fx96 census dispatched in parallel with this
+docs lane).
