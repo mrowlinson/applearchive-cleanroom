@@ -2602,6 +2602,23 @@ done:
 #ifndef RV_FX84_NOGUARD
 #define RV_FX84_NOGUARD 0
 #endif
+#ifndef RV_FX84_PFLOC
+#define RV_FX84_PFLOC 1
+#endif
+#ifndef RV_FX84_UNROLL2
+#define RV_FX84_UNROLL2 0
+#endif
+#ifndef RV_FX84_HCFAST
+#define RV_FX84_HCFAST 0
+#endif
+#ifndef RV_FX84_FINLINE
+#define RV_FX84_FINLINE 0
+#endif
+#if RV_FX84_FINLINE
+#define RV84_SPLICE_ATTR inline __attribute__((always_inline))
+#else
+#define RV84_SPLICE_ATTR
+#endif
 typedef struct { uint32_t dist; uint32_t len; } RvFx81Pair;
 typedef struct {
     uint16_t *tabA;
@@ -2750,9 +2767,9 @@ static void rv_fx81_tail(RvFx81Find *f, const uint8_t *d, uint32_t p) {
     uint32_t nA, nB, nC;
     rv_fx81_hashes(w, &nA, &nB, &nC);
 #if RV_FX81_PF
-    __builtin_prefetch(&f->tabA[nA], 1, 1);
-    __builtin_prefetch(&f->tabB[nB], 1, 1);
-    __builtin_prefetch(&f->tabC[nC], 1, 1);
+    __builtin_prefetch(&f->tabA[nA], 1, RV_FX84_PFLOC);
+    __builtin_prefetch(&f->tabB[nB], 1, RV_FX84_PFLOC);
+    __builtin_prefetch(&f->tabC[nC], 1, RV_FX84_PFLOC);
 #endif
     int wb = (int)((p - 1) & 3u);
     f->bank[wb][0] = nA;
@@ -2797,8 +2814,8 @@ static void rv_fx81_tail(RvFx81Find *f, const uint8_t *d, uint32_t p) {
     if (p + 1 < f->limit) {
         uint32_t cn = f->bank[(p + 1) & 3u][2];
         if (cn <= p) {
-            __builtin_prefetch(&f->slots[2 * (cn & RV_FX81_MASK)], 0, 1);
-            __builtin_prefetch(d + cn, 0, 1);
+            __builtin_prefetch(&f->slots[2 * (cn & RV_FX81_MASK)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + cn, 0, RV_FX84_PFLOC);
         }
     }
 #endif
@@ -2809,7 +2826,23 @@ static int rv_fx81_lcp(const uint8_t *d, int32_t pos, int32_t cand,
     if (cap <= 0) return start;
     return start + rv_mlen(d, pos + start, pos - cand, cap, pos + maxl);
 }
-static void rv_fx81_splice(RvFx81Find *f, const uint8_t *restrict d, int32_t pos,
+static inline int32_t rv_fx84_lcp0(const uint8_t *restrict d, int32_t pos,
+                                   uint32_t cand, int32_t maxl) {
+    int32_t ll = 0;
+    int32_t rem = maxl;
+    while (rem >= 8) {
+        uint64_t wa, wb;
+        memcpy(&wa, d + pos + ll, 8);
+        memcpy(&wb, d + (int32_t)cand + ll, 8);
+        uint64_t x = wa ^ wb;
+        if (x) { ll += (int32_t)(__builtin_ctzll(x) >> 3); return ll; }
+        ll += 8;
+        rem -= 8;
+    }
+    while (ll < maxl && d[pos + ll] == d[(int32_t)cand + ll]) ll++;
+    return ll;
+}
+static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restrict d, int32_t pos,
                            int32_t cand0, int32_t maxl, int mode,
                            int32_t *best_io) {
 #if RV_FX81_CLEAN
@@ -2846,48 +2879,91 @@ static void rv_fx81_splice(RvFx81Find *f, const uint8_t *restrict d, int32_t pos
     uint32_t tail_saved = entry[1];
     uint32_t tail_live = entry[1];
     uint32_t boundA = 0, boundB = 0;
+    int32_t pend_lcp =
+#if RV_FX84_UNROLL2
+        rv_fx84_lcp0(d, pos, cand, maxl);
+#else
+        -2;
+#endif
     uint32_t *e = NULL;
     int head_copy = 0;
+#if RV_FX84_HCFAST
+    {
+        int32_t l0 =
+#if RV_FX84_UNROLL2
+            pend_lcp;
+#else
+            rv_fx84_lcp0(d, pos, cand, maxl);
+#endif
+        if (l0 >= maxl) {
+            uint32_t *e0 = &slots[2 * (cand & mask)];
+            if (mode == 1 && best_io && l0 > *best_io) {
+                if (f->pair_count < 332) {
+                    f->pairs[f->pair_count].dist = (uint32_t)pos - cand;
+                    f->pairs[f->pair_count].len = (uint32_t)l0;
+                    f->pair_count++;
+                }
+                *best_io = l0;
+            }
+            entry[0] = e0[0];
+            entry[1] = e0[1];
+            return;
+        }
+    }
+#endif
     for (;;) {
         FX81ST(7);
         FX81ADD(mode == 1 ? 12 : 13, 1);
         budget--;
         e = &slots[2 * (cand & mask)];
         tail_live = e[1];
-#if RV_FX84_PF1
+        int32_t spec_a = -1, spec_b = -1;
+#if RV_FX84_UNROLL2
+        {
+            uint32_t na2 = e[0], nb2 = e[1];
+            if (na2 > low && na2 < (uint32_t)pos) {
+                __builtin_prefetch(&slots[2 * (na2 & mask)], 0, RV_FX84_PFLOC);
+                spec_a = rv_fx84_lcp0(d, pos, na2, maxl);
+            }
+            if (nb2 > low && nb2 < (uint32_t)pos) {
+                __builtin_prefetch(&slots[2 * (nb2 & mask)], 0, RV_FX84_PFLOC);
+                spec_b = rv_fx84_lcp0(d, pos, nb2, maxl);
+            }
+        }
+#elif RV_FX84_PF1
         {
             uint32_t na = e[0], nb = e[1];
             if (na > low && na < (uint32_t)pos) {
-                __builtin_prefetch(&slots[2 * (na & mask)], 0, 1);
-                __builtin_prefetch(d + na, 0, 1);
+                __builtin_prefetch(&slots[2 * (na & mask)], 0, RV_FX84_PFLOC);
+                __builtin_prefetch(d + na, 0, RV_FX84_PFLOC);
             }
             if (nb > low && nb < (uint32_t)pos) {
-                __builtin_prefetch(&slots[2 * (nb & mask)], 0, 1);
-                __builtin_prefetch(d + nb, 0, 1);
+                __builtin_prefetch(&slots[2 * (nb & mask)], 0, RV_FX84_PFLOC);
+                __builtin_prefetch(d + nb, 0, RV_FX84_PFLOC);
             }
 #if RV_FX84_PF2
             if (na > low && na < (uint32_t)pos) {
                 uint32_t a0 = slots[2 * (na & mask)];
                 uint32_t a1 = slots[2 * (na & mask) + 1];
                 if (a0 > low && a0 < (uint32_t)pos) {
-                    __builtin_prefetch(&slots[2 * (a0 & mask)], 0, 1);
-                    __builtin_prefetch(d + a0, 0, 1);
+                    __builtin_prefetch(&slots[2 * (a0 & mask)], 0, RV_FX84_PFLOC);
+                    __builtin_prefetch(d + a0, 0, RV_FX84_PFLOC);
                 }
                 if (a1 > low && a1 < (uint32_t)pos) {
-                    __builtin_prefetch(&slots[2 * (a1 & mask)], 0, 1);
-                    __builtin_prefetch(d + a1, 0, 1);
+                    __builtin_prefetch(&slots[2 * (a1 & mask)], 0, RV_FX84_PFLOC);
+                    __builtin_prefetch(d + a1, 0, RV_FX84_PFLOC);
                 }
             }
             if (nb > low && nb < (uint32_t)pos) {
                 uint32_t b0 = slots[2 * (nb & mask)];
                 uint32_t b1 = slots[2 * (nb & mask) + 1];
                 if (b0 > low && b0 < (uint32_t)pos) {
-                    __builtin_prefetch(&slots[2 * (b0 & mask)], 0, 1);
-                    __builtin_prefetch(d + b0, 0, 1);
+                    __builtin_prefetch(&slots[2 * (b0 & mask)], 0, RV_FX84_PFLOC);
+                    __builtin_prefetch(d + b0, 0, RV_FX84_PFLOC);
                 }
                 if (b1 > low && b1 < (uint32_t)pos) {
-                    __builtin_prefetch(&slots[2 * (b1 & mask)], 0, 1);
-                    __builtin_prefetch(d + b1, 0, 1);
+                    __builtin_prefetch(&slots[2 * (b1 & mask)], 0, RV_FX84_PFLOC);
+                    __builtin_prefetch(d + b1, 0, RV_FX84_PFLOC);
                 }
             }
 #endif
@@ -2895,6 +2971,11 @@ static void rv_fx81_splice(RvFx81Find *f, const uint8_t *restrict d, int32_t pos
 #endif
         uint32_t start = boundA < boundB ? boundA : boundB;
         int32_t l;
+#if RV_FX84_UNROLL2
+        if (pend_lcp >= (int32_t)start) {
+            l = pend_lcp;
+        } else
+#endif
         {
             int32_t ll2 = (int32_t)start;
             int32_t rem2 = maxl - ll2;
@@ -2932,6 +3013,9 @@ static void rv_fx81_splice(RvFx81Find *f, const uint8_t *restrict d, int32_t pos
             *linkp = cand;
             linkp = &e[0];
             boundA = (uint32_t)l;
+#if RV_FX84_UNROLL2
+            pend_lcp = spec_a;
+#endif
 #if RV_FX81_BADV
             e = &e[1];
 #endif
@@ -2940,13 +3024,16 @@ static void rv_fx81_splice(RvFx81Find *f, const uint8_t *restrict d, int32_t pos
             e = &e[1];
             curE = e;
             if (mode == 1) boundB = (uint32_t)l;
+#if RV_FX84_UNROLL2
+            pend_lcp = spec_b;
+#endif
         }
         if (budget == 0) break;
         cand = e[0];
 #if RV_FX81_PF && !RV_FX84_PF1
         if (cand > low && cand < (uint32_t)pos) {
-            __builtin_prefetch(&slots[2 * (cand & mask)], 0, 1);
-            __builtin_prefetch(d + cand, 0, 1);
+            __builtin_prefetch(&slots[2 * (cand & mask)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + cand, 0, RV_FX84_PFLOC);
         }
 #endif
 #if RV_FX81_BMODE == 1
@@ -3001,11 +3088,11 @@ static int32_t rv_fx81_search(RvFx81Find *f, const uint8_t *d, int32_t pos) {
         uint32_t s2 = f->bank[pos & 3][2];
 #if RV_FX81_PF
         if (s2 < (uint32_t)pos) {
-            __builtin_prefetch(&f->slots[2 * (s2 & RV_FX81_MASK)], 0, 1);
-            __builtin_prefetch(d + s2, 0, 1);
+            __builtin_prefetch(&f->slots[2 * (s2 & RV_FX81_MASK)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + s2, 0, RV_FX84_PFLOC);
         }
-        if (s0 < (uint32_t)pos) __builtin_prefetch(d + s0, 0, 1);
-        if (s1 < (uint32_t)pos) __builtin_prefetch(d + s1, 0, 1);
+        if (s0 < (uint32_t)pos) __builtin_prefetch(d + s0, 0, RV_FX84_PFLOC);
+        if (s1 < (uint32_t)pos) __builtin_prefetch(d + s1, 0, RV_FX84_PFLOC);
 #endif
         int32_t best = 3;
         int rep_path = 0;
