@@ -2609,7 +2609,9 @@ done:
 #define RV_FX88_LCP16 1
 #endif
 #ifndef RV_FX88_EXTGATE
-#define RV_FX88_EXTGATE 0
+/* fx91: baked on (bound-skip in ext_relax, byte-identical; paired
+ * vs fx91 ARM B base 0.9898 kept12). */
+#define RV_FX88_EXTGATE 1
 #endif
 #ifndef RV_FX88_CHHOIST
 #define RV_FX88_CHHOIST 0
@@ -2661,6 +2663,12 @@ done:
 #endif
 #ifndef RV_FX91_IL2
 #define RV_FX91_IL2 1
+#endif
+#ifndef RV_FX91_BLEAN
+#define RV_FX91_BLEAN 1
+#endif
+#if RV_FX91_BLEAN && (RV_FX87_LLASC || RV_FX88_CHHOIST || RV_FX88_PPTR)
+#error RV_FX91_BLEAN requires RV_FX87_LLASC, RV_FX88_CHHOIST, RV_FX88_PPTR off
 #endif
 #ifndef RV_FX84_PF2
 #define RV_FX84_PF2 0
@@ -3894,6 +3902,24 @@ static inline Fx88Cost rv_fx81_new_cost0(const RvModel *m, int st, int ps,
  * under child state of ft; ext match priced as rep0 (bit+kind
  * cumdiff+static lenp, kind7 form for extlen==1). Node stored
  * composite-style (cmid=q+ft->len, ctok=ft) for backtrace. */
+/* fx91 ARM B: exact ext_relax gap pre-gate. ext_relax finds a gap iff
+ * byte0 mismatches and a later byte (1..2 hash / 1..3 rep) matches;
+ * u32 xor test decides may-gap without the byte scan. Returns 1
+ * (maybe) whenever the fixed-size probe is out of range. */
+static inline int rv_fx91_ext_maybe(const uint8_t *d, int32_t e, int32_t dist,
+                                    int32_t cend, int isrep) {
+    if (dist <= 0 || e + 4 > cend) return 1;
+    uint32_t va, vb;
+    memcpy(&va, d + e, 4);
+    memcpy(&vb, d + e - dist, 4);
+    uint32_t x = va ^ vb;
+    if ((x & 0xffu) == 0) return 0;
+    uint32_t m = x >> 8;
+    if ((m & 0xffu) == 0) return 1;
+    if ((m & 0xff00u) == 0) return 1;
+    if (isrep && (m & 0xff0000u) == 0) return 1;
+    return 0;
+}
 static inline void rv_fx87_ext_relax(const RvModel *fm, const uint8_t *d,
                               int32_t q, int32_t cend, int32_t fend,
                               Fx88Cost *dp, RvFx81Back *back, int32_t base,
@@ -4245,6 +4271,7 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
                 RvTok ft;
                 ft.dist = repdist[k]; ft.len = 1; ft.kind = RV_REP1;
                 ft.cmd = 7; ft.idx = 0; ft.byte = 0;
+                if (rv_fx91_ext_maybe(d, q + 1, ft.dist, cend, 1))
                 rv_fx87_ext_relax(fm, d, q, cend, fend, dp, back, base, reps, pst,
                                   &ft, bit0 + rv_fx87_symc(fm->cmd[pst], 7));
                 continue;
@@ -4260,6 +4287,31 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
 #if RV_FX88_CHHOIST
             Fx88Ch chrep; chrep.done = 0;
 #endif
+#if RV_FX91_BLEAN
+            {
+                const uint16_t *lpt = &rv_fx87_price_tls.w[ps * 64];
+                Fx88Cost *dps = dp + (q - base);
+                int32_t ll = l;
+                for (; ll > 17; ll--) {
+                    Fx88Cost nc = basecost + clong + (Fx88Cost)lpt[ll];
+                    if (FX88_LT(nc, dps[ll])) {
+                        Fx88Cost c = clong + (Fx88Cost)lpt[ll];
+                        rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                          RV_REP, (uint8_t)(12 + k), (uint8_t)k,
+                                          repdist[k], ll, c, cend);
+                    }
+                }
+                for (; ll >= 2; ll--) {
+                    Fx88Cost nc = basecost + cshort + (Fx88Cost)lpt[ll];
+                    if (FX88_LT(nc, dps[ll])) {
+                        Fx88Cost c = cshort + (Fx88Cost)lpt[ll];
+                        rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                          RV_REP, (uint8_t)(8 + k), (uint8_t)k,
+                                          repdist[k], ll, c, cend);
+                    }
+                }
+            }
+#else
 #if RV_FX87_LLASC
             for (int32_t ll = 2; ll <= l; ll++) {
 #else
@@ -4269,6 +4321,7 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
                 Fx88Cost c = (ll <= 17 ? cshort : clong) + (Fx88Cost)lpp88[ll];
 #else
                 Fx88Cost c = (ll <= 17 ? cshort : clong) + rv_fx87_lenp(ps, ll);
+#endif
 #endif
 #else
             Fx88Cost cshort = bit0 + rv_symcost(fm->cmd[pst], 8 + k);
@@ -4282,6 +4335,7 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
                 Fx88Cost c = ll <= 17 ? cshort + lc->repRS[ps][ll - 2]
                                     : clong + rv_lad_v(ladp, ll - 18);
 #endif
+#if !RV_FX91_BLEAN || !RV_FX87_PRICING
 #if RV_FX88_CHHOIST
                 rv_fx88_relax_ch(dp, back, base, q, basecost, reps, pst,
                                  RV_REP, (uint8_t)(ll <= 17 ? 8 + k : 12 + k),
@@ -4292,11 +4346,13 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
                                   (uint8_t)k, repdist[k], ll, c, cend);
 #endif
             }
+#endif
 #if RV_FX87_EXT && RV_FX87_PRICING == 1
             { RvTok ft;
               ft.dist = repdist[k]; ft.len = l; ft.kind = RV_REP;
               ft.cmd = (uint8_t)(l <= 17 ? 8 + k : 12 + k);
               ft.idx = (uint8_t)k; ft.byte = 0;
+              if (rv_fx91_ext_maybe(d, q + l, ft.dist, cend, 1))
               rv_fx87_ext_relax(fm, d, q, cend, fend, dp, back, base, reps, pst,
                                 &ft, (l <= 17 ? cshort : clong) + rv_fx87_lenp(ps, l)); }
 #endif
@@ -4333,6 +4389,20 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
 #if RV_FX88_PPTR
             const uint16_t *dpp88 = &rv_fx87_price_tls.w[256 + cc * 256 + ps * 64];
 #endif
+#if RV_FX91_BLEAN
+            {
+                const uint16_t *dpt = &rv_fx87_price_tls.w[256 + cc * 256 + ps * 64];
+                Fx88Cost *dps = dp + (q - base);
+                for (int32_t ll = ll1; ll >= ll0min; ll--) {
+                    Fx88Cost nc = basecost + c0 + (Fx88Cost)dpt[ll];
+                    if (FX88_LT(nc, dps[ll])) {
+                        Fx88Cost c = c0 + (Fx88Cost)dpt[ll];
+                        rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
+                                          RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend);
+                    }
+                }
+            }
+#else
 #if RV_FX87_LLASC
             for (int32_t ll = ll0min; ll <= ll1; ll++) {
 #else
@@ -4342,6 +4412,7 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
                 Fx88Cost c = c0 + (Fx88Cost)dpp88[ll];
 #else
                 Fx88Cost c = c0 + rv_fx87_distp(cc, ps, ll);
+#endif
 #endif
 #else
             if (!lc->mv[cc][ps]) {
@@ -4353,6 +4424,7 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             for (int32_t ll = ll0min; ll <= ll1; ll++) {
                 Fx88Cost c = c0 + rv_lad_v(ladp, ll - 2);
 #endif
+#if !RV_FX91_BLEAN || !RV_FX87_PRICING
 #if RV_FX88_CHHOIST
                 rv_fx88_relax_ch(dp, back, base, q, basecost, reps, pst,
                                  RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend, &chhash);
@@ -4361,10 +4433,12 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
                                   RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend);
 #endif
             }
+#endif
 #if RV_FX87_EXT && RV_FX87_PRICING == 1
             { RvTok ft;
               ft.dist = dist; ft.len = ll1; ft.kind = RV_NEW;
               ft.cmd = (uint8_t)cc; ft.idx = 0; ft.byte = 0;
+              if (rv_fx91_ext_maybe(d, q + ll1, ft.dist, cend, 0))
               rv_fx87_ext_relax(fm, d, q, cend, fend, dp, back, base, reps, pst,
                                 &ft, c0 + rv_fx87_distp(cc, ps, ll1)); }
 #endif
