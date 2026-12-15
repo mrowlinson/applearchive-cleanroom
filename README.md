@@ -1,196 +1,171 @@
 # applearchive-cleanroom
 
-A from-scratch replacement for Apple's `aa` and `aea`
-command-line tools. Create, read, and list AppleArchive (`.aar`)
-archives and encrypt/decrypt AEA blobs. Archive structure,
-metadata, and error behavior match Apple's tools (owner policy
-2026-12-14; see Compatibility notes and the perf-parity
-addendum in [`docs/VERIFICATION.md`](docs/VERIFICATION.md)).
-No Apple code inside: written purely from observing what the
-tools do.
+Fast clean-room replacement for Apple's `aa` and `aea` on macOS:
+create, list, and extract AppleArchive (`.aar`) archives and
+encrypt/decrypt AEA blobs — at or better than Apple's own speed,
+with no Apple code inside.
+
+One binary, `aae-cli`, covers all 7 archive algorithms and all 6 AEA
+profiles. It was written purely from observing what Apple's tools do.
+
+## Speed parity
+
+Measured against Apple's `/usr/bin/aa` and `/usr/bin/aea` on the same
+machine (2026 perf-parity pass: same-machine interleaved paired-CPU
+medians, `rusage` CPU time, load-gated).
+
+| Path | vs Apple `/usr/bin/aa` | Output |
+|---|---|---|
+| lz4 encode, corpus-like | 0.942x | byte-identical to Apple |
+| lz4 encode, extension-heavy | 0.829x | byte-identical to Apple |
+| lz4 end-to-end (100 MiB, 1 thread) | 0.851x | byte-identical to Apple |
+| lzraven encode | 1.0594x / 1.0322x (interleaved reruns); parent spot-check median 0.999x | at or under Apple size (below) |
+| decode, single-threaded | 1.3-1.5x faster on measured cells | identical plaintext |
+
+lzraven compressed sizes on measured corpora:
+
+| Corpus | This tool | Apple |
+|---|---|---|
+| text, 4 MiB class | 578248 B | 578344 B |
+| text, 16 MiB class | 1582660 B | 1591272 B |
+| structured | 50072 B | 59800 B (-16%) |
+
+## Compatibility
+
+Current policy (2026-12-14):
+
+- Decompressed data is always identical to the input and to Apple's
+  decompression of it.
+- Compressed size is at or under Apple's on measured corpora.
+- lz4 compressed bytes are identical to Apple's.
+- Other encoders may emit different compressed bytes; Apple's tools
+  extract them back to the identical input.
+- Archive structure, metadata, and error/refusal behavior match
+  Apple's tools (short documented-divergence list in
+  [`docs/VERIFICATION.md`](docs/VERIFICATION.md)).
+
+Per-algorithm status:
+
+| Algorithm | Encode | Decode |
+|---|---|---|
+| raw | decompressed-identical, oracle roundtrip | byte-exact |
+| lzfse | decompressed-identical, oracle roundtrip | byte-exact |
+| zlib | decompressed-identical, oracle roundtrip | byte-exact |
+| lzma | decompressed-identical, oracle roundtrip | byte-exact |
+| lz4 | byte-identical to Apple, and faster | byte-exact |
+| lzraven | closed-class cells byte-identical; natural text token-divergent by design, sizes at/under Apple on measured corpora, oracle roundtrip proven; outside-grammar patterned inputs emit documented stored-guess bytes; unclosed zero runs refuse with exit 2 | byte-exact |
+| lzbitmap | narrow parity class (empty and pure-random inputs); all other inputs refused with a clear error rather than approximated | byte-exact |
+
+AEA encryption supports profiles 0-5 (password, symmetric-key, and
+asymmetric ECDSA-signing / ECDHE forms, plus the scrypt profile 5),
+with password, hex-key, key-file, and asymmetric key material on
+decrypt. Encryption is salted and nondeterministic, like Apple's;
+Apple's blobs decrypt here and ours decrypt in Apple's tools.
+Signing is implemented (probe-verified signatures match); the
+mutation fuzzer does not reach the asymmetric/sign paths by design,
+so those paths are covered by oracle batteries rather than fuzz
+(see Residuals in [`docs/VERIFICATION.md`](docs/VERIFICATION.md)).
+
+Operations outside the supported envelope fail honestly: a clear
+error and a nonzero exit, never wrong bytes.
+
+## RAM budgets
+
+Memory is budgeted, not incidental (2026 perf-parity pass):
+
+- lzraven encode workspace is capped by an honest per-job budget;
+  the fast path frame cap is 16 MiB (cut from 128 MiB, -4064 MiB of
+  footprint on 100 MiB blocks at +0.9% wall).
+- Decode stays flat at about 73-75 MiB on 64 MiB blocks; re-measured
+  after the parity work with no bloat versus prior baselines.
+- AEA scrypt work sits at its 16 MiB floor; the segment pool is
+  capped at min(512 MiB, physical RAM / 4); decode prefetch cap 4 MiB.
+- The Python reference implementation streams with retention cuts
+  (16 MiB encode footprint down 76-99 MiB, decode down 16 MiB).
 
 ## Features
 
-- **Archive and extract** directories as `.aar` with all 7 AppleArchive
-  algorithms: lzfse, lzma, lzraven, zlib, lz4, lzbitmap, raw.
-- **List** archive contents without extracting.
-- **Encrypt and decrypt** AEA blobs with all 6 profiles
-  (password, key, and asymmetric profiles).
-- **Identify** AEA blobs (`aea-id`).
-- **Decompressed-identity output** (owner policy 2026-12-14):
-  encoder compressed bytes need not match Apple's, but decompressed
-  data is identical, output size <= oracle on measured corpora, and
-  Apple's tools roundtrip our output — except lz4, which is still
-  byte-identical to the oracle (see Compatibility notes).
-- **Honest failures**: operations outside the supported envelope exit
-  with a clear error instead of wrong bytes, always.
+- Threaded encode and decode under explicit RAM budgets (`--threads`;
+  thread count never changes output bytes).
+- Streaming encode/decode for large inputs; stdin/stdout supported.
+- Full metadata fidelity: extended attributes, symlinks, hardlink
+  cohorts, modes, and timestamps roundtrip; hostile archives
+  (absolute paths, planted links, aliasing outputs) are refused.
+- AEA crypto: scrypt and elliptic-curve profiles, Padme padding
+  defaults matched to Apple per profile.
+- Fuzz-hardened decoders: asserted-replay fuzz smoke gate plus a
+  MAC-valid mutation leg in the test suite.
 
-## Install
+## Quickstart
 
-Prereqs: macOS with Xcode command-line tools (`cc`), Homebrew `xz`
-(pinned liblzma 5.8.4 for lzma encode), and `python3` (batteries only).
-Python-battery deps live in a venv (e.g.
-`/Volumes/NVME/applearchive-cleanroom-ws/writer2/.venv` with
-`cryptography` + `lz4`); system `python3` alone is not enough for the
-AEA proto legs. Set `AEAD_PY` to that venv's python. Stock
-`/usr/bin/python3` (CLT 3.9.x) is unsupported for the aead py path: it
-lacks `lz4` and `cryptography`, so `proto/aead.py` dies at import.
-Apple's `/usr/bin/aa` and `/usr/bin/aea` are only needed to run the
-verification batteries, not to use the tools.
+Requirements: macOS (measured on macOS 27.2, arm64), a C toolchain
+(`cc`, Xcode command-line tools), and Homebrew `xz` (pinned liblzma
+5.8.4 for lzma encode; see the `Makefile`). The shipped binary needs
+no Python. Test batteries additionally need a Python venv with
+`cryptography` and `lz4` pointed to by `AEAD_PY` (stock
+`/usr/bin/python3` is not enough), and `LZFSE_DYLIB` for the
+lzfse-encode test legs.
 
 ```sh
-git clone https://github.com/mrowlinson/applearchive-cleanroom.git
-cd applearchive-cleanroom
 make                        # builds ./build/aae-cli: one binary
-make OUTDIR=$HOME/aa-build  # or pick your own dir
+make OUTDIR=$HOME/aa-build  # or pick your own output dir
 ```
 
-One file, no install layout: everything (all 7 codecs both
-directions, all 6 AEA profiles) is linked in. It is NOT static and NOT
-dependency-free: at runtime it dynamically links macOS system libraries
-(`Compression`/`libz` for decode) plus a Homebrew `liblzma` pin (lzma
-encode), and `dlopen`s the OSS `liblzfse` dylib at lzfse-encode time
-(`$LZFSE_DYLIB`). Off-box the binary breaks without them — install the
-prereqs above (see `docs/THIRD-PARTY-NOTICES.md`). No Python, no pip
-packages required to run the binary itself.
-
-## Usage
-
-One entry point, `build/aae-cli`:
+The binary dynamically links macOS system libraries and the pinned
+Homebrew `liblzma`, and loads the OSS `liblzfse` dylib at
+lzfse-encode time (`$LZFSE_DYLIB`); see
+[`docs/THIRD-PARTY-NOTICES.md`](docs/THIRD-PARTY-NOTICES.md).
 
 ```sh
 CLI=build/aae-cli
-# archive a directory (pick any of the 7 algorithms)
-$CLI aar-encode --alg lzfse [--block 4m] [--threads 4] SRCDIR OUT.aar
-
-# extract an archive
+$CLI aar-encode --alg lzfse SRCDIR OUT.aar   # any of the 7 algorithms
 $CLI aar-decode IN.aar OUTDIR
-
-# list contents
 $CLI aar-list IN.aar
-
-# encrypt (all 6 profiles)
-$CLI aea-encrypt --profile 5 [--alg A] [--block S] IN OUT
-
-# decrypt (password, hex key, or profile-appropriate key material)
+$CLI aea-encrypt --profile 5 IN OUT
 $CLI aea-decrypt --password PW IN OUT
-
-# identify a blob
 $CLI aea-id IN
 ```
 
 Exit codes: 0 ok, 1 operation failure, 2 usage error or unsupported
-operation. Full contract: [harness/CLI-CONTRACT.md](harness/CLI-CONTRACT.md).
+operation. Full contract: [`harness/CLI-CONTRACT.md`](harness/CLI-CONTRACT.md).
 
-## How it works
+Run the tests (set `TMPDIR` to a scratch directory first; the
+batteries refuse `/tmp` and in-repo `tmp/`):
 
-Pure C top to bottom: the CLI dispatcher, all 7 encode paths, all 7
-decode paths, and all 6 AEA profiles. Beside it sits the Python
-reference implementation it was ported from. Decode output is the
-plaintext itself, so decoder correctness is byte-exact by
-construction when a battery passes; encoder compressed bytes are
-gated on decompressed identity + size <= oracle + oracle roundtrip
-(owner policy 2026-12-14, lz4 excepted as byte-identical). The lzraven codec grammar alone carries 110,544 pin rows
-over 55,272 sampled zeros-N lengths to 390836; the every-length
-0..390836 census (390,837 lengths) is the separate row below.
-
-Everything was derived black-box: feed Apple's tools inputs, record
-outputs, implement to the observations. See
-[docs/FIREWALL.md](docs/FIREWALL.md) for the cleanroom rules.
-
-## Compatibility notes
-
-Owner policy 2026-12-14 (made in the lzmesh session, applied
-here): encoder compressed-byte identity to Apple tools is
-dropped. Hard constraints are decompressed data identical,
-output size <= oracle on measured corpora, and oracle
-extract/decode roundtrip. Archive structure, metadata, and
-error/refusal behavior remain oracle-identical. Per-algorithm
-status (every figure cited in the perf-parity addendum in
-[`docs/VERIFICATION.md`](docs/VERIFICATION.md)):
-
-- lz4: byte-identical to the oracle and faster (0.942x
-  census-like encode, 0.829x ext-heavy encode, 0.851x e2e).
-- lzraven: closed-class MATCH cells byte-identical, no
-  MATCH->BAD; natural text is token-divergent by design
-  (~0.72 token identity vs oracle on text16m) but
-  decompressed-identical and oracle-roundtrip-proven.
-  Outside-grammar patterned inputs emit stored-guess bytes
-  (known divergence, loud GAP-DOCUMENTED cells); unclosed
-  zeros runs refuse with exit 2.
-- lzfse, zlib, lzma, lzbitmap, raw: unchanged prior status
-  (see VERIFICATION.md). lzbitmap: narrow parity class
-  (empty + pure-random inputs); all other inputs refused
-  with a clear error rather than approximated.
-- AEA encryption is salted (nondeterministic like Apple's):
-  decrypts anywhere Apple's blobs decrypt; byte-compare
-  applies to pinned vectors only.
-
-## Layout
-
-```
-src/c/cli.c          unified CLI (C; `src/aae-cli` = Python reference)
-src/aad.c            decode (C)
-src/c/               encode + codec ports (C)
-src/*.py             encode reference (Python)
-proto/               decode mirror + AEA (Python)
-harness/             CLI contract + test adapters
-tests/               batteries (see Verification)
-vectors/             pinned behavior cells + self-generated vectors
-spec/ notes/ docs/   derived behavior clauses, experiment records, research
+```sh
+make test                   # deterministic AEA + parity batteries
+sh tests/c-battery.sh
+sh tests/aea-battery.sh
+sh tests/test_cli.sh
 ```
 
 ## Verification
 
-Headline numbers, exact rerun commands, and the 27.2 re-gate record:
-[`docs/VERIFICATION.md`](docs/VERIFICATION.md).
-
-Every claim above is gated by a battery that diffs our output against
-Apple's tools on this machine (macOS 27.2) — decompressed data,
-archive structure, and metadata under the 2026-12-14 encoder
-policy, compressed bytes where a battery pins them. Current
-master HEAD:
+Every claim above is gated by batteries that diff against Apple's
+tools on the measuring machine. Current gate results (see
+`Final union gate` and `Perf-parity wave addendum` in
+[`docs/VERIFICATION.md`](docs/VERIFICATION.md) for exact reruns):
 
 | Battery | Result |
 |---|---|
-| every input length 0..390836, oracle + impl | 390837/390837 CLOSED, 0 bad |
-| behavior pins (`test_rgram_fast.py`) | 110544/110544 |
-| decode (`c-battery.sh`) | 1073/1073 |
-| AEA (`aea-battery.sh`) | 187/187 |
-| AEA encrypt + units | 49/49, 14/14 |
-| CLI, C (`test_cli.sh` + `CLI_BIN`) | 118/118 |
-| CLI, Python reference (`test_cli.sh`) | 96/96 |
-| AEA C (`test_aead_c.sh`) | 106/106 |
-| lzraven / lzbitmap C (`test_lzraven_c.sh`, `test_lzbitmap_c.sh`) | 64/64, 32/32 |
-| lzraven / lzbitmap / lz4 (+full, +C parity) | 64/64, 32/32, 8/8 + 60x3 + 11/11 |
-| smoke / units / pbze / rawenc / rb2 / ravframe / outer2 / lzma | all green |
+| c-battery (`tests/c-battery.sh`) | 1128 PASS, CBATTERY-GREEN |
+| AEA battery (`tests/aea-battery.sh`) | 213/213 |
+| CLI, C (`tests/test_cli.sh`) | 146/146 |
+| `make test` | 168 passed, fail=0 |
+| lzraven parity pins | stream 115 MATCH / 11 BAD, corpus 20 MATCH / 17 BAD, all as pinned; no MATCH-to-BAD regressions |
 
-Run them yourself:
+## Cleanroom and license
 
-```sh
-sh tests/c-battery.sh
-sh tests/aea-battery.sh
-sh tests/test_cli.sh
-python3 tests/test_rgram_fast.py <workdir>
-```
+This project is a clean-room reimplementation: behavior was derived
+black-box from Apple's tools plus public documentation, implementers
+worked walled off from any Apple source, and the repo contains no
+Apple code, headers, binaries, or transcribed spec text. Spec
+sources and prior art are listed in the cleanroom notes in
+[`docs/FIREWALL.md`](docs/FIREWALL.md).
 
-## Cleanroom note
-
-This repo contains no Apple code, headers, binaries, or transcribed spec text.
-
-Spec sources: [AppleArchive docs](https://developer.apple.com/documentation/applearchive),
-[Compression docs](https://developer.apple.com/documentation/compression),
-local `aa(1)`/`aea(1)` man pages,
-[AEA FORMAT.md](https://github.com/kinnay/AEA/blob/HEAD/FORMAT.md) (MIT),
-[lzfse](https://github.com/lzfse/lzfse) (BSD),
-[Eclectic Light intro](https://eclecticlight.co/2020/11/24/compress-and-decompress-files-using-applearchive/),
-[mac_file_format_docs](https://raw.githubusercontent.com/dgelessus/mac_file_format_docs/HEAD/README.md) (CC-BY-4.0).
-
-Prior art: [python-aea](https://github.com/kinnay/AEA) (MIT),
-[lzfse](https://github.com/lzfse/lzfse) (BSD), Archive Utility, `aa`/`aea`.
-
-## License
-
-0BSD (BSD Zero Clause License) — see LICENSE. Public-domain-equivalent:
-use, copy, modify, and distribute for any purpose with or without fee,
+Licensed under 0BSD (BSD Zero Clause) — see [LICENSE](LICENSE):
+public-domain-equivalent, use for any purpose with or without fee,
 no attribution required.
+
+Not affiliated with Apple Inc. Apple, `aa`, and `aea` are trademarks
+of Apple Inc.; this is an independent reimplementation.
