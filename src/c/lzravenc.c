@@ -2569,7 +2569,7 @@ done:
 #define RV_FX81_PF 1
 #endif
 #ifndef RV_FX81_MEMO
-#define RV_FX81_MEMO 1
+#define RV_FX81_MEMO 0
 #endif
 #ifndef RV_FX81_COMP3
 #define RV_FX81_COMP3 0
@@ -2592,6 +2592,21 @@ done:
 #define RV_FX81_WIN (RV_FX81_CHUNK + 512)
 #ifndef RV_FX84_PF1
 #define RV_FX84_PF1 0
+#endif
+#ifndef RV_FX88_PFBOTH
+#define RV_FX88_PFBOTH 0
+#endif
+#ifndef RV_FX88_LCP16
+#define RV_FX88_LCP16 1
+#endif
+#ifndef RV_FX88_EXTGATE
+#define RV_FX88_EXTGATE 0
+#endif
+#ifndef RV_FX88_CHHOIST
+#define RV_FX88_CHHOIST 0
+#endif
+#ifndef RV_FX88_PPTR
+#define RV_FX88_PPTR 0
 #endif
 #ifndef RV_FX84_PF2
 #define RV_FX84_PF2 0
@@ -2645,6 +2660,21 @@ done:
 #endif
 #ifndef RV_FX87_EXT1
 #define RV_FX87_EXT1 1
+#endif
+#ifndef RV_FX88_U32
+#define RV_FX88_U32 1
+#endif
+#if RV_FX88_U32 && RV_FX87_PRICING != 1
+#error RV_FX88_U32 requires RV_FX87_PRICING==1
+#endif
+#if RV_FX88_U32
+typedef uint32_t Fx88Cost;
+#define FX88_INF ((Fx88Cost)0xffffffffu)
+#define FX88_LT(a, b) ((a) < (b))
+#else
+typedef double Fx88Cost;
+#define FX88_INF INFINITY
+#define FX88_LT(a, b) ((a) < (b) - 1e-12)
 #endif
 #if RV_FX84_FINLINE
 #define RV84_SPLICE_ATTR inline __attribute__((always_inline))
@@ -3011,6 +3041,21 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
         {
             int32_t ll2 = (int32_t)start;
             int32_t rem2 = maxl - ll2;
+#if RV_FX88_LCP16
+            while (rem2 >= 16) {
+                uint64_t wa2, wb2, wa3, wb3;
+                memcpy(&wa2, d + pos + ll2, 8);
+                memcpy(&wb2, d + (int32_t)cand + ll2, 8);
+                memcpy(&wa3, d + pos + ll2 + 8, 8);
+                memcpy(&wb3, d + (int32_t)cand + ll2 + 8, 8);
+                uint64_t x2 = wa2 ^ wb2;
+                if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); rem2 = 0; break; }
+                uint64_t x3 = wa3 ^ wb3;
+                if (x3) { ll2 += 8 + (int32_t)(__builtin_ctzll(x3) >> 3); rem2 = 0; break; }
+                ll2 += 16;
+                rem2 -= 16;
+            }
+            if (ll2 < maxl && rem2 >= 16) rem2 = 15;
             while (rem2 >= 8) {
                 uint64_t wa2, wb2;
                 memcpy(&wa2, d + pos + ll2, 8);
@@ -3023,6 +3068,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
             if (ll2 < maxl && rem2 < 8) {
                 while (ll2 < maxl && d[pos + ll2] == d[(int32_t)cand + ll2]) ll2++;
             }
+#endif
             l = ll2;
         }
         FX81ADD(14, l - (int32_t)start);
@@ -3062,7 +3108,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
         }
         if (budget == 0) break;
         cand = e[0];
-#if RV_FX81_PF && !RV_FX84_PF1
+#if RV_FX81_PF && (!RV_FX84_PF1 || RV_FX88_PFBOTH)
         if (cand > low && cand < (uint32_t)pos) {
             __builtin_prefetch(&slots[2 * (cand & mask)], 0, RV_FX84_PFLOC);
             __builtin_prefetch(d + cand, 0, RV_FX84_PFLOC);
@@ -3216,25 +3262,25 @@ static inline uint32_t rv_fx87_term(uint32_t a, uint32_t b) {
     uint32_t diff = a - (b & 0x3fffu);
     return rv_fx87_curve[(diff >> 5) & 0x7ff];
 }
-static inline double rv_fx87_symint_raw(const uint16_t cdf[16], int sym) {
-    return (double)rv_fx87_term(cdf[sym], cdf[(sym - 1) & 15]);
+static inline Fx88Cost rv_fx87_symint_raw(const uint16_t cdf[16], int sym) {
+    return (Fx88Cost)rv_fx87_term(cdf[sym], cdf[(sym - 1) & 15]);
 }
-static inline double rv_fx87_bitint_raw(int p, int sym) {
+static inline Fx88Cost rv_fx87_bitint_raw(int p, int sym) {
     int f = sym ? 16384 - p : p;
     if (f < 0) f = 0;
     if (f > 16384) f = 16384;
-    return (double)rv_fx87_curve[(f >> 5) & 0x7ff];
+    return (Fx88Cost)rv_fx87_curve[(f >> 5) & 0x7ff];
 }
 /* mode1: all terms CURVE-integer; mode2: builders integer (/1024
  * via lenp/distp), other terms exact -log2; mode0: all exact. */
-static inline double rv_fx87_symc(const uint16_t cdf[16], int sym) {
+static inline Fx88Cost rv_fx87_symc(const uint16_t cdf[16], int sym) {
 #if RV_FX87_PRICING == 1
     return rv_fx87_symint_raw(cdf, sym);
 #else
     return rv_symcost(cdf, sym);
 #endif
 }
-static inline double rv_fx87_bitc(int p, int sym) {
+static inline Fx88Cost rv_fx87_bitc(int p, int sym) {
 #if RV_FX87_PRICING == 1
     return rv_fx87_bitint_raw(p, sym);
 #else
@@ -3244,18 +3290,18 @@ static inline double rv_fx87_bitc(int p, int sym) {
 #define RV_FX87_PW 2560
 typedef struct { uint16_t w[RV_FX87_PW]; } RvFx87Price;
 static _Thread_local RvFx87Price rv_fx87_price_tls;
-static inline double rv_fx87_lenp(int pc, int32_t len) {
+static inline Fx88Cost rv_fx87_lenp(int pc, int32_t len) {
     int idx = pc * 64 + (int)len;
-    double v = (double)((idx >= 0 && idx < RV_FX87_PW) ? rv_fx87_price_tls.w[idx] : 0);
+    Fx88Cost v = (Fx88Cost)((idx >= 0 && idx < RV_FX87_PW) ? rv_fx87_price_tls.w[idx] : 0);
 #if RV_FX87_PRICING == 2
     return v * (1.0 / 1024.0);
 #else
     return v;
 #endif
 }
-static inline double rv_fx87_distp(int cc, int pc, int32_t len) {
+static inline Fx88Cost rv_fx87_distp(int cc, int pc, int32_t len) {
     int idx = 256 + cc * 256 + pc * 64 + (int)len;
-    double v = (double)((idx >= 0 && idx < RV_FX87_PW) ? rv_fx87_price_tls.w[idx] : 0);
+    Fx88Cost v = (Fx88Cost)((idx >= 0 && idx < RV_FX87_PW) ? rv_fx87_price_tls.w[idx] : 0);
 #if RV_FX87_PRICING == 2
     return v * (1.0 / 1024.0);
 #else
@@ -3330,14 +3376,14 @@ static void rv_fx87_price_apply(const RvModel *m, const RvTok *t, int32_t pos) {
     (void)m; (void)t; (void)pos;
 #endif
 }
-static double rv_fx87_lit_cost(const RvModel *fm, const uint8_t *d, int32_t pos,
+static Fx88Cost rv_fx87_lit_cost(const RvModel *fm, const uint8_t *d, int32_t pos,
                                int st, const int32_t *reps) {
     uint8_t byte = d[pos];
     int ps = (int)(pos & 3);
     int hi = byte >> 4, lo = byte & 15;
     int prev2 = d[pos - 1] >> 6;
     int lc = kLamCtx[st];
-    double c = rv_fx87_bitint_raw(fm->is_match[st][ps], 1);
+    Fx88Cost c = rv_fx87_bitint_raw(fm->is_match[st][ps], 1);
     if (lc >= 3) {
         c += rv_fx87_symint_raw(fm->lit_hi[ps][prev2], hi);
         c += rv_fx87_symint_raw(fm->lit_lo[ps][prev2][hi], lo);
@@ -3351,7 +3397,7 @@ static double rv_fx87_lit_cost(const RvModel *fm, const uint8_t *d, int32_t pos,
     }
     return c;
 }
-static double rv_fx87_lit_any(const RvModel *fm, const uint8_t *d, int32_t pos,
+static Fx88Cost rv_fx87_lit_any(const RvModel *fm, const uint8_t *d, int32_t pos,
                               int st, const int32_t *reps) {
 #if RV_FX87_PRICING == 1
     return rv_fx87_lit_cost(fm, d, pos, st, reps);
@@ -3359,20 +3405,56 @@ static double rv_fx87_lit_any(const RvModel *fm, const uint8_t *d, int32_t pos,
     return rv_lit_cost74(fm, d, pos, st, reps);
 #endif
 }
-static double rv_fx81_dp_tls[RV_FX81_WIN];
+static Fx88Cost rv_fx81_dp_tls[RV_FX81_WIN];
 static RvFx81Back rv_fx81_back_tls[RV_FX81_WIN];
 static RvTokNode rv_fx81_tmp_tls[RV_FX81_TMP];
-static inline int rv_fx81_relax_len(double *dp, RvFx81Back *back,
-                                    int32_t base, int32_t pos,
-                                    double basecost, const int32_t *preps,
-                                    int pst, uint8_t kind, uint8_t cmd,
-                                    uint8_t idx, int32_t dist, int32_t len,
-                                    double cost, int32_t cend) {
+#if RV_FX88_CHHOIST
+typedef struct { int32_t reps[4]; uint8_t st; int done; } Fx88Ch;
+/* relax_len with lazy-cached child reps/state: within one rep-k or
+ * hash-pair length loop the child node depends only on (kind, idx)
+ * resp. (kind, dist), so compute it on first improvement only. */
+static inline int rv_fx88_relax_ch(Fx88Cost *dp, RvFx81Back *back,
+                                   int32_t base, int32_t pos,
+                                   Fx88Cost basecost, const int32_t *preps,
+                                   int pst, uint8_t kind, uint8_t cmd,
+                                   uint8_t idx, int32_t dist, int32_t len,
+                                   Fx88Cost cost, int32_t cend, Fx88Ch *ch) {
     int32_t np = pos + len;
     if (np > cend) return 0;
-    double nc = basecost + cost;
-    double *slot = &dp[np - base];
-    if (nc < *slot - 1e-12) {
+    Fx88Cost nc = basecost + cost;
+    Fx88Cost *slot = &dp[np - base];
+    if (FX88_LT(nc, *slot)) {
+        *slot = nc;
+        RvFx81Back *bk = &back[np - base];
+        if (!ch->done) {
+            RvTok tt;
+            ch->done = 1;
+            tt.dist = dist; tt.len = len; tt.kind = kind;
+            tt.cmd = cmd; tt.idx = idx; tt.byte = 0;
+            rv_child_node(preps, pst, &tt, ch->reps, &ch->st);
+        }
+        bk->prev = pos;
+        bk->tok.dist = dist; bk->tok.len = len; bk->tok.kind = kind;
+        bk->tok.cmd = cmd; bk->tok.idx = idx; bk->tok.byte = 0;
+        memcpy(bk->reps, ch->reps, sizeof ch->reps);
+        bk->state = ch->st;
+        bk->cmid = 0;
+        return 1;
+    }
+    return 0;
+}
+#endif
+static inline int rv_fx81_relax_len(Fx88Cost *dp, RvFx81Back *back,
+                                    int32_t base, int32_t pos,
+                                    Fx88Cost basecost, const int32_t *preps,
+                                    int pst, uint8_t kind, uint8_t cmd,
+                                    uint8_t idx, int32_t dist, int32_t len,
+                                    Fx88Cost cost, int32_t cend) {
+    int32_t np = pos + len;
+    if (np > cend) return 0;
+    Fx88Cost nc = basecost + cost;
+    Fx88Cost *slot = &dp[np - base];
+    if (FX88_LT(nc, *slot)) {
         RvTok t;
         t.dist = dist; t.len = len; t.kind = kind;
         t.cmd = cmd; t.idx = idx; t.byte = 0;
@@ -3385,8 +3467,8 @@ static inline int rv_fx81_relax_len(double *dp, RvFx81Back *back,
     }
     return 0;
 }
-static inline int rv_fx81_relax(double *dp, RvFx81Back *back, int32_t base,
-                                int32_t pos, const RvTok *t, double cost,
+static inline int rv_fx81_relax(Fx88Cost *dp, RvFx81Back *back, int32_t base,
+                                int32_t pos, const RvTok *t, Fx88Cost cost,
                                 const int32_t *preps, int pst, int32_t cend) {
     int32_t ln = (t->kind == RV_LIT || t->kind == RV_REP1) ? 1 : t->len;
     int imp = rv_fx81_relax_len(dp, back, base, pos, dp[pos - base], preps,
@@ -3396,10 +3478,10 @@ static inline int rv_fx81_relax(double *dp, RvFx81Back *back, int32_t base,
     return imp;
 }
 static void rv_fx81_composite(const RvModel *fm, const uint8_t *d,
-                              int32_t q, int32_t cend, double *dp,
+                              int32_t q, int32_t cend, Fx88Cost *dp,
                               RvFx81Back *back, int32_t base,
                               const int32_t *reps, int pst,
-                              const RvTok *ft, double matchcost,
+                              const RvTok *ft, Fx88Cost matchcost,
                               RvFx81LadCache *lc) {
     int32_t distd = ft->dist;
     int32_t e = q + ft->len;
@@ -3413,7 +3495,7 @@ static void rv_fx81_composite(const RvModel *fm, const uint8_t *d,
         if (u1 == u2) return;
     }
 #endif
-    double basecost = dp[q - base];
+    Fx88Cost basecost = dp[q - base];
     int32_t reps2[4];
     uint8_t st2;
     int have2 = 0;
@@ -3445,7 +3527,7 @@ static void rv_fx81_composite(const RvModel *fm, const uint8_t *d,
         }
         if (!have2) { rv_child_node(reps, pst, ft, reps2, &st2); have2 = 1; }
         int stc = st2;
-        double cost = matchcost;
+        Fx88Cost cost = matchcost;
         for (int i2 = 0; i2 < g; i2++) {
 #if RV_FX87_PRICING
             cost += rv_fx87_lit_any(fm, d, e + i2, stc, reps2);
@@ -3456,7 +3538,7 @@ static void rv_fx81_composite(const RvModel *fm, const uint8_t *d,
         }
         int ps = (int)(qq & 3);
 #if RV_FX87_PRICING
-        double rc = rv_fx87_bitc(fm->is_match[stc][ps], 0);
+        Fx88Cost rc = rv_fx87_bitc(fm->is_match[stc][ps], 0);
         RvTok rt;
         rt.dist = distd; rt.len = c; rt.kind = RV_REP; rt.idx = 0; rt.byte = 0;
         (void)lc;
@@ -3468,7 +3550,7 @@ static void rv_fx81_composite(const RvModel *fm, const uint8_t *d,
             rc += rv_fx87_symc(fm->cmd[stc], 12) + rv_fx87_lenp(ps, c);
         }
 #else
-        double rc = rv_bitcost(fm->is_match[stc][ps], 0);
+        Fx88Cost rc = rv_bitcost(fm->is_match[stc][ps], 0);
         RvTok rt;
         rt.dist = distd; rt.len = c; rt.kind = RV_REP; rt.idx = 0; rt.byte = 0;
         if (c <= 17) {
@@ -3483,9 +3565,9 @@ static void rv_fx81_composite(const RvModel *fm, const uint8_t *d,
         cost += rc;
         int32_t np = qq + c;
         if (np > cend) continue;
-        double nc = basecost + cost;
-        double *slot = &dp[np - base];
-        if (nc < *slot - 1e-12) {
+        Fx88Cost nc = basecost + cost;
+        Fx88Cost *slot = &dp[np - base];
+        if (FX88_LT(nc, *slot)) {
             *slot = nc;
             RvFx81Back *bk = &back[np - base];
             int32_t creps[4];
@@ -3506,7 +3588,7 @@ static void rv_fx81_composite(const RvModel *fm, const uint8_t *d,
  * (kk-2)*1024 for d-1>=256 (kk=B-5, B=bitlen(d-1)) and 0 below,
  * i.e. exactly the bypass extra-bit count coded by rv_apply
  * (rv_dist_enc kk-2 bits); priced once below, not double-counted. */
-static inline double rv_fx81_new_cost0(const RvModel *m, int st, int ps,
+static inline Fx88Cost rv_fx81_new_cost0(const RvModel *m, int st, int ps,
                                        int32_t dist, int *cc_out) {
     int cc, s1, s2, extra, kk;
     rv_dist_enc(dist, &cc, &s1, &s2, &extra, &kk);
@@ -3514,7 +3596,7 @@ static inline double rv_fx81_new_cost0(const RvModel *m, int st, int ps,
 #if RV_FX87_PRICING
     return rv_fx87_bitc(m->is_match[st][ps], 0) + rv_fx87_symc(m->cmd[st], cc) +
            rv_fx87_symc(m->dist[cc][0], s1) + rv_fx87_symc(m->dist[cc][1], s2) +
-           (cc >= 1 ? (double)(kk - 2) * (RV_FX87_PRICING == 1 ? 1024.0 : 1.0) : 0.0);
+           (cc >= 1 ? (Fx88Cost)(kk - 2) * (Fx88Cost)(RV_FX87_PRICING == 1 ? 1024 : 1) : (Fx88Cost)0);
 #else
     return rv_bitcost(m->is_match[st][ps], 0) + rv_symcost(m->cmd[st], cc) +
            rv_symcost(m->dist[cc][0], s1) + rv_symcost(m->dist[cc][1], s2) +
@@ -3533,9 +3615,9 @@ static inline double rv_fx81_new_cost0(const RvModel *m, int st, int ps,
  * composite-style (cmid=q+ft->len, ctok=ft) for backtrace. */
 static inline void rv_fx87_ext_relax(const RvModel *fm, const uint8_t *d,
                               int32_t q, int32_t cend, int32_t fend,
-                              double *dp, RvFx81Back *back, int32_t base,
+                              Fx88Cost *dp, RvFx81Back *back, int32_t base,
                               const int32_t *reps, int pst,
-                              const RvTok *ft, double fcost) {
+                              const RvTok *ft, Fx88Cost fcost) {
     (void)fend;
     int32_t dist = ft->dist;
     int32_t e = q + ft->len;
@@ -3571,9 +3653,30 @@ static inline void rv_fx87_ext_relax(const RvModel *fm, const uint8_t *d,
     }
     if (extlen < 1) return;
     if (extlen > capv) extlen = capv;
+#if RV_FX88_EXTGATE
+    { /* optimistic bound: gap-literal costs are >=0 (integer curve
+       * terms), so true nc >= dp[q]+fcost+rc. Skip lit pricing and
+       * child-node work when even the bound cannot improve slot. */
+        int st2g;
+        if (ft->kind == RV_LIT) st2g = kLitNext[pst];
+        else if (ft->kind == RV_REP1) st2g = pst <= 8 ? 9 : 12;
+        else if (ft->kind == RV_NEW) st2g = pst <= 8 ? 11 : 13;
+        else st2g = pst <= 8 ? 10 : 12;
+        int stcg = st2g;
+        for (int i = 0; i < gap; i++) stcg = kLitNext[stcg];
+        int psxg = (int)(qq & 3);
+        Fx88Cost rcg = rv_fx87_bitc(fm->is_match[stcg][psxg], 0);
+        if (extlen == 1) rcg += rv_fx87_symc(fm->cmd[stcg], 7);
+        else if (extlen <= 17) rcg += rv_fx87_symc(fm->cmd[stcg], 8) + rv_fx87_lenp(psxg, extlen);
+        else rcg += rv_fx87_symc(fm->cmd[stcg], 12) + rv_fx87_lenp(psxg, extlen);
+        int32_t npg = qq + extlen;
+        if (npg > cend) return;
+        if (!FX88_LT(dp[q - base] + fcost + rcg, dp[npg - base])) return;
+    }
+#endif
     int32_t reps2[4]; uint8_t st2;
     rv_child_node(reps, pst, ft, reps2, &st2);
-    double cost = fcost;
+    Fx88Cost cost = fcost;
     int stc = st2;
     for (int i = 0; i < gap; i++) {
         cost += rv_fx87_lit_any(fm, d, e + i, (uint8_t)stc, reps2);
@@ -3582,7 +3685,7 @@ static inline void rv_fx87_ext_relax(const RvModel *fm, const uint8_t *d,
     int psx = (int)(qq & 3);
     RvTok rt;
     rt.dist = dist; rt.len = extlen; rt.kind = RV_REP; rt.idx = 0; rt.byte = 0;
-    double rc = rv_fx87_bitc(fm->is_match[stc][psx], 0);
+    Fx88Cost rc = rv_fx87_bitc(fm->is_match[stc][psx], 0);
     if (extlen == 1) {
         rt.kind = RV_REP1; rt.cmd = 7;
         rc += rv_fx87_symc(fm->cmd[stc], 7);
@@ -3596,9 +3699,9 @@ static inline void rv_fx87_ext_relax(const RvModel *fm, const uint8_t *d,
     cost += rc;
     int32_t np = qq + extlen;
     if (np > cend) return;
-    double nc = dp[q - base] + cost;
-    double *slot = &dp[np - base];
-    if (nc < *slot - 1e-12) {
+    Fx88Cost nc = dp[q - base] + cost;
+    Fx88Cost *slot = &dp[np - base];
+    if (FX88_LT(nc, *slot)) {
         *slot = nc;
         RvFx81Back *bk = &back[np - base];
         int32_t creps[4]; uint8_t cst;
@@ -3611,7 +3714,7 @@ static inline void rv_fx87_ext_relax(const RvModel *fm, const uint8_t *d,
 }
 static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
                              const uint8_t *d, int32_t q, int32_t cend,
-                             int32_t fend, double *dp, RvFx81Back *back,
+                             int32_t fend, Fx88Cost *dp, RvFx81Back *back,
                              int32_t base, const int32_t *reps, int pst,
                              RvFx81LadCache *lc, RvFx81Memo *memo) {
     int32_t chunk_rem = cend - q;
@@ -3652,20 +3755,20 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
     if (memo && memo_mask) { memo->memo_mask = memo_mask; memo->memo_pos1 = q; }
     int ps = (int)(q & 3);
 #if RV_FX87_PRICING
-    double bit0 = rv_fx87_bitc(fm->is_match[pst][ps], 0);
+    Fx88Cost bit0 = rv_fx87_bitc(fm->is_match[pst][ps], 0);
 #else
-    double bit0 = rv_bitcost(fm->is_match[pst][ps], 0);
+    Fx88Cost bit0 = rv_bitcost(fm->is_match[pst][ps], 0);
 #endif
-    double basecost = dp[q - base];
+    Fx88Cost basecost = dp[q - base];
     if (best_rep >= RV_FX81_THR) {
         FX81ST(1);
         int32_t len = best_rep;
 #if RV_FX87_PRICING
-        double c = bit0 + rv_fx87_symc(fm->cmd[pst], 12 + bestk) +
+        Fx88Cost c = bit0 + rv_fx87_symc(fm->cmd[pst], 12 + bestk) +
                    rv_fx87_lenp(ps, len);
 #else
         if (!lc->rv_[ps]) { rv_lad_pre(fm->rep_r1[ps], fm->rep_e10, fm->rep_e14, fm->rep_r2[ps], &lc->rep[ps]); lc->rv_[ps] = 1; }
-        double c = bit0 + rv_symcost(fm->cmd[pst], 12 + bestk) +
+        Fx88Cost c = bit0 + rv_symcost(fm->cmd[pst], 12 + bestk) +
                    rv_lad_v(&lc->rep[ps], len - 18);
 #endif
 #if RV_FX87_FORCEC
@@ -3689,7 +3792,7 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
         return -(q + len);
 #else
 #if RV_FX81_FORCE
-        dp[q + len - base] = INFINITY;
+        dp[q + len - base] = FX88_INF;
 #endif
         int imp = rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
                                     RV_REP, (uint8_t)(12 + bestk),
@@ -3714,16 +3817,16 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
         FX81ST(2);
         int32_t dist = (int32_t)f->pairs[f->pair_count - 1].dist;
         int cc;
-        double c0 = rv_fx81_new_cost0(fm, pst, ps, dist, &cc);
+        Fx88Cost c0 = rv_fx81_new_cost0(fm, pst, ps, dist, &cc);
 #if RV_FX87_PRICING
-        double c = c0 + rv_fx87_distp(cc, ps, hashlen);
+        Fx88Cost c = c0 + rv_fx87_distp(cc, ps, hashlen);
 #else
         if (!lc->mv[cc][ps]) {
             rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10, fm->mat_e14,
                         fm->mat_r2[ps], &lc->mat[cc][ps], 330);
             lc->mv[cc][ps] = 1;
         }
-        double c = c0 + rv_lad_v(&lc->mat[cc][ps], hashlen - 2);
+        Fx88Cost c = c0 + rv_lad_v(&lc->mat[cc][ps], hashlen - 2);
 #endif
 #if RV_FX87_FORCEC
         (void)c;
@@ -3744,7 +3847,7 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
         return -(q + hashlen);
 #else
 #if RV_FX81_FORCE
-        dp[q + hashlen - base] = INFINITY;
+        dp[q + hashlen - base] = FX88_INF;
 #endif
         int imp = rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
                                     RV_NEW, (uint8_t)cc, 0, dist, hashlen, c,
@@ -3755,7 +3858,7 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
     FX81ST(3);
     int bestlen74 = 0;
     RvTok besttok74;
-    double bestcost74 = 0;
+    Fx88Cost bestcost74 = 0;
     {
         RvTok t = {0};
         t.kind = RV_LIT; t.byte = d[q]; t.len = 1;
@@ -3790,10 +3893,10 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             int st1 = kLitNext[pst];
             int ps1 = (int)((q + 1) & 3);
 #if RV_FX87_PRICING
-            double c = rv_fx87_lit_any(fm, d, q, pst, reps) +
+            Fx88Cost c = rv_fx87_lit_any(fm, d, q, pst, reps) +
                        rv_fx87_bitc(fm->is_match[st1][ps1], 0);
 #else
-            double c = rv_lit_cost74(fm, d, q, pst, reps) +
+            Fx88Cost c = rv_lit_cost74(fm, d, q, pst, reps) +
                        rv_bitcost(fm->is_match[st1][ps1], 0);
 #endif
             RvTok rt;
@@ -3823,9 +3926,9 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             }
 #endif
             int32_t np = q + 1 + l1;
-            double nc = basecost + c;
-            double *slot = &dp[np - base];
-            if (nc < *slot - 1e-12) {
+            Fx88Cost nc = basecost + c;
+            Fx88Cost *slot = &dp[np - base];
+            if (FX88_LT(nc, *slot)) {
                 *slot = nc;
                 RvFx81Back *bk = &back[np - base];
                 int32_t creps[4];
@@ -3864,29 +3967,45 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
 #endif
             if (l < 2) continue;
 #if RV_FX87_PRICING
-            double cshort = bit0 + rv_fx87_symc(fm->cmd[pst], 8 + k);
-            double clong = bit0 + rv_fx87_symc(fm->cmd[pst], 12 + k);
+            Fx88Cost cshort = bit0 + rv_fx87_symc(fm->cmd[pst], 8 + k);
+            Fx88Cost clong = bit0 + rv_fx87_symc(fm->cmd[pst], 12 + k);
+#if RV_FX88_PPTR
+            const uint16_t *lpp88 = &rv_fx87_price_tls.w[ps * 64];
+#endif
+#if RV_FX88_CHHOIST
+            Fx88Ch chrep; chrep.done = 0;
+#endif
 #if RV_FX87_LLASC
             for (int32_t ll = 2; ll <= l; ll++) {
 #else
             for (int32_t ll = l; ll >= 2; ll--) {
 #endif
-                double c = (ll <= 17 ? cshort : clong) + rv_fx87_lenp(ps, ll);
+#if RV_FX88_PPTR
+                Fx88Cost c = (ll <= 17 ? cshort : clong) + (Fx88Cost)lpp88[ll];
 #else
-            double cshort = bit0 + rv_symcost(fm->cmd[pst], 8 + k);
-            double clong = bit0 + rv_symcost(fm->cmd[pst], 12 + k);
+                Fx88Cost c = (ll <= 17 ? cshort : clong) + rv_fx87_lenp(ps, ll);
+#endif
+#else
+            Fx88Cost cshort = bit0 + rv_symcost(fm->cmd[pst], 8 + k);
+            Fx88Cost clong = bit0 + rv_symcost(fm->cmd[pst], 12 + k);
             const RvLad *ladp = NULL;
             if (l > 17) {
                 if (!lc->rv_[ps]) { rv_lad_pre(fm->rep_r1[ps], fm->rep_e10, fm->rep_e14, fm->rep_r2[ps], &lc->rep[ps]); lc->rv_[ps] = 1; }
                 ladp = &lc->rep[ps];
             }
             for (int32_t ll = 2; ll <= l; ll++) {
-                double c = ll <= 17 ? cshort + lc->repRS[ps][ll - 2]
+                Fx88Cost c = ll <= 17 ? cshort + lc->repRS[ps][ll - 2]
                                     : clong + rv_lad_v(ladp, ll - 18);
 #endif
+#if RV_FX88_CHHOIST
+                rv_fx88_relax_ch(dp, back, base, q, basecost, reps, pst,
+                                 RV_REP, (uint8_t)(ll <= 17 ? 8 + k : 12 + k),
+                                 (uint8_t)k, repdist[k], ll, c, cend, &chrep);
+#else
                 rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
                                   RV_REP, (uint8_t)(ll <= 17 ? 8 + k : 12 + k),
                                   (uint8_t)k, repdist[k], ll, c, cend);
+#endif
             }
 #if RV_FX87_EXT && RV_FX87_PRICING == 1
             { RvTok ft;
@@ -3921,14 +4040,24 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             int32_t ll1 = Ld < hashlen ? Ld : hashlen;
             if (ll1 < ll0min) continue;
             int cc;
-            double c0 = rv_fx81_new_cost0(fm, pst, ps, dist, &cc);
+            Fx88Cost c0 = rv_fx81_new_cost0(fm, pst, ps, dist, &cc);
+#if RV_FX88_CHHOIST
+            Fx88Ch chhash; chhash.done = 0;
+#endif
 #if RV_FX87_PRICING
+#if RV_FX88_PPTR
+            const uint16_t *dpp88 = &rv_fx87_price_tls.w[256 + cc * 256 + ps * 64];
+#endif
 #if RV_FX87_LLASC
             for (int32_t ll = ll0min; ll <= ll1; ll++) {
 #else
             for (int32_t ll = ll1; ll >= ll0min; ll--) {
 #endif
-                double c = c0 + rv_fx87_distp(cc, ps, ll);
+#if RV_FX88_PPTR
+                Fx88Cost c = c0 + (Fx88Cost)dpp88[ll];
+#else
+                Fx88Cost c = c0 + rv_fx87_distp(cc, ps, ll);
+#endif
 #else
             if (!lc->mv[cc][ps]) {
                 rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10, fm->mat_e14,
@@ -3937,10 +4066,15 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             }
             const RvLad *ladp = &lc->mat[cc][ps];
             for (int32_t ll = ll0min; ll <= ll1; ll++) {
-                double c = c0 + rv_lad_v(ladp, ll - 2);
+                Fx88Cost c = c0 + rv_lad_v(ladp, ll - 2);
 #endif
+#if RV_FX88_CHHOIST
+                rv_fx88_relax_ch(dp, back, base, q, basecost, reps, pst,
+                                 RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend, &chhash);
+#else
                 rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
                                   RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend);
+#endif
             }
 #if RV_FX87_EXT && RV_FX87_PRICING == 1
             { RvTok ft;
@@ -4015,16 +4149,16 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
                 if ((int32_t)f->pairs[ci].dist == dist) { dup = 1; break; }
             if (dup) continue;
             int cc;
-            double c0 = rv_fx81_new_cost0(fm, pst, ps, dist, &cc);
+            Fx88Cost c0 = rv_fx81_new_cost0(fm, pst, ps, dist, &cc);
 #if RV_FX87_PRICING
             int32_t llmax = ll0 < 64 ? ll0 : 64;
             for (int32_t ll = 2; ll <= llmax; ll++) {
-                double c = c0 + rv_fx87_distp(cc, ps, ll);
+                Fx88Cost c = c0 + rv_fx87_distp(cc, ps, ll);
                 rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
                                   RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend);
             }
             if (ll0 > 64) {
-                double c = c0 + rv_fx87_distp(cc, ps, ll0);
+                Fx88Cost c = c0 + rv_fx87_distp(cc, ps, ll0);
 #else
             if (!lc->mv[cc][ps]) {
                 rv_lad_pre2(fm->mat_r1[cc][ps], fm->mat_e10, fm->mat_e14,
@@ -4034,12 +4168,12 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             const RvLad *ladp = &lc->mat[cc][ps];
             int32_t llmax = ll0 < 64 ? ll0 : 64;
             for (int32_t ll = 2; ll <= llmax; ll++) {
-                double c = c0 + rv_lad_v(ladp, ll - 2);
+                Fx88Cost c = c0 + rv_lad_v(ladp, ll - 2);
                 rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
                                   RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend);
             }
             if (ll0 > 64) {
-                double c = c0 + rv_lad_v(ladp, ll0 - 2);
+                Fx88Cost c = c0 + rv_lad_v(ladp, ll0 - 2);
 #endif
                 rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
                                   RV_NEW, (uint8_t)cc, 0, dist, ll0, c, cend);
@@ -4094,13 +4228,13 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             int32_t p2 = q - bb;
             int total = bb + flen;
             if (total > 332) total = 332;
-            if (dp[p2 - base] == INFINITY) continue;
+            if (dp[p2 - base] == FX88_INF) continue;
             const int32_t *reps2p = back[p2 - base].reps;
             if (rv_in_rep_c(reps2p, dist16)) continue;
             int st2p = back[p2 - base].state;
             int ps2 = (int)(p2 & 3);
             int cc;
-            double c0 = rv_fx81_new_cost0(fm, st2p, ps2, dist16, &cc);
+            Fx88Cost c0 = rv_fx81_new_cost0(fm, st2p, ps2, dist16, &cc);
 #if !RV_FX87_PRICING
             if (!lc->mv[cc][ps2]) {
                 rv_lad_pre2(fm->mat_r1[cc][ps2], fm->mat_e10, fm->mat_e14,
@@ -4113,27 +4247,27 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             (void)ladp;
 #endif
             int llmax = total < 64 ? total : 64;
-            double basecost2 = dp[p2 - base];
+            Fx88Cost basecost2 = dp[p2 - base];
             for (int ll = bb + 2; ll <= llmax; ll++) {
 #if RV_FX87_PRICING
-                double c = c0 + rv_fx87_distp(cc, ps2, ll);
+                Fx88Cost c = c0 + rv_fx87_distp(cc, ps2, ll);
 #else
-                double c = c0 + rv_lad_v(ladp, ll - 2);
+                Fx88Cost c = c0 + rv_lad_v(ladp, ll - 2);
 #endif
                 rv_fx81_relax_len(dp, back, base, p2, basecost2, reps2p, st2p,
                                   RV_NEW, (uint8_t)cc, 0, dist16, ll, c, cend);
             }
             if (total > 64) {
 #if RV_FX87_PRICING
-                double c = c0 + rv_fx87_distp(cc, ps2, total);
+                Fx88Cost c = c0 + rv_fx87_distp(cc, ps2, total);
 #else
-                double c = c0 + rv_lad_v(ladp, total - 2);
+                Fx88Cost c = c0 + rv_lad_v(ladp, total - 2);
 #endif
                 rv_fx81_relax_len(dp, back, base, p2, basecost2, reps2p, st2p,
                                   RV_NEW, (uint8_t)cc, 0, dist16, total, c, cend);
             }
             if (flen >= 10 && flen > bestlen74) {
-                double c0p = rv_fx81_new_cost0(fm, pst, ps, dist16, &cc);
+                Fx88Cost c0p = rv_fx81_new_cost0(fm, pst, ps, dist16, &cc);
                 RvTok ft;
                 ft.dist = dist16; ft.len = flen; ft.kind = RV_NEW;
                 ft.cmd = (uint8_t)cc; ft.idx = 0; ft.byte = 0;
@@ -4175,7 +4309,7 @@ static int rv_fx81_parse(const uint8_t *d, RvFx81Find *f, int32_t fs,
     RvFx81Memo memo;
     memo.memo_pos1 = -2; memo.memo_mask = 0;
     for (int mi = 0; mi < 4; mi++) { memo.memo_dist[mi] = -1; memo.memo_len[mi] = 0; }
-    double *dp = rv_fx81_dp_tls;
+    Fx88Cost *dp = rv_fx81_dp_tls;
     RvFx81Back *back = rv_fx81_back_tls;
     while (chunk_start < endpos) {
         int32_t chunk_end = endpos < chunk_start + RV_FX81_CHUNK
@@ -4186,10 +4320,10 @@ static int rv_fx81_parse(const uint8_t *d, RvFx81Find *f, int32_t fs,
          * (max relax reach: rep348/ext414/composite607 < 640). */
         int32_t clamp_end = chunk_end;
         int32_t init_up = chunk_start + 1;
-        dp[0] = INFINITY; back[0].cmid = 0;
+        dp[0] = FX88_INF; back[0].cmid = 0;
 #else
         size_t span = (size_t)(chunk_end - chunk_start) + 1;
-        for (size_t i = 0; i < span; i++) { dp[i] = INFINITY; back[i].cmid = 0; }
+        for (size_t i = 0; i < span; i++) { dp[i] = FX88_INF; back[i].cmid = 0; }
 #endif
         dp[0] = 0.0;
         back[0].prev = chunk_start;
@@ -4212,7 +4346,7 @@ static int rv_fx81_parse(const uint8_t *d, RvFx81Find *f, int32_t fs,
             { int32_t want = q + RV_FX87_MARGIN + 1;
               if (want > clamp_end + 1) want = clamp_end + 1;
               while (init_up < want) {
-                  dp[init_up - chunk_start] = INFINITY;
+                  dp[init_up - chunk_start] = FX88_INF;
                   back[init_up - chunk_start].cmid = 0;
                   init_up++;
               } }
@@ -4223,7 +4357,7 @@ static int rv_fx81_parse(const uint8_t *d, RvFx81Find *f, int32_t fs,
                 f->next_insert = (uint32_t)q + 1;
                 continue;
             }
-            if (dp[q - chunk_start] == INFINITY) {
+            if (dp[q - chunk_start] == FX88_INF) {
                 rv_fx81_insert_only(f, d, q);
                 f->next_insert = (uint32_t)q + 1;
                 continue;
@@ -4238,7 +4372,7 @@ static int rv_fx81_parse(const uint8_t *d, RvFx81Find *f, int32_t fs,
 #endif
             if (cov > cover) cover = cov;
         }
-        if (dp[chunk_end - chunk_start] == INFINITY) return -1;
+        if (dp[chunk_end - chunk_start] == FX88_INF) return -1;
         int tc = 0;
         int32_t qq = chunk_end;
         while (qq > chunk_start) {
