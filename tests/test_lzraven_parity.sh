@@ -86,43 +86,22 @@ def gen(pat, n):
 BAD_STREAM = {}
 for _n in (820, 821, 1000, 5000, 65536, 300000, 524288, 1048576):
     BAD_STREAM[f"struct-{_n}"] = "idx4 pos36 block0: ora NEW@36 len28 d32 vs ours LIT@36 (ours REPL0@37 len27)"
-for _n in (300000, 524288, 1048576):
-    BAD_STREAM[f"z64k-{_n}"] = "idx381 pos131403 block0: ora REPL0@131403 len348 d65536 vs ours LIT@131403,LIT@131404,REPL0@131405"
 # fx80 re-pin (online window-DP encoder, oracle-evidence = parity
 # harness run on fx80 branch: flips=35 MATCH->BAD, all decode-valid
 # per harness rg+frame-chain invariant after re-pin): periodic
 # families diverge at frame0 payload (firstdiff@12/@9) with equal
 # or smaller sizes; text cells diverge early (@9..92). Moved from
 # MATCH to BAD_STREAM below; corpus zero1048576diag likewise.
-for _n in (5000, 65536, 300000, 524288, 1048576):
-    BAD_STREAM[f"zero-{_n}"] = "fx80: firstdiff@12 block0 payload; ora_sz==got_sz (1048576: 196 vs 176 ours smaller); periodic parse vs oracle"
-    BAD_STREAM[f"A41-{_n}"] = "fx80: firstdiff@12 block0 payload; ora_sz==got_sz (1048576: 196 vs 180 ours smaller); periodic parse vs oracle"
-    BAD_STREAM[f"p2-{_n}"] = "fx80: firstdiff@12 block0 payload; ora_sz==got_sz (1048576: 200 vs 184 ours smaller); periodic parse vs oracle"
-for _n in (5000, 300000):
-    BAD_STREAM[f"p3-{_n}"] = "fx80: firstdiff@12 block0 payload; ora_sz==got_sz; periodic parse vs oracle"
-for _n in (65536, 524288, 1048576):
-    BAD_STREAM[f"p3-{_n}"] = "fx80: firstdiff@9 block0 payload; ora_sz 104/120/200 got 108/124/200; periodic parse vs oracle"
-for _n in (5000, 524288, 1048576):
-    BAD_STREAM[f"p16-{_n}"] = "fx80: firstdiff@12 block0 payload; ora_sz==got_sz; periodic parse vs oracle"
-for _n in (65536, 300000):
-    BAD_STREAM[f"p16-{_n}"] = "fx80: firstdiff@9 block0 payload; got_sz ora+4; periodic parse vs oracle"
-for _n in (5000, 65536):
-    BAD_STREAM[f"z64k-{_n}"] = "fx80: firstdiff@12 block0 payload; ora_sz==got_sz; periodic parse vs oracle"
-for _n in (5000, 65536, 300000, 524288, 1048576):
-    BAD_STREAM[f"text-{_n}"] = "fx80: firstdiff@9 block0 payload; got_sz ora+4 (1048576: 300 vs 288 ours smaller); parse vs oracle"
+# fx84tip+fx87 re-pin (census parbase/parfinal, flips=40 BAD->MATCH
+# vs fx81 pins, all decode-valid; fx87-own flips = corpus text
+# 65536/524288/1048576 only, stream census identical 118/8):
+# zero/A41/p2/p3/p16/z64k/text stream cells below removed from BAD
+# (35 stream flips), corpus zero5000diag/zero1048576diag removed.
 # fx70 re-pin: text-1048576 flipped BAD->MATCH (fx69 v4 stack:
 # stream bytes == oracle sha cb6391a60004... measured; fx70
 # parity run flips=1 solely this cell).  Removed from BAD_STREAM.
 BAD_CORPUS = {
     "bed-hello": "idx159 pos300 block0: ora LIT@300 vs ours NEW@300 len2 d62",
-    # fx80 re-pin: parity harness flips=1 corpus cell (firstdiff@27,
-    # ora 400 got 380 ours smaller), decode-valid per harness invariant.
-    "zero1048576diag": "fx80: firstdiff@27 block0; ora_sz=400 got_sz=380 ours smaller; parse vs oracle",
-    # fx81 re-pin: parity harness flips=6 (5 BAD->MATCH below +
-    # this cell MATCH->BAD firstdiff@40 ora_sz=224 got_sz=224),
-    # oracle-evidence = harness run on fx81 branch (maketest81.log);
-    # decode-valid per harness rg+frame-chain invariant after re-pin.
-    "zero5000diag": "fx81: firstdiff@40 block0; ora_sz=224 got_sz=224; parse vs oracle",
 }
 # fx81 re-pin: struct63/65/100 flipped BAD->MATCH (harness run
 # maketest81.log); excluded from tuple below.
@@ -130,8 +109,6 @@ for _n in (64, 1000, 65536, 524288, 1048576):
     BAD_CORPUS[f"struct{_n}"] = "idx110-113 pos221-223 block0: ora NEW len26-28 d30-32 vs ours LIT@221"
 for _n in (63, 64, 65, 100, 1000):
     BAD_CORPUS[f"text{_n}"] = "idx135-136 pos217 block0: ora NEW@217 len2 d133 vs ours LIT@217"
-for _n in (65536, 524288, 1048576):
-    BAD_CORPUS[f"text{_n}"] = "idx167 pos256 block0: ora LIT@256 vs ours NEW@256 len2 d170"
 
 # fx47 D1' (r32gates6): pin-count ceiling at startup (was exact-dict only --
 # a MATCH->BAD re-pin + decode-invariant pass merged GREEN by construction).
@@ -141,8 +118,12 @@ for _n in (65536, 524288, 1048576):
 # re-pin above, flips=35 MATCH->BAD decode-valid).
 # fx81: stream BAD43/MATCH83, corpus BAD16/MATCH21 (oracle-spec
 # re-pin above, flips=6 decode-valid).
-PIN_STREAM_BAD, PIN_STREAM_MATCH = 43, 83
-PIN_CORPUS_BAD, PIN_CORPUS_MATCH = 16, 21
+# fx87: stream BAD8/MATCH118, corpus BAD11/MATCH26 (chunk-integer
+# re-pin: census on fx84tip = flips37 BAD->MATCH, on fx87 final =
+# flips40 BAD->MATCH, fx87-own = corpus text65536/524288/1048576;
+# remaining pinned BAD decode-validated by harness every run).
+PIN_STREAM_BAD, PIN_STREAM_MATCH = 8, 118
+PIN_CORPUS_BAD, PIN_CORPUS_MATCH = 11, 26
 _stream_total = len(PATS) * len(SIZES)
 _corpus_total = 4 + 3 * len(CSIZES) + 3  # 4 bed + struct/text/rand x CSIZES + 3 zero-diag
 if (len(BAD_STREAM) != PIN_STREAM_BAD or _stream_total - len(BAD_STREAM) != PIN_STREAM_MATCH
