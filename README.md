@@ -14,13 +14,15 @@ Measured against Apple's `/usr/bin/aa` and `/usr/bin/aea` on the same
 machine (2026 perf-parity pass: same-machine interleaved paired-CPU
 medians, `rusage` CPU time, load-gated).
 
-| Path | vs Apple `/usr/bin/aa` | Output |
+| Path | Our time vs Apple (lower is faster) | Output |
 |---|---|---|
-| lz4 encode, corpus-like | 0.942x | byte-identical to Apple |
-| lz4 encode, extension-heavy | 0.829x | byte-identical to Apple |
-| lz4 end-to-end (100 MiB, 1 thread) | 0.851x | byte-identical to Apple |
-| lzraven encode | 1.0594x / 1.0322x (interleaved reruns); parent spot-check median 0.999x | at or under Apple size (below) |
+| lz4 encode, corpus-like | 0.942x (6% less time) | byte-identical to Apple |
+| lz4 encode, extension-heavy | 0.829x (17% less time) | byte-identical to Apple |
+| lz4 end-to-end (100 MiB, 1 thread) | 0.851x (15% less time) | byte-identical to Apple |
+| lzraven encode | 1.0594x / 1.0322x (interleaved reruns) — ≈ parity (3-6% more time on reruns; spot-check median 0.999x) | at or under Apple size (below) |
 | decode, single-threaded | 1.3-1.5x faster on measured cells | identical plaintext |
+
+Ratios are our time divided by Apple's time on the same machine, so a ratio below 1.0x means we took less time and lower is faster.
 
 lzraven compressed sizes on measured corpora:
 
