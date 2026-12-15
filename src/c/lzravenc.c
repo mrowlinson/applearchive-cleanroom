@@ -2659,6 +2659,9 @@ done:
 #ifndef RV_FX89_MLENFB
 #define RV_FX89_MLENFB 0
 #endif
+#ifndef RV_FX91_IL2
+#define RV_FX91_IL2 1
+#endif
 #ifndef RV_FX84_PF2
 #define RV_FX84_PF2 0
 #endif
@@ -3239,6 +3242,159 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
     }
     *linkp = tail_saved;
 }
+#if RV_FX91_IL2 && (RV_FX84_UNROLL2 || RV_FX81_BADV || !RV_FX88_LCP16)
+#error RV_FX91_IL2 requires RV_FX84_UNROLL2 and RV_FX81_BADV off, RV_FX88_LCP16 on
+#endif
+#if RV_FX91_IL2
+/* fx91 ARM A: branched 2-lane insert-only interleave. Per-lane body is the
+ * mode-2 rv_fx81_splice loop verbatim (direction branch kept so speculative
+ * child loads supply MLP, scalar LCP tail); scalar lane state in registers.
+ * Byte-identical by hazard checks in catchup: distinct heads + cross
+ * exclusion => disjoint bucket trees. */
+#if RV_FX81_PF
+#define FX91_PF(K) \
+    if (icand##K > ilow##K && icand##K < (uint32_t)ipos##K) { \
+        __builtin_prefetch(&slots[2 * (icand##K & mask)], 0, RV_FX84_PFLOC); \
+        __builtin_prefetch(d + icand##K, 0, RV_FX84_PFLOC); \
+    }
+#else
+#define FX91_PF(K) ((void)0)
+#endif
+#define FX91_STEP(K) { \
+    ient##K = 1; \
+    ibud##K--; \
+    uint32_t *e = &slots[2 * (icand##K & mask)]; \
+    uint32_t start = ibndA##K < ibndB##K ? ibndA##K : ibndB##K; \
+    int32_t l; \
+    { \
+        int32_t ll2 = (int32_t)start; \
+        int32_t rem2 = imaxl##K - ll2; \
+        while (rem2 >= 16) { \
+            uint64_t wa2, wb2, wa3, wb3; \
+            memcpy(&wa2, d + ipos##K + ll2, 8); \
+            memcpy(&wb2, d + (int32_t)icand##K + ll2, 8); \
+            memcpy(&wa3, d + ipos##K + ll2 + 8, 8); \
+            memcpy(&wb3, d + (int32_t)icand##K + ll2 + 8, 8); \
+            uint64_t x2 = wa2 ^ wb2; \
+            if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); rem2 = 0; break; } \
+            uint64_t x3 = wa3 ^ wb3; \
+            if (x3) { ll2 += 8 + (int32_t)(__builtin_ctzll(x3) >> 3); rem2 = 0; break; } \
+            ll2 += 16; \
+            rem2 -= 16; \
+        } \
+        if (ll2 < imaxl##K && rem2 >= 16) rem2 = 15; \
+        while (rem2 >= 8) { \
+            uint64_t wa2, wb2; \
+            memcpy(&wa2, d + ipos##K + ll2, 8); \
+            memcpy(&wb2, d + (int32_t)icand##K + ll2, 8); \
+            uint64_t x2 = wa2 ^ wb2; \
+            if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); break; } \
+            ll2 += 8; \
+            rem2 -= 8; \
+        } \
+        if (ll2 < imaxl##K && rem2 < 8) { \
+            while (ll2 < imaxl##K && d[ipos##K + ll2] == d[(int32_t)icand##K + ll2]) ll2++; \
+        } \
+        l = ll2; \
+    } \
+    if (l >= imaxl##K) { \
+        *icur##K = e[0]; \
+        *ilink##K = e[1]; \
+        itail##K = e[1]; \
+        ihead##K = 1; \
+        iact##K = 0; \
+    } else { \
+        if (d[ipos##K + l] < d[(int32_t)icand##K + l]) { \
+            *ilink##K = icand##K; \
+            ilink##K = &e[0]; \
+            ibndA##K = (uint32_t)l; \
+        } else { \
+            *icur##K = icand##K; \
+            e = &e[1]; \
+            icur##K = e; \
+        } \
+        if (ibud##K == 0) { \
+            iact##K = 0; \
+        } else { \
+            icand##K = e[0]; \
+            FX91_PF(K) \
+            ibndB##K = start; \
+            if (icand##K <= ilow##K || icand##K >= (uint32_t)ipos##K) iact##K = 0; \
+        } \
+    } \
+}
+static void rv_fx91_insert_pair(RvFx81Find *f, const uint8_t *restrict d, int32_t p) {
+    uint32_t *restrict slots = f->slots;
+    uint32_t mask = RV_FX81_MASK;
+    int32_t ipos0, ipos1, imaxl0, imaxl1, ibud0, ibud1;
+    uint32_t icand0, icand1, ilow0, ilow1;
+    uint32_t *icur0, *icur1, *ilink0, *ilink1;
+    uint32_t ibndA0, ibndA1, ibndB0, ibndB1, itail0, itail1;
+    int iact0, iact1, ihead0, ihead1, ient0, ient1;
+    {
+        int32_t pp = p + 0;
+        FX81ST(5);
+        ipos0 = pp;
+        int32_t maxl = (int32_t)(f->limit - (uint32_t)pp);
+        if (maxl > RV_FX81_MAXLEN) maxl = RV_FX81_MAXLEN;
+        imaxl0 = maxl;
+        icand0 = f->bank[pp & 3][2];
+#if RV_FX89_PFINS
+        if (icand0 < (uint32_t)pp) {
+            __builtin_prefetch(&slots[2 * (icand0 & mask)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + icand0, 0, RV_FX84_PFLOC);
+        }
+#endif
+        ilow0 = (uint32_t)pp > mask ? (uint32_t)pp - mask : 0;
+        ibud0 = RV_FX89_BINS;
+        ibndA0 = 0;
+        ibndB0 = 0;
+        uint32_t *entry = &slots[2 * ((uint32_t)pp & mask)];
+        icur0 = entry;
+        ilink0 = &entry[1];
+        itail0 = entry[1];
+        ihead0 = 0;
+        ient0 = 0;
+        iact0 = !(ibud0 == 0 || icand0 <= ilow0 || icand0 >= (uint32_t)pp);
+    }
+    {
+        int32_t pp = p + 1;
+        FX81ST(5);
+        ipos1 = pp;
+        int32_t maxl = (int32_t)(f->limit - (uint32_t)pp);
+        if (maxl > RV_FX81_MAXLEN) maxl = RV_FX81_MAXLEN;
+        imaxl1 = maxl;
+        icand1 = f->bank[pp & 3][2];
+#if RV_FX89_PFINS
+        if (icand1 < (uint32_t)pp) {
+            __builtin_prefetch(&slots[2 * (icand1 & mask)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + icand1, 0, RV_FX84_PFLOC);
+        }
+#endif
+        ilow1 = (uint32_t)pp > mask ? (uint32_t)pp - mask : 0;
+        ibud1 = RV_FX89_BINS;
+        ibndA1 = 0;
+        ibndB1 = 0;
+        uint32_t *entry = &slots[2 * ((uint32_t)pp & mask)];
+        icur1 = entry;
+        ilink1 = &entry[1];
+        itail1 = entry[1];
+        ihead1 = 0;
+        ient1 = 0;
+        iact1 = !(ibud1 == 0 || icand1 <= ilow1 || icand1 >= (uint32_t)pp);
+    }
+    while (iact0 || iact1) {
+        if (iact0) FX91_STEP(0)
+        if (iact1) FX91_STEP(1)
+    }
+    if (ient0 && !ihead0) { *icur0 = 0; *ilink0 = itail0; }
+    if (ient1 && !ihead1) { *icur1 = 0; *ilink1 = itail1; }
+    rv_fx81_tail(f, d, (uint32_t)p);
+    rv_fx81_tail(f, d, (uint32_t)(p + 1));
+}
+#undef FX91_STEP
+#undef FX91_PF
+#endif
 static void rv_fx81_insert_only(RvFx81Find *f, const uint8_t *d, int32_t p) {
     FX81ST(5);
     if (p < 1 || (uint32_t)p >= f->limit) return;
@@ -3260,6 +3416,18 @@ static void rv_fx81_insert_only(RvFx81Find *f, const uint8_t *d, int32_t p) {
 }
 static void rv_fx81_catchup(RvFx81Find *f, const uint8_t *d, int32_t pos) {
     while (f->next_insert < (uint32_t)pos) {
+#if RV_FX91_IL2
+        {
+            uint32_t p = f->next_insert;
+            if (p >= 1 && p + 1 < (uint32_t)pos && p < f->limit &&
+                p + 1 < f->limit && f->bank[p & 3][2] != f->bank[(p + 1) & 3][2] &&
+                f->bank[(p + 1) & 3][2] != p && f->bank[p & 3][2] != p + 1) {
+                rv_fx91_insert_pair(f, d, (int32_t)p);
+                f->next_insert += 2;
+                continue;
+            }
+        }
+#endif
         rv_fx81_insert_only(f, d, (int32_t)f->next_insert);
         f->next_insert++;
     }
