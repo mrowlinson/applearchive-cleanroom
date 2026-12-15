@@ -2,7 +2,7 @@
 
 Fast clean-room replacement for Apple's `aa` and `aea` on macOS:
 create, list, and extract AppleArchive (`.aar`) archives and
-encrypt/decrypt AEA blobs — at or better than Apple's own speed,
+encrypt/decrypt AEA blobs — at or near Apple's own speed,
 with no Apple code inside.
 
 One binary, `aae-cli`, covers all 7 archive algorithms and all 6 AEA
@@ -19,8 +19,8 @@ medians, `rusage` CPU time, load-gated).
 | lz4 encode, corpus-like | 0.942x (6% less time) | byte-identical to Apple |
 | lz4 encode, extension-heavy | 0.829x (17% less time) | byte-identical to Apple |
 | lz4 end-to-end (100 MiB, 1 thread) | 0.851x (15% less time) | byte-identical to Apple |
-| lzraven encode | 1.0594x / 1.0322x (interleaved reruns) — ≈ parity (3-6% more time on reruns; spot-check median 0.999x) | at or under Apple size (below) |
-| decode, single-threaded | 1.3-1.5x faster on measured cells | identical plaintext |
+| lzraven encode | 1.0859x pooled (kept30; parent rerun 1.0809x kept8) — within the 1.10x parity gate (about 9% more time) | at or under Apple size (below) |
+| decode, single-threaded | 0.67-0.77x on measured cells | identical plaintext |
 
 Ratios are our time divided by Apple's time on the same machine, so a ratio below 1.0x means we took less time and lower is faster.
 
@@ -28,9 +28,9 @@ lzraven compressed sizes on measured corpora:
 
 | Corpus | This tool | Apple |
 |---|---|---|
-| text, 4 MiB class | 578248 B | 578344 B |
-| text, 16 MiB class | 1582660 B | 1591272 B |
-| structured | 50072 B | 59800 B (-16%) |
+| text, 4 MiB class | 578204 B | 578344 B |
+| text, 16 MiB class | 1591164 B | 1591272 B |
+| structured | 54136 B | 59800 B (-9.5%) |
 
 ## Compatibility
 
@@ -77,9 +77,14 @@ Memory is budgeted, not incidental (2026 perf-parity pass):
 
 - lzraven encode workspace is capped by an honest per-job budget;
   the fast path frame cap is 16 MiB (cut from 128 MiB, -4064 MiB of
-  footprint on 100 MiB blocks at +0.9% wall).
-- Decode stays flat at about 73-75 MiB on 64 MiB blocks; re-measured
-  after the parity work with no bloat versus prior baselines.
+  footprint on 100 MiB blocks at +0.9% wall). The landed
+  chunk-semantics encoder peaks at about 138 MiB on the 16 MiB-class
+  corpus at default threads (down from about 455 MiB before the
+  fx87-92 stack).
+- Decode streams entry headers instead of retaining them: slope
+  3.12 MiB per 10k entries and 34.7 MiB at 100k entries on the flat
+  cell (down from 121.5 MiB); the 64 MiB lz4 archive cell peaks at
+  20.50 MiB at default threads (down from 75.34 MiB).
 - AEA scrypt work sits at its 16 MiB floor; the segment pool is
   capped at min(512 MiB, physical RAM / 4); decode prefetch cap 4 MiB.
 - The Python reference implementation streams with retention cuts
@@ -145,7 +150,8 @@ sh tests/test_cli.sh
 
 Every claim above is gated by batteries that diff against Apple's
 tools on the measuring machine. Current gate results (see
-`Final union gate` and `Perf-parity wave addendum` in
+`Final union gate`, `Perf-parity wave addendum`, and the
+fx85/chunk-stack/frontier addendum in
 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) for exact reruns):
 
 | Battery | Result |
@@ -154,7 +160,7 @@ tools on the measuring machine. Current gate results (see
 | AEA battery (`tests/aea-battery.sh`) | 213/213 |
 | CLI, C (`tests/test_cli.sh`) | 146/146 |
 | `make test` | 168 passed, fail=0 |
-| lzraven parity pins | stream 115 MATCH / 11 BAD, corpus 20 MATCH / 17 BAD, all as pinned; no MATCH-to-BAD regressions |
+| lzraven parity pins | stream 118 MATCH / 8 BAD, corpus 26 MATCH / 11 BAD, all as pinned; no MATCH-to-BAD regressions |
 
 ## Cleanroom and license
 
