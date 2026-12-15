@@ -1160,6 +1160,9 @@ static int rv_mlen(const uint8_t *d, int32_t pos, int32_t dist, int32_t cap,
                    int32_t endpos) {
     int32_t lim = cap < endpos - pos ? cap : endpos - pos;
     int32_t l = 0;
+#if RV_FX89_MLENFB
+    if (lim >= 16 && d[pos] != d[pos - dist]) return 0;
+#endif
     /* word-at-a-time lcp (little-endian ctz gives first diff byte);
      * loads stay within [0,endpos) as l+8<=lim<=endpos-pos. */
     while (l + 16 <= lim) {
@@ -2518,7 +2521,13 @@ done:
 #define RV_USE_ONLINE 1
 #endif
 #if RV_USE_ONLINE
-#define RV_FX81_MASK 0x7fffffu
+#ifndef RV_FX81_MASK
+/* fx89: finder slot window right-sized to 2MiB (slots 16MiB/slice
+ * vs 32MiB at 8MiB window): FP per-thread peak halves, walk budget
+ * spends on nearer candidates (dir4/dir16 sizes improve slightly,
+ * planted <=2MiB-window cells unchanged). */
+#define RV_FX81_MASK 0x1fffffu
+#endif
 #ifndef RV_FX81_BUDGET
 #define RV_FX81_BUDGET 48
 #endif
@@ -2608,6 +2617,48 @@ done:
 #ifndef RV_FX88_PPTR
 #define RV_FX88_PPTR 0
 #endif
+#ifndef RV_FX89_EARLY1
+#define RV_FX89_EARLY1 0
+#endif
+#ifndef RV_FX89_EARLY2
+#define RV_FX89_EARLY2 0
+#endif
+#ifndef RV_FX89_DRAIN
+#define RV_FX89_DRAIN 0
+#endif
+#ifndef RV_FX89_BW1
+#define RV_FX89_BW1 48
+#endif
+#ifndef RV_FX89_BINS
+#define RV_FX89_BINS 48
+#endif
+#ifndef RV_FX89_THR
+#define RV_FX89_THR 0
+#endif
+#ifndef RV_FX89_THRBOTH
+#define RV_FX89_THRBOTH 1
+#endif
+#ifndef RV_FX89_LCPH
+#define RV_FX89_LCPH 0
+#endif
+#ifndef RV_FX89_LCP8
+#define RV_FX89_LCP8 0
+#endif
+#ifndef RV_FX89_HOT
+#define RV_FX89_HOT 0
+#endif
+#ifndef RV_FX89_PFINS
+#define RV_FX89_PFINS 1
+#endif
+#ifndef RV_FX89_PF1INS
+#define RV_FX89_PF1INS 0
+#endif
+#ifndef RV_FX89_MEMGUARD
+#define RV_FX89_MEMGUARD 1
+#endif
+#ifndef RV_FX89_MLENFB
+#define RV_FX89_MLENFB 0
+#endif
 #ifndef RV_FX84_PF2
 #define RV_FX84_PF2 0
 #endif
@@ -2678,6 +2729,8 @@ typedef double Fx88Cost;
 #endif
 #if RV_FX84_FINLINE
 #define RV84_SPLICE_ATTR inline __attribute__((always_inline))
+#elif RV_FX89_HOT
+#define RV84_SPLICE_ATTR __attribute__((hot))
 #else
 #define RV84_SPLICE_ATTR
 #endif
@@ -2775,7 +2828,7 @@ static int rv_fx81_build(size_t n) {
         if (!f->tabA || !f->tabB || !f->tabC) return -1;
     }
     size_t entries = n > 32 ? n - 32 : 0;
-    if (entries > (1u << 23)) entries = 1u << 23;
+    if (entries > (size_t)(RV_FX81_MASK + 1u)) entries = (size_t)(RV_FX81_MASK + 1u);
 #if RV_FX81_CLEAN
     entries += 4;
 #endif
@@ -2932,7 +2985,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
     uint32_t mask = RV_FX81_MASK;
     uint32_t *restrict slots = f->slots;
     uint32_t low = (uint32_t)pos > mask ? (uint32_t)pos - mask : 0;
-    int32_t budget = RV_FX81_BUDGET;
+    int32_t budget = (mode == 1 ? RV_FX89_BW1 : RV_FX89_BINS);
     uint32_t cand = (uint32_t)cand0;
     if (budget == 0 || cand <= low || cand >= (uint32_t)pos) return;
     uint32_t *entry = &f->slots[2 * ((uint32_t)pos & mask)];
@@ -2941,6 +2994,10 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
     uint32_t tail_saved = entry[1];
     uint32_t tail_live = entry[1];
     uint32_t boundA = 0, boundB = 0;
+#if RV_FX89_EARLY1 || RV_FX89_EARLY2 || RV_FX89_THR
+    int fx89_seenA = 0, fx89_seenB = 0;
+    int32_t fx89_since = 0;
+#endif
     int32_t pend_lcp =
 #if RV_FX84_UNROLL2
         rv_fx84_lcp0(d, pos, cand, maxl);
@@ -2976,6 +3033,17 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
     for (;;) {
         FX81ST(7);
         FX81ADD(mode == 1 ? 12 : 13, 1);
+#if RV_FX89_EARLY1 || RV_FX89_EARLY2
+        if (fx89_seenA && fx89_seenB &&
+            ((mode == 1 && RV_FX89_EARLY1) || (mode != 1 && RV_FX89_EARLY2)) &&
+            fx89_since >= RV_FX89_DRAIN)
+            break;
+#endif
+#if RV_FX89_THR
+        if (mode == 1 && best_io && *best_io >= RV_FX89_THR &&
+            (!RV_FX89_THRBOTH || (fx89_seenA && fx89_seenB)))
+            break;
+#endif
         budget--;
         e = &slots[2 * (cand & mask)];
         tail_live = e[1];
@@ -2993,7 +3061,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
             }
         }
 #elif RV_FX84_PF1
-        {
+        if (!RV_FX89_PF1INS || mode != 1) {
             uint32_t na = e[0], nb = e[1];
             if (na > low && na < (uint32_t)pos) {
                 __builtin_prefetch(&slots[2 * (na & mask)], 0, RV_FX84_PFLOC);
@@ -3042,6 +3110,29 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
             int32_t ll2 = (int32_t)start;
             int32_t rem2 = maxl - ll2;
 #if RV_FX88_LCP16
+#if RV_FX89_LCPH
+            if (rem2 >= 8) {
+                uint64_t wh1, wh2;
+                memcpy(&wh1, d + pos + ll2, 8);
+                memcpy(&wh2, d + (int32_t)cand + ll2, 8);
+                uint64_t xh = wh1 ^ wh2;
+                if (xh) { ll2 += (int32_t)(__builtin_ctzll(xh) >> 3); rem2 = 0; }
+                else { ll2 += 8; rem2 -= 8; }
+            }
+#endif
+#if RV_FX89_LCP8
+            while (rem2 >= 8) {
+                uint64_t wa2, wb2;
+                memcpy(&wa2, d + pos + ll2, 8);
+                memcpy(&wb2, d + (int32_t)cand + ll2, 8);
+                uint64_t x2 = wa2 ^ wb2;
+                if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); rem2 = 0; break; }
+                ll2 += 8; rem2 -= 8;
+            }
+            if (ll2 < maxl && rem2 < 8) {
+                while (ll2 < maxl && d[pos + ll2] == d[(int32_t)cand + ll2]) ll2++;
+            }
+#else
             while (rem2 >= 16) {
                 uint64_t wa2, wb2, wa3, wb3;
                 memcpy(&wa2, d + pos + ll2, 8);
@@ -3055,6 +3146,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
                 ll2 += 16;
                 rem2 -= 16;
             }
+#endif
             if (ll2 < maxl && rem2 >= 16) rem2 = 15;
             while (rem2 >= 8) {
                 uint64_t wa2, wb2;
@@ -3079,7 +3171,13 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
                 f->pair_count++;
             }
             *best_io = l;
+#if RV_FX89_EARLY1 || RV_FX89_EARLY2
+            fx89_since = 0;
+        } else if (mode == 1) fx89_since++;
+        if (mode != 1 && fx89_seenA && fx89_seenB) fx89_since++;
+#else
         }
+#endif
         if (l >= maxl) {
             *curE = e[0];
             *linkp = e[1];
@@ -3088,6 +3186,9 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
             break;
         }
         if (d[pos + l] < d[(int32_t)cand + l]) {
+#if RV_FX89_EARLY1 || RV_FX89_EARLY2 || RV_FX89_THR
+            fx89_seenA = 1;
+#endif
             *linkp = cand;
             linkp = &e[0];
             boundA = (uint32_t)l;
@@ -3098,6 +3199,9 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
             e = &e[1];
 #endif
         } else {
+#if RV_FX89_EARLY1 || RV_FX89_EARLY2 || RV_FX89_THR
+            fx89_seenB = 1;
+#endif
             *curE = cand;
             e = &e[1];
             curE = e;
@@ -3140,6 +3244,15 @@ static void rv_fx81_insert_only(RvFx81Find *f, const uint8_t *d, int32_t p) {
     if (p < 1 || (uint32_t)p >= f->limit) return;
     int32_t maxl = (int32_t)(f->limit - (uint32_t)p);
     if (maxl > RV_FX81_MAXLEN) maxl = RV_FX81_MAXLEN;
+#if RV_FX89_PFINS
+    {
+        uint32_t hd = f->bank[p & 3][2];
+        if (hd < (uint32_t)p) {
+            __builtin_prefetch(&f->slots[2 * (hd & RV_FX81_MASK)], 0, RV_FX84_PFLOC);
+            __builtin_prefetch(d + hd, 0, RV_FX84_PFLOC);
+        }
+    }
+#endif
 #if !RV_FX81_NOSPLICEINS
     rv_fx81_splice(f, d, p, (int32_t)f->bank[p & 3][2], maxl, 2, NULL);
 #endif
@@ -3746,7 +3859,11 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             prev_dist_m = dist;
             prev_len_m = l;
         }
+#if RV_FX89_MEMGUARD
+        if (memo && RV_FX81_MEMO) { memo->memo_dist[k] = dist; memo->memo_len[k] = l; memo_mask |= (1 << k); }
+#else
         if (memo) { memo->memo_dist[k] = dist; memo->memo_len[k] = l; memo_mask |= (1 << k); }
+#endif
         if (k == 0) rep0_len = l;
         if (l == 1 && k > 0) l = 0;
         replen[k] = l;
@@ -4852,7 +4969,7 @@ size_t lzraven_workspace_bytes(size_t n) {
         size_t chunk = n > 524288 ? 524288 : n;
         size_t span = chunk >= 64 ? chunk - 31 : 0;
         size_t entries = n > 32 ? n - 32 : 0;
-        if (entries > (1u << 23)) entries = 1u << 23;
+        if (entries > (size_t)(RV_FX81_MASK + 1u)) entries = (size_t)(RV_FX81_MASK + 1u);
         size_t bytes = 8192 * sizeof(uint16_t) +
                        65536 * sizeof(uint16_t) +
                        1048576 * sizeof(uint32_t) + sizeof(RvFx81Find) +
