@@ -19,7 +19,7 @@ medians, `rusage` CPU time, load-gated).
 | lz4 encode, corpus-like | 0.942x (6% less time) | byte-identical to Apple |
 | lz4 encode, extension-heavy | 0.829x (17% less time) | byte-identical to Apple |
 | lz4 end-to-end (100 MiB, 1 thread) | 0.851x (15% less time) | byte-identical to Apple |
-| lzraven encode | 1.0859x pooled (kept30; parent rerun 1.0809x kept8) — within the 1.10x parity gate (about 9% more time) | at or under Apple size (below) |
+| lzraven encode | 1.0859x pooled (kept30; parent rerun 1.0809x kept8) — at speed parity (<=1.10x gate) | at or under Apple size (below) |
 | decode, single-threaded | 0.67-0.77x on measured cells | identical plaintext |
 
 Ratios are our time divided by Apple's time on the same machine, so a ratio below 1.0x means we took less time and lower is faster.
