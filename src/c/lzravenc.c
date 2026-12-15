@@ -3405,9 +3405,9 @@ static Fx88Cost rv_fx87_lit_any(const RvModel *fm, const uint8_t *d, int32_t pos
     return rv_lit_cost74(fm, d, pos, st, reps);
 #endif
 }
-static Fx88Cost rv_fx81_dp_tls[RV_FX81_WIN];
-static RvFx81Back rv_fx81_back_tls[RV_FX81_WIN];
-static RvTokNode rv_fx81_tmp_tls[RV_FX81_TMP];
+static _Thread_local Fx88Cost rv_fx81_dp_tls[RV_FX81_WIN];
+static _Thread_local RvFx81Back rv_fx81_back_tls[RV_FX81_WIN];
+static _Thread_local RvTokNode rv_fx81_tmp_tls[RV_FX81_TMP];
 #if RV_FX88_CHHOIST
 typedef struct { int32_t reps[4]; uint8_t st; int done; } Fx88Ch;
 /* relax_len with lazy-cached child reps/state: within one rep-k or
