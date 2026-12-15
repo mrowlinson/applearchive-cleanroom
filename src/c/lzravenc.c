@@ -2498,6 +2498,279 @@ done:
     return payload;
 }
 
+
+/* --- fx80 online oracle-shaped encoder (single pass) --- */
+#ifndef RV_USE_ONLINE
+#define RV_USE_ONLINE 1
+#endif
+#if RV_USE_ONLINE
+#define RV_ONL_HEADSIZE 262144u
+#define RV_ONL_HEADMASK (RV_ONL_HEADSIZE - 1u)
+#define RV_ONL_RING (1u << 21)
+#define RV_ONL_RINGMASK (RV_ONL_RING - 1u)
+#define RV_ONL_BUDGET 48
+#define RV_ONL_WINDOW 0x800000
+typedef struct { int32_t pos; int32_t link; } RvOnlEnt;
+typedef struct {
+    int32_t *heads;
+    RvOnlEnt *ring;
+    int32_t next_insert;
+    size_t slice_n;
+} RvOnlFind;
+static _Thread_local RvOnlFind rv_onl_tls;
+static _Thread_local RvTokNode *rv_onl_nodes_tls;
+
+static int rv_onl_build(size_t n) {
+    RvOnlFind *f = &rv_onl_tls;
+    if (!f->heads) {
+        f->heads = malloc(RV_ONL_HEADSIZE * sizeof(int32_t));
+        f->ring = malloc(RV_ONL_RING * sizeof(RvOnlEnt));
+        if (!f->heads || !f->ring) return -1;
+    }
+    memset(f->heads, 0xFF, RV_ONL_HEADSIZE * sizeof(int32_t));
+    f->next_insert = 0;
+    f->slice_n = n;
+    return 0;
+}
+static inline void rv_onl_insert(RvOnlFind *f, const uint8_t *d, int32_t pos) {
+    if ((size_t)pos + 4 > f->slice_n) return;
+    uint32_t b = rv_hash32(rv_rd32(d + pos)) & RV_ONL_HEADMASK;
+    RvOnlEnt *e = &f->ring[(size_t)pos & RV_ONL_RINGMASK];
+    e->pos = pos; e->link = f->heads[b];
+    f->heads[b] = pos;
+}
+static inline void rv_onl_catchup(RvOnlFind *f, const uint8_t *d, int32_t pos) {
+    while (f->next_insert < pos) rv_onl_insert(f, d, f->next_insert++);
+}
+/* hash-chain search per clauses F1/F5/F8: budget 48, window
+ * 8MiB, walk cap 64, winner re-extended to 332. Inserted set is
+ * [0,pos). Returns best len (0 if none >=2). */
+static int rv_onl_search(RvOnlFind *f, const uint8_t *d, int32_t pos,
+                         int32_t endpos, int32_t *dist_out) {
+    int32_t maxlen = endpos - pos < 64 ? endpos - pos : 64;
+    if (maxlen < 2 || (size_t)pos + 4 > f->slice_n) return 0;
+    uint32_t b = rv_hash32(rv_rd32(d + pos)) & RV_ONL_HEADMASK;
+    int32_t cand = f->heads[b];
+    int bestlen = 0; int32_t bestdist = 0;
+    if (cand >= 0 && cand < pos) {
+        __builtin_prefetch(d + cand, 0, 1);
+        __builtin_prefetch(&f->ring[(size_t)cand & RV_ONL_RINGMASK], 0, 1);
+    }
+    int budget = RV_ONL_BUDGET;
+    while (cand >= 0 && budget-- > 0) {
+        if (cand >= pos) break;
+        if (cand < pos - RV_ONL_WINDOW) break;
+        RvOnlEnt *e = &f->ring[(size_t)cand & RV_ONL_RINGMASK];
+        if (e->pos != cand) break;
+        int32_t dist = pos - cand;
+        int l;
+        if (bestlen >= 4 && (size_t)(pos + bestlen) < f->slice_n &&
+            d[pos + bestlen] != d[cand + bestlen])
+            l = bestlen; /* cannot beat best; skip mlen */
+        else
+            l = rv_mlen(d, pos, dist, maxlen, endpos);
+        if (l > bestlen) {
+            bestlen = l; bestdist = dist;
+            if (l >= maxlen) break;
+        }
+        cand = e->link;
+    }
+    if (bestlen < 2) return 0;
+    /* F8: winner re-extend to 332 */
+    int l2 = rv_mlen_k(d, pos, bestdist, 332, endpos, bestlen);
+    *dist_out = bestdist;
+    return l2;
+}
+/* fresh-price helpers (mirror rv_candidates pricing exactly) */
+static inline double rv_onl_new_cost(const RvModel *m, int st, int32_t pos,
+                                     int32_t dist, int32_t len) {
+    int ps = (int)(pos & 3);
+    int cc, s1, s2, extra, kk;
+    rv_dist_enc(dist, &cc, &s1, &s2, &extra, &kk);
+    double c = rv_bitcost(m->is_match[st][ps], 0) +
+               rv_symcost(m->cmd[st], cc) +
+               rv_symcost(m->dist[cc][0], s1) +
+               rv_symcost(m->dist[cc][1], s2) +
+               (cc >= 1 ? (double)(kk - 2) : 0.0);
+    return c + rv_ladder_cost(m->mat_r1[cc][ps], m->mat_e10, m->mat_e14,
+                              m->mat_r2[ps], len - 2);
+}
+static inline double rv_onl_rep_cost(const RvModel *m, int st, int32_t pos,
+                                     int idx, int32_t len) {
+    int ps = (int)(pos & 3);
+    double c = rv_bitcost(m->is_match[st][ps], 0);
+    if (len <= 17)
+        return c + rv_symcost(m->cmd[st], 8 + idx) +
+               rv_symcost(m->rep_short[ps], len - 2);
+    return c + rv_symcost(m->cmd[st], 12 + idx) +
+           rv_ladder_cost(m->rep_r1[ps], m->rep_e10, m->rep_e14,
+                          m->rep_r2[ps], len - 18);
+}
+/* literal-sum over [pos,pos+len) under frozen CDFs, state walk
+ * only; early-exit once sum exceeds cap (decision unchanged). */
+static double rv_onl_litsum(const RvModel *m, const uint8_t *d, int32_t pos,
+                            int32_t len, int st, const int32_t *reps,
+                            double cap) {
+    double c = 0;
+    for (int32_t i = 0; i < len; i++) {
+        c += rv_lit_cost74(m, d, pos + i, st, reps);
+        if (c > cap) return c;
+        st = kLitNext[st];
+    }
+    return c;
+}
+typedef struct {
+    RvTok tok;
+    double cost;
+    double perbyte;
+} RvOnlCand;
+/* Evaluate match candidates at pos under (st,reps) with fresh
+ * CDFs in m. Finder must hold [0,pos). Picks min cost/byte among
+ * len>=2 candidates beating literal sum. Returns 1 if found. */
+static int rv_onl_best(RvOnlFind *f, const RvModel *m, const uint8_t *d,
+                       int32_t pos, int32_t endpos, int st,
+                       const int32_t *reps, RvOnlCand *best) {
+    int found = 0;
+    double bestpb = 1e300;
+    /* rep candidates */
+    for (int idx = 0; idx < 4; idx++) {
+        int32_t dist = reps[idx];
+        if (dist <= 0 || dist > pos) continue;
+        if (d[pos] != d[pos - dist]) continue;
+        int l = rv_mlen(d, pos, dist, 348, endpos);
+        if (l < 2) continue;
+        double c = rv_onl_rep_cost(m, st, pos, idx, l);
+        double ls = rv_onl_litsum(m, d, pos, l, st, reps, c);
+        if (ls <= c) continue;
+        double pb = c / (double)l;
+        if (!found || pb < bestpb - 1e-12 ||
+            (pb <= bestpb + 1e-12 && l > best->tok.len)) {
+            best->tok.dist = dist; best->tok.len = l;
+            best->tok.kind = RV_REP; best->tok.cmd = (uint8_t)(l <= 17 ? 8 + idx : 12 + idx);
+            best->tok.idx = (uint8_t)idx; best->tok.byte = 0;
+            best->cost = c; best->perbyte = pb;
+            found = 1; bestpb = pb;
+        }
+    }
+    /* hash-chain NEW candidate */
+    {
+        int32_t dist = 0;
+        int l = rv_onl_search(f, d, pos, endpos, &dist);
+        if (l >= 2 && dist > 0 && !rv_in_rep_c(reps, dist)) {
+            int cc, s1, s2, extra, kk;
+            rv_dist_enc(dist, &cc, &s1, &s2, &extra, &kk);
+            double c = rv_onl_new_cost(m, st, pos, dist, l);
+            double ls = rv_onl_litsum(m, d, pos, l, st, reps, c);
+            if (ls > c) {
+                double pb = c / (double)l;
+                if (!found || pb < bestpb - 1e-12 ||
+                    (pb <= bestpb + 1e-12 && l > best->tok.len)) {
+                    best->tok.dist = dist; best->tok.len = l;
+                    best->tok.kind = RV_NEW; best->tok.cmd = (uint8_t)cc;
+                    best->tok.idx = 0; best->tok.byte = 0;
+                    best->cost = c; best->perbyte = pb;
+                    found = 1; bestpb = pb;
+                }
+            }
+        }
+    }
+    return found;
+}
+/* online parse of one frame: greedy + lazy-1 + N=64 commit with
+ * pos+1 veto probe. Fresh pricing: pm evolves via rv_apply per
+ * emitted token. Returns 0 on success. */
+static int rv_onl_parse(const uint8_t *d, RvOnlFind *f, int32_t fs,
+                        int32_t chunk, const RvModel *m_in, int at_start,
+                        RvTokNode **out, size_t *cnt_out) {
+    int32_t endpos = fs + chunk - 32;
+    int32_t startpos = at_start ? 1 : fs;
+    if (!rv_onl_nodes_tls)
+        rv_onl_nodes_tls = malloc(524288 * sizeof(RvTokNode));
+    if (!rv_onl_nodes_tls) return -1;
+    RvTokNode *nodes = rv_onl_nodes_tls;
+    size_t cnt = 0;
+    RvModel pm = *m_in;
+    int32_t pos = startpos;
+    while (pos < endpos) {
+        rv_onl_catchup(f, d, pos);
+        int st = pm.state;
+        const int32_t *reps = pm.rep;
+        RvOnlCand best; int have = 0;
+        if (pos + 2 <= endpos)
+            have = rv_onl_best(f, &pm, d, pos, endpos, st, reps, &best);
+        RvTok emit; int32_t emitlen;
+        int use_lit = !have;
+        if (have && best.tok.len >= 64) {
+            /* N=64 commit, veto: a strictly longer match at
+             * pos+1 lands inside -> take the literal instead. */
+            if (pos + 1 < endpos) {
+                rv_onl_catchup(f, d, pos + 1);
+                RvOnlCand nb;
+                int st1 = kLitNext[st];
+                if (rv_onl_best(f, &pm, d, pos + 1, endpos, st1, reps, &nb) &&
+                    nb.tok.len > best.tok.len)
+                    use_lit = 1;
+            }
+        } else if (have) {
+            /* lazy-1: strictly longer match at pos+1 -> literal */
+            if (pos + 1 < endpos) {
+                rv_onl_catchup(f, d, pos + 1);
+                RvOnlCand nb;
+                int st1 = kLitNext[st];
+                if (rv_onl_best(f, &pm, d, pos + 1, endpos, st1, reps, &nb) &&
+                    nb.tok.len > best.tok.len)
+                    use_lit = 1;
+            }
+        }
+        int decided = 0;
+        if (have && !use_lit) {
+            emit = best.tok; emitlen = emit.len; decided = 1;
+        }
+        /* REP1 check (only when no len>=2 match): rep0 len==1
+         * maximal, cheaper than lit. */
+        if (!decided && !have && reps[0] > 0 && reps[0] <= pos &&
+            d[pos] == d[pos - reps[0]] &&
+            rv_mlen(d, pos, reps[0], 2, endpos) < 2) {
+            int ps = (int)(pos & 3);
+            double c1 = rv_bitcost(pm.is_match[st][ps], 0) +
+                        rv_symcost(pm.cmd[st], 7);
+            double cl = rv_lit_cost74(&pm, d, pos, st, reps);
+            if (c1 < cl) {
+                emit.dist = reps[0]; emit.len = 1; emit.kind = RV_REP1;
+                emit.cmd = 7; emit.idx = 0; emit.byte = 0;
+                emitlen = 1; decided = 1;
+            }
+        }
+        if (!decided) {
+            emit.dist = 0; emit.len = 1; emit.kind = RV_LIT;
+            emit.cmd = 0; emit.idx = 0; emit.byte = d[pos];
+            emitlen = 1;
+        }
+        if (cnt >= 524288) return -1;
+        nodes[cnt].tok = emit; nodes[cnt].pos = pos; cnt++;
+        rv_apply(&pm, NULL, &emit, d, pos);
+        pos += emitlen;
+    }
+    /* insert tail positions up to endpos for next frame */
+    rv_onl_catchup(f, d, endpos);
+    *out = nodes; *cnt_out = cnt;
+    return 0;
+}
+static uint8_t *rv_encode_frame_onl(const uint8_t *d, RvOnlFind *f0,
+                                    int32_t fs, int32_t chunk,
+                                    const RvModel *m_in, int32_t prev_size,
+                                    int at_start, RvModel *m_out,
+                                    size_t *plen, int *oom) {
+    RvTokNode *nodes = NULL; size_t cnt = 0;
+    *oom = 0;
+    if (rv_onl_parse(d, f0, fs, chunk, m_in, at_start, &nodes, &cnt) != 0) {
+        *oom = 1; return NULL;
+    }
+    return rv_sim_encode(nodes, cnt, d, fs, chunk, m_in, prev_size,
+                         at_start, m_out, plen, oom);
+}
+#endif /* RV_USE_ONLINE */
+
 /* DP-parse + encode one frame chunk [fs, fs+chunk).
  * Forward parent-pointer DP (fx71 chunked frozen pricing; the
  * finder heads are maintained online as the sweep advances).
@@ -2604,10 +2877,17 @@ static uint8_t *rv_encode_general(const uint8_t *d, size_t n, size_t *on,
         for (size_t sub = 0; sub < n;) {
             size_t sub_n = n - sub > RV_FAST_MAX_N ? RV_FAST_MAX_N
                                                    : n - sub;
+#if RV_USE_ONLINE
+            if (rv_onl_build(sub_n) != 0) {
+                snprintf(err, errcap, "lzraven: out of memory");
+                goto done;
+            }
+#else
             if (rv_occ_build(occ, d + sub, sub_n) != 0) {
                 snprintf(err, errcap, "lzraven: out of memory");
                 goto done;
             }
+#endif
             for (size_t fs = 0; fs < sub_n;) {
                 size_t chunk = sub_n - fs > 524288 ? 524288 : sub_n - fs;
                 int done_frame = 0;
@@ -2615,10 +2895,17 @@ static uint8_t *rv_encode_general(const uint8_t *d, size_t n, size_t *on,
                     RvModel m_out;
                     size_t plen = 0;
                     int frame_oom = 0;
+#if RV_USE_ONLINE
+                    uint8_t *pay = rv_encode_frame_onl(
+                        d + sub, &rv_onl_tls, (int32_t)fs, (int32_t)chunk,
+                        &model, prev_size, sub == 0 && fs == 0, &m_out,
+                        &plen, &frame_oom);
+#else
                     uint8_t *pay = rv_encode_frame(
                         d + sub, occ, (int32_t)fs, (int32_t)chunk,
                         &model, prev_size, sub == 0 && fs == 0, &m_out,
                         &plen, &frame_oom);
+#endif
                     if (!pay && frame_oom) {
                         /* fx63cli P15-3: alloc failure = hard
                          * error (err -> rc1), never silent stored;
@@ -2692,6 +2979,20 @@ static size_t rv_frame_resident_bytes(size_t n) {
            8192 * sizeof(RvTokNode);
 }
 size_t lzraven_workspace_bytes(size_t n) {
+#if RV_USE_ONLINE
+    if (n > RV_FAST_MAX_N) return lzraven_workspace_bytes(RV_FAST_MAX_N);
+    {
+        size_t chunk = n > 524288 ? 524288 : n;
+        size_t span = chunk >= 64 ? chunk - 31 : 0;
+        size_t bytes = RV_ONL_HEADSIZE * sizeof(int32_t) +
+                       RV_ONL_RING * sizeof(RvOnlEnt) + sizeof(RvOnlFind);
+        if (chunk >= 64)
+            bytes += 524288 * sizeof(RvTokNode) +
+                     3 * span * sizeof(RvOp) + sizeof(RvModel) +
+                     (524288 + 436524);
+        return bytes;
+    }
+#endif
     /* fx40 (B2'): for n > RV_FAST_MAX_N the retained finder
      * workspace is the <=RV_FAST_MAX_N sub-slice set (occ rebuilt
      * per sub-slice over buffers retained at the first sub-slice
