@@ -2536,7 +2536,7 @@ done:
 #define RV_FX81_AUG 0
 #endif
 #ifndef RV_FX81_CONT
-#define RV_FX81_CONT 0
+#define RV_FX81_CONT 1
 #endif
 #ifndef RV_FX81_CLEAN
 #define RV_FX81_CLEAN 0
@@ -2603,7 +2603,7 @@ done:
 #define RV_FX84_NOGUARD 0
 #endif
 #ifndef RV_FX84_PFLOC
-#define RV_FX84_PFLOC 1
+#define RV_FX84_PFLOC 3
 #endif
 #ifndef RV_FX84_UNROLL2
 #define RV_FX84_UNROLL2 0
