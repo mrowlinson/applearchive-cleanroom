@@ -866,27 +866,42 @@ typedef struct {
     size_t rawlen;
 } Entry;
 
+/* fx85: slim Item (192B -> 128B). Parse-time arena offsets (r_*)
+ * share slots with the resolved Entry pointers (e_*): fixup_items
+ * reads each offset then overwrites its slot with the pointer.
+ * blobs/blobs_off_inner share a slot (blobs read only when
+ * !streaming; streaming DAT comes from Src at
+ * blobs_off_inner+dat_off). hdrcopy/xat_copy share a slot (the
+ * resolved raw pointers supersede both post-parse; the slot holds
+ * only an owned allocation to free, and stays NULL for lazy
+ * streaming items, whose scratch lives in LazyScratch). eoff is
+ * the arena offset pre-fixup (legacy) or the header inner offset
+ * (lazy streaming). bloblen is the legacy blob length; for lazy
+ * items it carries the first-match TYP num (prescan skip test;
+ * never read as a length while streaming). */
 typedef struct {
     const Entry *ents;         /* into single Entry arena (R09) */
     size_t nents;
-    /* concatenated blob data; NULL when streaming (A2-05: DAT
-     * bytes then come from Src at blobs_off_inner+dat_off) */
-    const unsigned char *blobs;
+    union {
+        const unsigned char *blobs;
+        size_t blobs_off_inner;
+    };
     size_t bloblen;
     /* resolved-once at parse, first-match (R06) */
-    const Entry *e_typ, *e_pat, *e_dat, *e_xat, *e_lnk, *e_hlc;
+    union { const Entry *e_typ; size_t r_typ; };
+    union { const Entry *e_pat; size_t r_pat; };
+    union { const Entry *e_dat; size_t r_dat; };
+    union { const Entry *e_xat; size_t r_xat; };
+    union { const Entry *e_lnk; size_t r_lnk; };
+    union { const Entry *e_hlc; size_t r_hlc; };
     size_t dat_off, xat_off;
-    /* IO-01 streaming (large clean archives only): entries' raw bytes
-     * point into hdrcopy (owned per item), XAT blob is copied out,
-     * DAT bytes are supplied on demand from Src by inner offset. */
-    int streaming;
-    unsigned char *hdrcopy;
-    unsigned char *xat_copy;
+    union {
+        unsigned char *hdrcopy;
+        unsigned char *xat_copy;
+    };
     size_t xat_copy_len;
-    size_t blobs_off_inner;
-    /* parse-time only (offsets into arena; fixed up at end) */
     size_t eoff;
-    size_t r_typ, r_pat, r_dat, r_xat, r_lnk, r_hlc;
+    unsigned char streaming;
 } Item;
 
 enum { SUB_STAR, SUB_UINT, SUB_BLOB, SUB_HASH, SUB_TIME, SUB_STR };
@@ -1088,6 +1103,31 @@ fatal:
     return -1;
 }
 
+/* fx85 lazy streaming scratch: one item's decoded header entries
+ * and XAT blob, re-read from Src on demand (see lazy_load). The
+ * entry raw pointers alias hdr; e_* pointers alias ents. Valid
+ * only until the next lazy_load, so every use site loads its item
+ * immediately before touching entries and never holds an Entry
+ * pointer across a load of another item. xat_item records which
+ * item the xat buffer belongs to (NULL unless want_xat load). */
+typedef struct {
+    unsigned char *hdr;
+    size_t hdr_cap;
+    Entry *ents;
+    size_t ents_cap;
+    unsigned char *xat;
+    size_t xat_cap;
+    size_t xat_len;
+    const Item *xat_item;
+} LazyScratch;
+
+static void lazy_scratch_free(LazyScratch *lz) {
+    free(lz->hdr);
+    free(lz->ents);
+    free(lz->xat);
+    memset(lz, 0, sizeof *lz);
+}
+
 /* R06: u32-tag compare, no memcmp; first-match order unchanged. */
 static const Entry *find_ent(const Item *it, const char key[3]) {
     uint32_t km = KM(key[0], key[1], key[2]);
@@ -1113,11 +1153,16 @@ static const unsigned char *item_dat_ptr(const Item *it) {
     if (!it->blobs || it->dat_off > it->bloblen) return NULL;
     return it->blobs + it->dat_off;
 }
-static const unsigned char *item_xat(const Item *it, size_t *len) {
+static const unsigned char *item_xat(const Item *it, size_t *len,
+                                     LazyScratch *lz) {
     if (it->streaming) {
+        /* fx85 lazy: XAT bytes live in the scratch buffer loaded
+         * for this item (want_xat load by the meta pass); NULL
+         * when no such load is live. */
         if (!it->e_xat) return NULL;
-        *len = it->xat_copy_len;
-        return it->xat_copy;
+        if (!lz || lz->xat_item != it) return NULL;
+        *len = lz->xat_len;
+        return lz->xat;
     }
     if (!it->e_xat) return NULL;
     if (!it->blobs || it->xat_off > it->bloblen) return NULL;
@@ -1358,9 +1403,9 @@ static int apply_xattr_blob_fd(int fd, const unsigned char *blob,
 /* xattr step, strict. 0 ok / -1 fail / -2 fd-open EACCES
  * (fx55 r38fs9 #1; caller prints the oracle EACCES stanza). */
 static int apply_xattr_only(const char *target, const Item *it, int islink,
-                            size_t rootlen) {
+                            size_t rootlen, LazyScratch *lz) {
     size_t xl = 0;
-    const unsigned char *xb = item_xat(it, &xl);
+    const unsigned char *xb = item_xat(it, &xl, lz);
     if (!xb || !xl) return 0;
     if (!islink) {
         /* fx53 (r36fs8 F3'): fd-relative fsetxattr for ALL lengths
@@ -1524,8 +1569,14 @@ static int apply_rest(const char *target, const Item *it, int islink,
  * raw sizes is known from the block-table scan in try_streaming
  * before any decode, so routing needs no second decode pass. The
  * legacy whole-inner path runs only when BOTH the claim and the
- * archive file are at or under their thresholds. */
-#define CLAIMED_THRESH (8u * 1024u * 1024u)
+ * archive file are at or under their thresholds.
+ * fx85: threshold lowered 8MiB -> 1MiB. The lazy streaming pass
+ * retains no per-item copies, so its slope is flat at every size;
+ * routing smaller clean archives through it removes the legacy
+ * whole-inner retention slope. Any anomaly detected in pass 1 (or
+ * a decode failure during extract) still falls back to the legacy
+ * path untouched, preserving the hostile-archive error semantics. */
+#define CLAIMED_THRESH (1u * 1024u * 1024u)
 typedef struct {
     size_t file_off; /* payload offset in archive file */
     size_t comp;
@@ -1545,7 +1596,10 @@ typedef struct {
     Buf buf;
     size_t cap;
 } PfSlot;
-#define PF_CAP_BYTES (8u * 1024u * 1024u)
+/* fx85: 8MiB -> 4MiB. With 4MiB blocks this bounds live decoded
+ * slot buffers to one block; larger blocks ride the existing
+ * retained==0 single-block allowance unchanged. */
+#define PF_CAP_BYTES (4u * 1024u * 1024u)
 typedef struct Src {
     int fd;
     int kind;
@@ -1631,6 +1685,17 @@ static int decode_one_block(int fd, const SBlock *b, int kind,
     return dr == -2 ? -2 : dr ? -1 : 0;
 }
 
+/* fx85: release a slot's decoded buffer when it goes EMPTY so
+ * touched slot buffers stay bounded by live retained blocks
+ * (PF_CAP_BYTES) instead of nslots x blocksize for the whole run.
+ * Callers hold pf_mu and have detached any cache view. */
+static void pf_slot_dropbuf(PfSlot *q) {
+    free(q->buf.data);
+    q->buf.data = NULL;
+    q->buf.len = 0;
+    q->cap = 0;
+}
+
 /* perf7f worker: claim compressed blocks in order, decode outside
  * the lock (pread + compression_decode_buffer with per-worker
  * scratch/paybuf, allocated once, freed at exit like val_worker).
@@ -1694,6 +1759,7 @@ static void *pf_worker(void *argp) {
             slot->state = PF_EMPTY;
             slot->idx = (size_t)-1;
             s->pf_retained -= slot->unc;
+            pf_slot_dropbuf(slot);
         } else {
             slot->state = rc ? PF_FAILED : PF_READY;
         }
@@ -1864,6 +1930,7 @@ static int src_block_decode_pf(Src *s, size_t idx) {
         s->cache_cap = 0;
         s->cache_idx = -1;
         s->cache.borrowed = 0;
+        pf_slot_dropbuf(h);
         pthread_cond_broadcast(&s->pf_cv);
     }
     /* cache now holds nothing adoptable: drop any serial-owned
@@ -1887,6 +1954,7 @@ static int src_block_decode_pf(Src *s, size_t idx) {
                 q->state = PF_EMPTY;
                 q->idx = (size_t)-1;
                 s->pf_retained -= q->unc;
+                pf_slot_dropbuf(q);
             }
         }
         pthread_cond_broadcast(&s->pf_cv);
@@ -1909,6 +1977,7 @@ static int src_block_decode_pf(Src *s, size_t idx) {
             slot->state = PF_EMPTY;
             slot->idx = (size_t)-1;
             s->pf_retained -= slot->unc;
+            pf_slot_dropbuf(slot);
             s->decfailed = 1;
             s->cache_idx = -1;
             if (rc == -2)
@@ -2193,34 +2262,138 @@ static int src_validate_rest(Src *s) {
 static void free_stream_items(Item *arr, size_t n, Entry *arena) {
     size_t i;
     if (arr)
-        for (i = 0; i < n; i++) {
-            free(arr[i].hdrcopy);
-            free(arr[i].xat_copy);
-        }
+        for (i = 0; i < n; i++)
+            free(arr[i].hdrcopy); /* union slot; NULL for lazy items */
     free(arr);
     free(arena);
+}
+
+/* fx85: load one lazy streaming item's header entries (and, when
+ * want_xat, its XAT blob) from Src into the shared scratch.
+ * Header inner offset is it->eoff, blobs start it->blobs_off_inner
+ * (dat_off/xat_off were resolved in pass 1). On failure the item's
+ * resolved pointers are NULLed and -1 returned; callers guard and
+ * force the legacy fallback via s->decfailed. Sequential-use only:
+ * Entry pointers alias the scratch until the next load. */
+static int lazy_load(Src *s, LazyScratch *lz, const Item *it,
+                     int want_xat) {
+    Item *m = (Item *)it;
+    unsigned char first6[6];
+    size_t hsize, pp, cnt = 0;
+    size_t ri_typ = (size_t)-1, ri_pat = (size_t)-1, ri_dat = (size_t)-1;
+    size_t ri_xat = (size_t)-1, ri_lnk = (size_t)-1, ri_hlc = (size_t)-1;
+    if (!s || !lz)
+        return -1;
+    m->ents = NULL;
+    m->nents = 0;
+    m->e_typ = m->e_pat = m->e_dat = m->e_xat = m->e_lnk = m->e_hlc = NULL;
+    lz->xat_item = NULL;
+    lz->xat_len = 0;
+    if (src_read_range(s, it->eoff, first6, 6) != 0)
+        return -1;
+    hsize = rd16le(first6 + 4);
+    if (hsize < 6 || it->eoff + hsize > it->blobs_off_inner)
+        return -1;
+    if (hsize > lz->hdr_cap) {
+        unsigned char *nh = (unsigned char *)realloc(lz->hdr, hsize);
+        if (!nh)
+            return -1;
+        lz->hdr = nh;
+        lz->hdr_cap = hsize;
+    }
+    memcpy(lz->hdr, first6, 6);
+    if (src_read_range(s, it->eoff + 6, lz->hdr + 6, hsize - 6) != 0)
+        return -1;
+    pp = 6;
+    while (pp < hsize) {
+        Entry *e;
+        uint32_t km;
+        int w;
+        if (pp + 4 > hsize)
+            return -1;
+        if (cnt == lz->ents_cap) {
+            size_t nc = lz->ents_cap ? lz->ents_cap * 2 : 32;
+            Entry *ne = (Entry *)realloc(lz->ents, nc * sizeof *ne);
+            if (!ne)
+                return -1;
+            lz->ents = ne;
+            lz->ents_cap = nc;
+        }
+        e = &lz->ents[cnt];
+        e->st = lz->hdr[pp + 3];
+        e->tag = rd32le(lz->hdr + pp);
+        pp += 4;
+        w = entry_val_len(e->st, lz->hdr + pp, hsize - pp, &e->num,
+                          &e->raw, &e->rawlen);
+        if (w < 0)
+            return -1;
+        pp += (size_t)w;
+        km = e->tag & 0xFFFFFFu;
+        if (ri_typ == (size_t)-1 && km == K_TYP) ri_typ = cnt;
+        else if (ri_pat == (size_t)-1 && km == K_PAT) ri_pat = cnt;
+        else if (ri_dat == (size_t)-1 && km == K_DAT &&
+                 (e->st == 'A' || e->st == 'B' || e->st == 'C')) ri_dat = cnt;
+        else if (ri_xat == (size_t)-1 && km == K_XAT &&
+                 (e->st == 'A' || e->st == 'B' || e->st == 'C')) ri_xat = cnt;
+        else if (ri_lnk == (size_t)-1 && km == K_LNK) ri_lnk = cnt;
+        else if (ri_hlc == (size_t)-1 && km == K_HLC) ri_hlc = cnt;
+        cnt++;
+    }
+    m->ents = lz->ents;
+    m->nents = cnt;
+    m->e_typ = ri_typ == (size_t)-1 ? NULL : &lz->ents[ri_typ];
+    m->e_pat = ri_pat == (size_t)-1 ? NULL : &lz->ents[ri_pat];
+    m->e_dat = ri_dat == (size_t)-1 ? NULL : &lz->ents[ri_dat];
+    m->e_xat = ri_xat == (size_t)-1 ? NULL : &lz->ents[ri_xat];
+    m->e_lnk = ri_lnk == (size_t)-1 ? NULL : &lz->ents[ri_lnk];
+    m->e_hlc = ri_hlc == (size_t)-1 ? NULL : &lz->ents[ri_hlc];
+    if (want_xat && m->e_xat && m->e_xat->num) {
+        size_t xl = (size_t)m->e_xat->num;
+        if (xl > lz->xat_cap) {
+            unsigned char *nx = (unsigned char *)realloc(lz->xat, xl);
+            if (!nx)
+                return -1;
+            lz->xat = nx;
+            lz->xat_cap = xl;
+        }
+        if (src_read_range(s, it->blobs_off_inner + it->xat_off, lz->xat,
+                           xl) != 0)
+            return -1;
+        lz->xat_len = xl;
+        lz->xat_item = it;
+    }
+    return 0;
 }
 
 /* Clean-only inner parse over Src: every item must parse fully and
  * tile the inner exactly (the checks mirror parse_inner's). Any
  * anomaly returns -1 with everything freed (caller falls back to the
  * legacy path, which reproduces the exact error classes). Emits
- * nothing, creates nothing. */
+ * nothing, creates nothing.
+ * fx85 lazy pass 1: validates exactly as the old retaining pass
+ * (headers + XAT ranges read, same tiling checks) but retains only
+ * the compact Item index: header inner offset (eoff), blobs start
+ * (blobs_off_inner), dat/xat blob offsets, first-match TYP num
+ * (bloblen slot). Headers and XAT bytes are re-read from Src on
+ * demand by lazy_load during extract; no arena, no per-item copies
+ * survive this pass. Seekable Src is required (already the
+ * streaming precondition; FIFO input is spooled by the caller). */
 static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
                              Entry **arena_out) {
     size_t total = s->inner_total, pos = 0, cap = 0, cnt = 0;
-    Entry *arena = NULL;
-    size_t arena_len = 0, arena_cap = 0;
     Item *arr = NULL;
     Item cur;
-    int have_cur = 0;
+    unsigned char *hdr = NULL;
+    size_t hdr_cap = 0;
+    unsigned char *xatbuf = NULL;
+    size_t xat_cap = 0;
     memset(&cur, 0, sizeof cur);
     while (pos < total) {
         unsigned char first6[6];
         size_t hsize, end, pp;
-        unsigned char *hdr;
         size_t blen = 0;
-        int wrap = 0;
+        int wrap = 0, have_typ = 0, have_xatnum = 0;
+        uint64_t typnum = 0, xatnum = 0;
         if (pos + 6 > total)
             goto anomaly;
         if (src_read_range(s, pos, first6, 6) != 0)
@@ -2233,18 +2406,20 @@ static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
         end = pos + hsize;
         if (end > total)
             goto anomaly;
-        hdr = (unsigned char *)malloc(hsize);
-        if (!hdr)
-            goto anomaly;
-        have_cur = 1;
-        memset(&cur, 0, sizeof cur);
-        cur.hdrcopy = hdr;
+        if (hsize > hdr_cap) {
+            unsigned char *nh = (unsigned char *)realloc(hdr, hsize);
+            if (!nh)
+                goto anomaly;
+            hdr = nh;
+            hdr_cap = hsize;
+        }
         memcpy(hdr, first6, 6);
         if (src_read_range(s, pos + 6, hdr + 6, hsize - 6) != 0)
             goto anomaly;
-        cur.streaming = 1; /* blobs stays NULL from memset (A2-05) */
+        memset(&cur, 0, sizeof cur);
+        cur.streaming = 1;
         cur.blobs_off_inner = end;
-        cur.eoff = arena_len;
+        cur.eoff = pos;
         cur.r_typ = cur.r_pat = cur.r_dat = cur.r_xat = cur.r_lnk =
             cur.r_hlc = (size_t)-1;
         pp = 6;
@@ -2261,47 +2436,54 @@ static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
             if (w < 0)
                 goto anomaly;
             pp += (size_t)w;
-            accum_entry(&cur, &e, arena_len, &blen, &wrap);
-            if (arena_len == arena_cap &&
-                grow_arena((void **)&arena, &arena_cap, sizeof *arena, 64))
-                goto anomaly;
-            arena[arena_len++] = e;
-            cur.nents++;
+            accum_entry(&cur, &e, 0, &blen, &wrap);
+            if (!have_typ && cur.r_typ != (size_t)-1) {
+                typnum = e.num;
+                have_typ = 1;
+            }
+            if (!have_xatnum && cur.r_xat != (size_t)-1) {
+                xatnum = e.num;
+                have_xatnum = 1;
+            }
         }
         if (wrap || blen > (size_t)-1 - end)
             goto anomaly;
         if (end + blen > total)
             goto anomaly;
-        cur.bloblen = blen;
-        if (cur.r_xat != (size_t)-1) {
-            uint64_t xl = arena[cur.r_xat].num;
-            if (xl) {
-                cur.xat_copy = (unsigned char *)malloc((size_t)xl);
-                if (!cur.xat_copy)
+        /* lazy TYP slot (see Item comment); resolved slots are
+         * re-derived by lazy_load, so NULL them over the r_* arena
+         * offsets accum_entry left in the union slots. */
+        cur.bloblen = (size_t)typnum;
+        cur.e_typ = cur.e_pat = cur.e_dat = cur.e_xat = cur.e_lnk =
+            cur.e_hlc = NULL;
+        if (have_xatnum && xatnum) {
+            if ((uint64_t)xat_cap < xatnum) {
+                unsigned char *nx =
+                    (unsigned char *)realloc(xatbuf, (size_t)xatnum);
+                if (!nx)
                     goto anomaly;
-                if (src_read_range(s, end + cur.xat_off, cur.xat_copy,
-                                   (size_t)xl) != 0)
-                    goto anomaly;
-                cur.xat_copy_len = (size_t)xl;
+                xatbuf = nx;
+                xat_cap = (size_t)xatnum;
             }
+            if (src_read_range(s, end + cur.xat_off, xatbuf,
+                               (size_t)xatnum) != 0)
+                goto anomaly;
         }
         if (cnt == cap && grow_items(&arr, &cap))
             goto anomaly;
         arr[cnt++] = cur;
-        have_cur = 0;
         pos = end + blen;
     }
-    fixup_items(arr, cnt, arena);
     *items_out = arr;
     *nitems_out = cnt;
-    *arena_out = arena;
+    *arena_out = NULL;
+    free(hdr);
+    free(xatbuf);
     return 0;
 anomaly:
-    if (have_cur) {
-        free(cur.hdrcopy);
-        free(cur.xat_copy);
-    }
-    free_stream_items(arr, cnt, arena);
+    free(hdr);
+    free(xatbuf);
+    free_stream_items(arr, cnt, NULL);
     return -1;
 }
 
@@ -2773,7 +2955,9 @@ static int under_replaced(const char *target, const Repl *repl) {
     return 0;
 }
 /* R02: path arena records (off+len, ~16-24B vs 4104B inline paths). */
-typedef struct { uint32_t off; size_t idx; int islink; } Rec;
+/* fx85: idx packed to u32 (24B -> 12B per record; rec_put fails
+ * closed past 4G items, unreachable before other OOM gates). */
+typedef struct { uint32_t off; uint32_t idx; int islink; } Rec;
 /* B4-07: group identity is the HLC entry VALUE: num for
  * UINT/BLOB/STAR subtypes, raw bytes+len for HASH/TIME/STR
  * (was grp=h->num for all: HASH num is always 0 and STR num is
@@ -2782,28 +2966,37 @@ typedef struct { uint32_t off; size_t idx; int islink; } Rec;
  * linear scan; linear fallback when the index is unavailable. */
 typedef struct {
     uint64_t gnum;
-    const unsigned char *graw;
+    const unsigned char *graw; /* legacy: into inner/arena bytes */
     size_t glen;
     int graw_valid;
     uint32_t off;
+    uint32_t graw_off; /* fx85 lazy: offset into the hlcbuf base */
 } Hlc;
 static int hlc_byraw(const Entry *e) {
     const SubInfo *si = subtype_info(e->st);
     return si && (si->cls == SUB_HASH || si->cls == SUB_TIME ||
                   si->cls == SUB_STR);
 }
-static int hlc_same(const Hlc *g, const Entry *e) {
+/* fx85: base non-NULL (lazy streaming) reads byraw bytes from
+ * base+graw_off (the hlcbuf copy); NULL keeps legacy graw. */
+static const unsigned char *hlc_grawp(const Hlc *g,
+                                      const unsigned char *base) {
+    return base ? base + g->graw_off : g->graw;
+}
+static int hlc_same(const Hlc *g, const Entry *e,
+                    const unsigned char *base) {
     if (hlc_byraw(e))
         return g->graw_valid && g->glen == e->rawlen &&
-               !memcmp(g->graw, e->raw, e->rawlen);
+               !memcmp(hlc_grawp(g, base), e->raw, e->rawlen);
     return !g->graw_valid && g->gnum == e->num;
 }
-static size_t hlc_hash(const Hlc *g) {
+static size_t hlc_hash(const Hlc *g, const unsigned char *base) {
     uint64_t h = 1469598103934665603ull;
     if (g->graw_valid) {
+        const unsigned char *gp = hlc_grawp(g, base);
         h ^= 0x52ull;
         for (size_t i = 0; i < g->glen; i++) {
-            h ^= g->graw[i];
+            h ^= gp[i];
             h *= 1099511628211ull;
         }
         h ^= (uint64_t)g->glen;
@@ -2817,18 +3010,19 @@ static size_t hlc_hash(const Hlc *g) {
     return (size_t)h;
 }
 static void hlc_index_add(long *tab, size_t cap, const Hlc *g,
-                          size_t pos) {
+                          size_t pos, const unsigned char *base) {
     size_t s;
     if (!tab || !cap)
         return;
-    s = hlc_hash(g) & (cap - 1);
+    s = hlc_hash(g, base) & (cap - 1);
     while (tab[s])
         s = (s + 1) & (cap - 1);
     tab[s] = (long)(pos + 1);
 }
 static const char *hlc_first(const Hlc *hlcs, size_t nhlcs,
                              const long *tab, size_t cap,
-                             const Entry *e, const char *parena) {
+                             const Entry *e, const char *parena,
+                             const unsigned char *base) {
     if (tab && cap) {
         Hlc key;
         size_t s;
@@ -2837,17 +3031,17 @@ static const char *hlc_first(const Hlc *hlcs, size_t nhlcs,
         key.graw = e->raw;
         key.glen = e->rawlen;
         key.graw_valid = hlc_byraw(e);
-        s = hlc_hash(&key) & (cap - 1);
+        s = hlc_hash(&key, NULL) & (cap - 1);
         while (tab[s]) {
             const Hlc *g = &hlcs[tab[s] - 1];
-            if (hlc_same(g, e))
+            if (hlc_same(g, e, base))
                 return parena + g->off;
             s = (s + 1) & (cap - 1);
         }
         return NULL;
     }
     for (size_t i = 0; i < nhlcs; i++)
-        if (hlc_same(&hlcs[i], e))
+        if (hlc_same(&hlcs[i], e, base))
             return parena + hlcs[i].off;
     return NULL;
 }
@@ -2880,19 +3074,73 @@ static void hlc_bad_refuse(BadHlc *bads, size_t nbads,
     if (i) bads[i - 1].refused = 1;
 }
 typedef struct { uint32_t off; size_t idx; } Hln;
+/* fx85: parena is a reserve-commit mmap arena (header page +
+ * data). Growth mprotects more of the reserved VA instead of
+ * realloc-copying, so the base pointer never moves and peak
+ * footprint never carries old+new copies. *cap is the committed
+ * data capacity (page-rounded). Reserve 256MiB covers ~2.5M
+ * pushed paths at probe path lengths; beyond it pa_push fails
+ * into the existing OOM handling. All parena frees go through
+ * parena_free (never free()).
+ */
+#define PA_RESERVE_BYTES ((size_t)256 * 1024 * 1024)
+
+static size_t pa_page(void) {
+    long ps = sysconf(_SC_PAGESIZE);
+    return ps > 0 ? (size_t)ps : (size_t)4096;
+}
+
+static void parena_free(char *p) {
+    if (!p)
+        return;
+    size_t ps = pa_page();
+    char *base = p - ps;
+    size_t maplen = *(size_t *)base;
+    (void)munmap(base, maplen);
+}
+
+static int pa_reserve(char **arena, size_t *cap) {
+    size_t ps = pa_page();
+    size_t maplen = (PA_RESERVE_BYTES + ps - 1) / ps * ps;
+    size_t want = ps + (size_t)65536;
+    want = (want + ps - 1) / ps * ps;
+    char *base = (char *)mmap(NULL, maplen, PROT_NONE,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED)
+        return -1;
+    if (mprotect(base, want, PROT_READ | PROT_WRITE) != 0) {
+        (void)munmap(base, maplen);
+        return -1;
+    }
+    *(size_t *)base = maplen;
+    *arena = base + ps;
+    *cap = want - ps;
+    return 0;
+}
+
 static int pa_push(char **arena, size_t *len, size_t *cap,
                    const unsigned char *src, size_t n, uint32_t *off_out) {
     if (*len > 0xFFFFFFFFu || n + 1 > (size_t)-1 - *len) return -1;
     size_t need = *len + n + 1;
+    if (*cap == 0 && pa_reserve(arena, cap) != 0)
+        return -1;
     if (need > *cap) {
-        size_t nc = *cap ? *cap : 8192;
+        size_t ps = pa_page();
+        char *base = *arena - ps;
+        size_t maplen = *(size_t *)base;
+        size_t nc = *cap;
+        size_t want;
         while (nc < need) {
             if (nc > ((size_t)-1) / 2) { nc = need; break; }
             nc *= 2;
         }
-        char *na = (char *)realloc(*arena, nc);
-        if (!na) return -1;
-        *arena = na;
+        nc = (nc + ps - 1) / ps * ps;
+        want = ps + nc;
+        if (want > maplen)
+            return -1;
+        if (mprotect(base + ps + *cap, want - ps - *cap,
+                     PROT_READ | PROT_WRITE) != 0)
+            return -1;
         *cap = nc;
     }
     memcpy(*arena + *len, src, n);
@@ -2905,9 +3153,54 @@ static int rec_put(Rec *r, char **arena, size_t *len, size_t *cap,
                    const unsigned char *src, size_t n, size_t idx,
                    int islink) {
     uint32_t off;
+    if (idx > 0xFFFFFFFFu) return -1;
     if (pa_push(arena, len, cap, src, n, &off)) return -1;
-    r->off = off; r->idx = idx; r->islink = islink;
+    r->off = off; r->idx = (uint32_t)idx; r->islink = islink;
     return 0;
+}
+
+/* fx85: parena Rec/seen/HLCS/Hlns entries store the
+ * archive-relative path (target minus the normalized root
+ * prefix); full targets are rejoined on use via join_root_rel.
+ * This drops the root prefix from every retained copy (the
+ * dominant per-entry retention at scale). Rel bytes are
+ * NUL-free: safe_join output truncated at the first PAT NUL. */
+static const char *rel_of(const char *target, size_t tlen,
+                          size_t rootlen, size_t *rlen) {
+    size_t p = rootlen;
+    if (p < tlen && target[p] == '/')
+        p++;
+    *rlen = tlen - p;
+    return target + p;
+}
+
+static void join_root_rel(const char *root, size_t rootlen,
+                          const char *rel, char *out, size_t cap) {
+    size_t rl = strlen(rel);
+    size_t w = 0;
+    if (!rl) {
+        size_t n = rootlen < cap - 1 ? rootlen : cap - 1;
+        memcpy(out, root, n);
+        out[n] = 0;
+        return;
+    }
+    if (!(rootlen == 1 && root[0] == '/')) {
+        size_t n = rootlen < cap - 1 ? rootlen : cap - 1;
+        memcpy(out, root, n);
+        w = n;
+        if (w + 1 < cap)
+            out[w++] = '/';
+    } else {
+        if (w + 1 < cap)
+            out[w++] = '/';
+    }
+    {
+        size_t room = cap - 1 - w;
+        size_t n = rl < room ? rl : room;
+        memcpy(out + w, rel, n);
+        w += n;
+    }
+    out[w] = 0;
 }
 /* H-target PAT (A-027#2: an F under a replaced parent that is an H
  * LNK target fails SILENTLY — no pair, no count; the H pass draws
@@ -3133,7 +3426,8 @@ static int lnk_or_abort(const Item *it, const Entry *p, unsigned *fails,
 
 static void meta_apply(const char *path, const Item *it, int islink,
                        int shortcut, int *hdr, unsigned *fails,
-                       unsigned *sfails, int *dirfail, size_t rootlen) {
+                       unsigned *sfails, int *dirfail, size_t rootlen,
+                       LazyScratch *lz) {
     if (shortcut) {
         /* XAT cut; fx55 #1: fd-open EACCES still counts + stanza */
         if (apply_rest(path, it, islink, rootlen) && !islink) {
@@ -3150,7 +3444,7 @@ static void meta_apply(const char *path, const Item *it, int islink,
         return;
     }
     {
-        int xr = apply_xattr_only(path, it, islink, rootlen);
+        int xr = apply_xattr_only(path, it, islink, rootlen, lz);
         if (xr == -2 && !islink) {
             /* fx55 #1: skip remaining meta for this entry only */
             if (dirfail) {
@@ -3213,15 +3507,57 @@ static int oom_abort(int failed, unsigned *fails, int *hdr,
     return 1;
 }
 
+/* fx85: lazy items carry only the first-match TYP num (bloblen
+ * slot) until loaded; prescan loads H candidates only and copies
+ * each LNK raw into a retained byte buffer (offsets recorded in
+ * raw until the buffer is final, then rebased to pointers).
+ * Legacy items keep pointer semantics (inner Buf outlives extract). */
 static void extract_prescan_htargets(const Item *items, size_t nitems,
-                                      Hp *hts, size_t *nhts) {
+                                      Hp *hts, size_t *nhts, Src *src,
+                                      LazyScratch *lz, char **buf,
+                                      size_t *buflen, size_t *bufcap) {
+    *nhts = 0;
     for (size_t k = 0; k < nitems; k++) {
-        const Entry *tt = items[k].e_typ;
-        const Entry *ll = items[k].e_lnk;
+        const Entry *tt, *ll;
+        if (src) {
+            if (items[k].bloblen != (size_t)'H')
+                continue;
+            if (lazy_load(src, lz, &items[k], 0) != 0) {
+                src->decfailed = 1;
+                continue;
+            }
+        }
+        tt = items[k].e_typ;
+        ll = items[k].e_lnk;
         if (tt && tt->num == 'H' && ll && ll->st == 'P' && ll->rawlen) {
-            hts[*nhts].raw = ll->raw; hts[*nhts].len = ll->rawlen; (*nhts)++;
+            if (src) {
+                if (*buflen + ll->rawlen > *bufcap) {
+                    size_t nc = *bufcap ? *bufcap : 8192;
+                    char *nb;
+                    while (nc < *buflen + ll->rawlen)
+                        nc *= 2;
+                    nb = (char *)realloc(*buf, nc);
+                    if (!nb)
+                        continue;
+                    *buf = nb;
+                    *bufcap = nc;
+                }
+                memcpy(*buf + *buflen, ll->raw, ll->rawlen);
+                hts[*nhts].raw =
+                    (const unsigned char *)(uintptr_t)(*buflen);
+                hts[*nhts].len = ll->rawlen;
+                (*nhts)++;
+                *buflen += ll->rawlen;
+            } else {
+                hts[*nhts].raw = ll->raw; hts[*nhts].len = ll->rawlen;
+                (*nhts)++;
+            }
         }
     }
+    if (src)
+        for (size_t i = 0; i < *nhts; i++)
+            hts[i].raw = (const unsigned char *)*buf +
+                         (uintptr_t)hts[i].raw;
     if (*nhts > 1)
         qsort(hts, *nhts, sizeof *hts, cmp_hp);
 }
@@ -3322,23 +3658,39 @@ static void extract_files_meta(const Item *items, const Rec *files,
                                      size_t nfiles, const char *parena,
                                      size_t shortidx, int *hdr,
                                      unsigned *fails, unsigned *sfails,
-                                     size_t rootlen) {
+                                     size_t rootlen, Src *src,
+                                     LazyScratch *lz, const char *root) {
     /* fx55 (r38fs9 #1): ARCHIVE (forward) order, was reverse.
      * Dirs pass stays last + reverse separately (children-first:
      * a parent dir's restrictive mode must not block child dir
      * meta opens) — extract_dirs_meta unchanged. */
     for (size_t i = 0; i < nfiles; i++) {
         const Item *it = &items[files[i].idx];
-        const char *fpath = parena + files[i].off;
+        char fbuf[8192];
+        const char *fpath;
+        join_root_rel(root, rootlen, parena + files[i].off, fbuf,
+                      sizeof fbuf);
+        fpath = fbuf;
+        if (src && lazy_load(src, lz, it, 1) != 0) {
+            src->decfailed = 1;
+            continue;
+        }
         meta_apply(fpath, it, files[i].islink, files[i].idx == shortidx,
-                   hdr, fails, sfails, NULL, rootlen);
+                   hdr, fails, sfails, NULL, rootlen, lz);
     }
 }
 
 static void extract_flush_scols(const Item *items, const size_t *scols,
-                                      size_t nscols, int *hdr) {
+                                      size_t nscols, int *hdr, Src *src,
+                                      LazyScratch *lz) {
     for (size_t i = 0; i < nscols; i++) {
-        const Entry *p = items[scols[i]].e_pat;
+        const Entry *p;
+        if (src && lazy_load(src, lz, &items[scols[i]], 0) != 0) {
+            src->decfailed = 1;
+            continue;
+        }
+        p = items[scols[i]].e_pat;
+        if (!p) continue;
         print_hdr(hdr, 0xc8053000); /* fx55 #6: oracle DEV header */
         fprintf(stderr, "not implemented yet\ncreating fs object: %.*s\n",
                 (int)p->rawlen, p->raw);
@@ -3346,15 +3698,27 @@ static void extract_flush_scols(const Item *items, const size_t *scols,
 }
 
 static void extract_flush_eis(const Rec *eis, size_t neis,
-                                    const char *parena, int *hdr) {
-    for (size_t i = 0; i < neis; i++)
-        eisdir_err(hdr, parena + eis[i].off);
+                                    const char *parena, int *hdr,
+                                    const char *root, size_t rootlen) {
+    for (size_t i = 0; i < neis; i++) {
+        char ebuf[8192];
+        join_root_rel(root, rootlen, parena + eis[i].off, ebuf,
+                      sizeof ebuf);
+        eisdir_err(hdr, ebuf);
+    }
 }
 
 static void extract_flush_fsts(const Item *items, const size_t *fsts,
-                                     size_t nfsts, int *hdr) {
+                                     size_t nfsts, int *hdr, Src *src,
+                                     LazyScratch *lz) {
     for (size_t i = 0; i < nfsts; i++) {
-        const Entry *p = items[fsts[i]].e_pat;
+        const Entry *p;
+        if (src && lazy_load(src, lz, &items[fsts[i]], 0) != 0) {
+            src->decfailed = 1;
+            continue;
+        }
+        p = items[fsts[i]].e_pat;
+        if (!p) continue;
         print_hdr(hdr, 0xc8039000);
         fprintf(stderr, "invalid entry final state 0: %.*s\n",
                 (int)p->rawlen, p->raw);
@@ -3411,23 +3775,49 @@ static int seen_grow(Seen *sn, const char *arena) {
     sn->cap = nc;
     return 0;
 }
+/* fx85: pre-size seen tables from the known item count so the
+ * extract sweep never pays old+new co-live growth transients.
+ * Registrations are <= nitems (one per item at most across
+ * phase 1 + H pass), and both grow triggers key on counts
+ * <= registrations, so a >=1.5x pow2 cap never regrows. Failure
+ * leaves NULL tables and the lazy grow paths take over. */
+static void seen_presize(Seen *sn, size_t nitems) {
+    size_t cap = 64;
+    if (nitems > ((size_t)-1) / 4)
+        return;
+    while (cap < nitems + nitems / 2 + 64 && cap <= ((size_t)-1) / 2)
+        cap *= 2;
+    sn->tab = (SeenEnt *)calloc(cap, sizeof *sn->tab);
+    if (sn->tab)
+        sn->cap = cap;
+    sn->itab = (SeenInoEnt *)calloc(cap, sizeof *sn->itab);
+    if (sn->itab)
+        sn->icap = cap;
+}
+
 static int seen_ino_insert(Seen *sn, dev_t dev, ino_t ino, char kind);
+/* fx85: have_shared supplies the parena offset of an identical
+ * target copy just pushed by the caller's rec_put, so the seen
+ * table shares that copy instead of pushing a second one. */
 static int seen_register(Seen *sn, char **parena, size_t *pa_len,
-                         size_t *pa_cap, const char *target, size_t tlen,
-                         char kind) {
+                         size_t *pa_cap, const char *target,
+                         const char *key, size_t klen,
+                         char kind, uint32_t shared_off, int have_shared) {
     char prev;
-    if (seen_find(sn, *parena, target, tlen, &prev)) return 0;
+    if (seen_find(sn, *parena, key, klen, &prev)) return 0;
     if ((sn->n + 1) * 10 > sn->cap * 7 && seen_grow(sn, *parena))
         return -1;
     uint32_t off;
-    if (pa_push(parena, pa_len, pa_cap,
-                (const unsigned char *)target, tlen, &off))
+    if (have_shared) {
+        off = shared_off;
+    } else if (pa_push(parena, pa_len, pa_cap,
+                (const unsigned char *)key, klen, &off))
         return -1;
     size_t mask = sn->cap - 1;
-    size_t s = pc_hash(target, tlen) & mask;
+    size_t s = pc_hash(key, klen) & mask;
     while (sn->tab[s].kind) s = (s + 1) & mask;
     sn->tab[s].off = off;
-    sn->tab[s].len = (uint32_t)tlen;
+    sn->tab[s].len = (uint32_t)klen;
     sn->tab[s].kind = kind;
     sn->n++;
     /* fx15fs A1: capture dev+ino of the just-created occupant
@@ -3610,8 +4000,15 @@ static int h_src_parent_link(const char *src, size_t rootlen,
         if (tmp[p] != '/') continue;
         if (p <= rootlen) continue;
         tmp[p] = 0;
-        if (seen_find(seen, parena, tmp, p, &kind) && kind == 'L')
-            return 1;
+        /* fx85: seen keys are rel paths; strip the root prefix */
+        {
+            size_t rp = rootlen;
+            if (tmp[rp] == '/')
+                rp++;
+            if (seen_find(seen, parena, tmp + rp, p - rp, &kind) &&
+                kind == 'L')
+                return 1;
+        }
         if (seen_find_inode(seen, tmp, &kind) && kind == 'L')
             return 1;
         if (!lstat(tmp, &st) && S_ISLNK(st.st_mode))
@@ -3650,12 +4047,22 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                                 PCache *cache, int *hdr, unsigned *fails,
                                 unsigned *sfails, Seen *seen,
                                 char **pa_ptr, size_t *pa_len_p,
-                                size_t *pa_cap_p) {
+                                size_t *pa_cap_p, Src *src, LazyScratch *lz) {
     {
         int hfailed = 0;
         for (size_t i = 0; i < nhlns; i++) {
-            const Entry *l = items[hlns[i].idx].e_lnk;
-            char *hpath = *pa_ptr + hlns[i].off;
+            const Entry *l;
+            if (src && lazy_load(src, lz, &items[hlns[i].idx], 0) != 0) {
+                src->decfailed = 1;
+                continue;
+            }
+            l = items[hlns[i].idx].e_lnk;
+            /* fx85: hlns offs are rel keys; rejoin the target */
+            char hpathbuf[8192];
+            char *hpath;
+            join_root_rel(root, rootlen, *pa_ptr + hlns[i].off,
+                          hpathbuf, sizeof hpathbuf);
+            hpath = hpathbuf;
             (void)parena;
             char src[4096];
             if (safe_join(root, rootlen, l->raw, l->rawlen, src, sizeof src)) {
@@ -3731,7 +4138,10 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                * the target (oracle link EEXIST, D9/D10 probes);
                * pre-planted occupants are replaced as before. */
                 char prevk;
-                if (seen_find(seen, *pa_ptr, hpath, strlen(hpath),
+                size_t hrklen;
+                const char *hrkey = rel_of(hpath, strlen(hpath),
+                                           rootlen, &hrklen);
+                if (seen_find(seen, *pa_ptr, hrkey, hrklen,
                               &prevk) ||
                     seen_find_inode(seen, hpath, &prevk)) {
                     /* fx15fs A1-3: non-ASCII PAT H-dup stanza is
@@ -3851,10 +4261,13 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                     }
                 }
             }
-            char hb[4096];
+            char hb[8192];
+            size_t hbklen;
+            const char *hbrel;
             snprintf(hb, sizeof hb, "%s", hpath);
+            hbrel = rel_of(hb, strlen(hb), rootlen, &hbklen);
             if (seen_register(seen, pa_ptr, pa_len_p, pa_cap_p, hb,
-                              strlen(hb), 'H')) {
+                              hbrel, hbklen, 'H', 0, 0)) {
                 FAIL("out of memory\n");
                 (*fails)++; hfailed = 1; continue;
             }
@@ -3867,12 +4280,21 @@ static void extract_dirs_meta(const Item *items, const Rec *dirs,
                                     size_t ndirs, const char *parena,
                                     size_t shortidx, int *hdr,
                                     unsigned *fails, int *dirfail,
-                                    size_t rootlen) {
+                                    size_t rootlen, Src *src,
+                                    LazyScratch *lz, const char *root) {
     for (size_t i = ndirs; i-- > 0;) {
         const Item *it = &items[dirs[i].idx];
-        const char *dpath = parena + dirs[i].off;
+        char dbuf[8192];
+        const char *dpath;
+        join_root_rel(root, rootlen, parena + dirs[i].off, dbuf,
+                      sizeof dbuf);
+        dpath = dbuf;
+        if (src && lazy_load(src, lz, it, 1) != 0) {
+            src->decfailed = 1;
+            continue;
+        }
         meta_apply(dpath, it, 0, dirs[i].idx == shortidx, hdr, fails,
-                   NULL, dirfail, rootlen);
+                   NULL, dirfail, rootlen, lz);
     }
     if (*dirfail) fprintf(stderr, "process dirs\n");
 }
@@ -3881,7 +4303,7 @@ static void extract_free_all(Rec *files, Rec *dirs, size_t *scols,
                                    size_t *fsts, Rec *eis, Hlc *hlcs,
                                    Hln *hlns, char *parena, PCache *cache,
                                    Repl *repl, Cf *cfs, Hp *hts,
-                                   BadHlc *bads) {
+                                   BadHlc *bads, char *htbuf, char *hlcbuf) {
     free(files);
     free(dirs);
     free(scols);
@@ -3890,18 +4312,20 @@ static void extract_free_all(Rec *files, Rec *dirs, size_t *scols,
     free(bads);
     free(hlcs);
     free(hlns);
-    free(parena);
+    parena_free(parena);
     free(cache->arena); free(cache->off); free(cache->plen);
     free(cache->htab);
     free(repl->s); free(repl->ln); free(repl);
     free(cfs);
     free(hts);
+    free(htbuf);
+    free(hlcbuf);
 }
 
 static int extract(const Item *items, size_t nitems, const char *root,
                      int fcls, int fsub, size_t shortidx, int midchain,
                      int shortpresent, unsigned long long whole,
-                     size_t shortend, Src *src) {
+                     size_t shortend, Src *src, LazyScratch *lz) {
     size_t rootlen = strlen(root);
     /* B4-20: normalize root once: "" -> ".", strip trailing
      * slashes except a lone "/"; safe_join/messages use this form
@@ -3923,6 +4347,12 @@ static int extract(const Item *items, size_t nitems, const char *root,
     memset(&cache, 0, sizeof cache);
     char *parena = NULL;
     size_t pa_len = 0, pa_cap = 0;
+    /* fx85 lazy retained raw-byte copies (HTARGET LNKs, byraw HLC
+     * group keys); NULL on the legacy path. */
+    char *htbuf = NULL;
+    size_t htbuf_len = 0, htbuf_cap = 0;
+    char *hlcbuf = NULL;
+    size_t hlcbuf_len = 0, hlcbuf_cap = 0;
     if (!repl->s || !repl->ln) {
         FAIL("out of memory\n");
         free(repl->s); free(repl->ln); free(repl); free(nroot);
@@ -3930,6 +4360,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
     }
     Seen seen;
     memset(&seen, 0, sizeof seen);
+    seen_presize(&seen, nitems); /* fx85: no growth transients */
     { /* R17: root gated on main repl, then reset (replaced root
        * must not taint all; contents discarded as scratch before).
        * fx39: root creation is mkone_root (follow symlinks). */
@@ -3975,26 +4406,37 @@ static int extract(const Item *items, size_t nitems, const char *root,
         !bads || !cfs || !hts) {
         free(files); free(dirs); free(scols); free(fsts); free(eis);
         free(bads); free(hlcs); free(hlns); free(cfs); free(hts);
-        free(parena); free(cache.arena); free(cache.off); free(cache.plen);
+        parena_free(parena); free(cache.arena); free(cache.off); free(cache.plen);
         free(cache.htab);
         free(repl->s); free(repl->ln); free(repl); free(nroot);
         FAIL("out of memory\n");
         return -1;
     }
-    extract_prescan_htargets(items, nitems, hts, &nhts);
+    extract_prescan_htargets(items, nitems, hts, &nhts, src, lz, &htbuf,
+                             &htbuf_len, &htbuf_cap);
     /* A2-24: first-member hash index (cap >= 2*nalloc keeps probe
-     * chains empty-short; NULL falls back to the linear scan). */
-    size_t hlc_cap = 16;
-    while (hlc_cap < nalloc * 2 && hlc_cap <= ((size_t)-1) / 2)
-        hlc_cap *= 2;
-    long *hlc_idx = (long *)calloc(hlc_cap, sizeof *hlc_idx);
+     * chains empty-short; NULL falls back to the linear scan).
+     * fx85: allocated lazily at the first HLC registration so
+     * HLC-free archives never touch the 2*nalloc table. */
+    size_t hlc_cap = 0;
+    long *hlc_idx = NULL;
+    int hlc_idx_tried = 0;
     unsigned fails = 0, sfails = 0, nwarn = 0;
     unsigned wused = 0; /* fx42: write-fail stanza budget used */
     int hdr = 0, dirfail = 0, aborted = 0, shortstop = 0;
     /* phase 1: create everything, forward. aborts stop creation only. */
     for (size_t k = 0; k < nitems && !aborted && !shortstop; k++) {
         const Item *it = &items[k];
-        const Entry *t = it->e_typ, *p = it->e_pat;
+        const Entry *t, *p;
+        /* fx85 lazy: materialize this item's entries in scratch
+         * before any use below (sequential; nothing holds Entry
+         * pointers across iterations except copied records). */
+        if (src && lazy_load(src, lz, it, 0) != 0) {
+            src->decfailed = 1;
+            aborted = 1;
+            break;
+        }
+        t = it->e_typ; p = it->e_pat;
         /* oracle requires TYP on EVERY item (case175, notyp probes) */
         if (!t) {
             fprintf(stderr, "Extraction failed\n"
@@ -4036,16 +4478,17 @@ static int extract(const Item *items, size_t nitems, const char *root,
         if (!pat_eff) {
             /* PAT-empty: D=root meta target; F=EISDIR counted; else skip */
             if (t->num == 'D') {
+                /* fx85: empty rel key; join_root_rel yields root */
                 if (oom_abort(rec_put(&dirs[ndirs], &parena, &pa_len,
                                       &pa_cap,
-                            (const unsigned char *)root, rootlen, k, 0),
+                            (const unsigned char *)"", 0, k, 0),
                               &fails, &hdr, &aborted))
                     break;
                 ndirs++;
             } else if (t->num == 'F') {
                 if (oom_abort(rec_put(&eis[neis], &parena, &pa_len,
                                       &pa_cap,
-                            (const unsigned char *)root, rootlen, k, 0),
+                            (const unsigned char *)"", 0, k, 0),
                               &fails, &hdr, &aborted))
                     break;
                 neis++;
@@ -4086,6 +4529,9 @@ static int extract(const Item *items, size_t nitems, const char *root,
             fails++; hdr = 1; aborted = 1; break;
         }
         size_t tlen = strlen(target);
+        /* fx85: relative key for parena/seen storage (see rel_of) */
+        size_t rklen;
+        const char *rkey = rel_of(target, tlen, rootlen, &rklen);
         if (midchain && shortidx == (size_t)-1 && nitems > 0 &&
             k == nitems - 1)
             continue; /* midchain clean parse: last item dropped (E4) */
@@ -4095,7 +4541,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
             char prevk = 0;
             /* fx15fs A1: byte-key miss falls back to the
              * inode-keyed registry (fs-folded dup). */
-            if (seen_find(&seen, parena, target, tlen, &prevk) ||
+            if (seen_find(&seen, parena, rkey, rklen, &prevk) ||
                 seen_find_inode(&seen, target, &prevk)) {
                 int proceed =
                     (prevk == (char)t->num &&
@@ -4206,7 +4652,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     if (errno == EISDIR) {
                         if (oom_abort(rec_put(&eis[neis], &parena,
                                               &pa_len, &pa_cap,
-                                    (const unsigned char *)target, tlen,
+                                    (const unsigned char *)rkey, rklen,
                                     k, 0), &fails, &hdr, &aborted))
                             break;
                         neis++;
@@ -4238,12 +4684,13 @@ static int extract(const Item *items, size_t nitems, const char *root,
                 }
                 if (oom_abort(rec_put(&files[nfiles], &parena, &pa_len,
                                       &pa_cap,
-                            (const unsigned char *)target, tlen, k, 0),
+                            (const unsigned char *)rkey, rklen, k, 0),
                               &fails, &hdr, &aborted))
                     break;
                 nfiles++;
                 if (oom_abort(seen_register(&seen, &parena, &pa_len,
-                                            &pa_cap, target, tlen, 'F'),
+                                            &pa_cap, target, rkey, rklen,
+                                            'F', files[nfiles - 1].off, 1),
                               &fails, &hdr, &aborted))
                     break;
                 break; /* rest skipped */
@@ -4320,12 +4767,13 @@ static int extract(const Item *items, size_t nitems, const char *root,
             }
             if (oom_abort(rec_put(&dirs[ndirs], &parena, &pa_len,
                                   &pa_cap,
-                        (const unsigned char *)target, tlen, k, 0),
+                        (const unsigned char *)rkey, rklen, k, 0),
                           &fails, &hdr, &aborted))
                 break;
             ndirs++;
             if (oom_abort(seen_register(&seen, &parena, &pa_len,
-                                        &pa_cap, target, tlen, 'D'),
+                                        &pa_cap, target, rkey, rklen, 'D',
+                                        dirs[ndirs - 1].off, 1),
                           &fails, &hdr, &aborted))
                 break;
         } else if (t->num == 'F') {
@@ -4361,10 +4809,20 @@ static int extract(const Item *items, size_t nitems, const char *root,
             }
             const Entry *h = it->e_hlc;
             const char *first = NULL;
+            char firstbuf[8192];
             int closefail = 0; /* fx38: legacy fclose flush failed */
-            if (h)
-                first = hlc_first(hlcs, nhlcs, hlc_idx, hlc_cap, h,
-                                  parena);
+            if (h) {
+                /* fx85: hlcs offs are rel keys now; rejoin donor */
+                const char *frel = hlc_first(hlcs, nhlcs, hlc_idx,
+                                             hlc_cap, h, parena,
+                                             src ? (const unsigned char *)hlcbuf
+                                                 : NULL);
+                if (frel) {
+                    join_root_rel(root, rootlen, frel, firstbuf,
+                                  sizeof firstbuf);
+                    first = firstbuf;
+                }
+            }
             if (first) {
                 /* fx48 (r33fs7 F1'/r35gates7 D4): cohort link via
                  * pinned parent dirfds (fx39 NOFOLLOW walk) +
@@ -4477,7 +4935,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     /* EISDIR parity: legacy fopen("wb") fails here */
                     if (oom_abort(rec_put(&eis[neis], &parena, &pa_len,
                                           &pa_cap,
-                                (const unsigned char *)target, tlen,
+                                (const unsigned char *)rkey, rklen,
                                 k, 0), &fails, &hdr, &aborted))
                         break;
                     neis++;
@@ -4563,7 +5021,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
                     if (errno == EISDIR) {
                         if (oom_abort(rec_put(&eis[neis], &parena,
                                               &pa_len, &pa_cap,
-                                    (const unsigned char *)target, tlen,
+                                    (const unsigned char *)rkey, rklen,
                                     k, 0), &fails, &hdr, &aborted))
                             break;
                         neis++;
@@ -4665,28 +5123,74 @@ static int extract(const Item *items, size_t nitems, const char *root,
             if (!closefail &&
                 oom_abort(rec_put(&files[nfiles], &parena, &pa_len,
                                   &pa_cap,
-                        (const unsigned char *)target, tlen, k, 0),
+                        (const unsigned char *)rkey, rklen, k, 0),
                           &fails, &hdr, &aborted))
                 break;
             if (!closefail)
                 nfiles++;
             if (!closefail &&
                 oom_abort(seen_register(&seen, &parena, &pa_len,
-                                        &pa_cap, target, tlen, 'F'),
+                                        &pa_cap, target, rkey, rklen, 'F',
+                                        files[nfiles - 1].off, 1),
                           &fails, &hdr, &aborted))
                 break;
             if (!closefail && h && !first) {
-                uint32_t hoff;
-                if (oom_abort(pa_push(&parena, &pa_len, &pa_cap,
-                            (const unsigned char *)target, tlen,
-                            &hoff), &fails, &hdr, &aborted))
-                    break;
+                /* fx85: share the files-rec parena copy (no second
+                 * alloc; identity with the old pa_push copy). */
+                uint32_t hoff = files[nfiles - 1].off;
                 hlcs[nhlcs].gnum = h->num;
-                hlcs[nhlcs].graw = h->raw;
                 hlcs[nhlcs].glen = h->rawlen;
                 hlcs[nhlcs].graw_valid = hlc_byraw(h);
                 hlcs[nhlcs].off = hoff;
-                hlc_index_add(hlc_idx, hlc_cap, &hlcs[nhlcs], nhlcs);
+                hlcs[nhlcs].graw_off = 0;
+                if (src && hlcs[nhlcs].graw_valid) {
+                    /* fx85 lazy: copy the byraw group key into the
+                     * retained hlcbuf (scratch dies at next load). */
+                    int hfail = 0;
+                    if (hlcbuf_len > 0xFFFFFFFFu - h->rawlen)
+                        hfail = 1;
+                    if (!hfail && hlcbuf_len + h->rawlen > hlcbuf_cap) {
+                        size_t nc = hlcbuf_cap ? hlcbuf_cap : 8192;
+                        char *nb;
+                        while (nc < hlcbuf_len + h->rawlen)
+                            nc *= 2;
+                        nb = (char *)realloc(hlcbuf, nc);
+                        if (!nb)
+                            hfail = 1;
+                        else {
+                            hlcbuf = nb;
+                            hlcbuf_cap = nc;
+                        }
+                    }
+                    if (hfail) {
+                        if (oom_abort(1, &fails, &hdr, &aborted))
+                            break;
+                    } else {
+                        memcpy(hlcbuf + hlcbuf_len, h->raw, h->rawlen);
+                        hlcs[nhlcs].graw_off = (uint32_t)hlcbuf_len;
+                        hlcs[nhlcs].graw = NULL;
+                        hlcbuf_len += h->rawlen;
+                    }
+                } else {
+                    hlcs[nhlcs].graw = h->raw;
+                }
+                if (aborted)
+                    break;
+                if (!hlc_idx && !hlc_idx_tried) {
+                    size_t hc = 16;
+                    hlc_idx_tried = 1;
+                    if (nalloc <= ((size_t)-1) / 2) {
+                        while (hc < nalloc * 2 &&
+                               hc <= ((size_t)-1) / 2)
+                            hc *= 2;
+                        hlc_idx = (long *)calloc(hc, sizeof *hlc_idx);
+                        if (hlc_idx)
+                            hlc_cap = hc;
+                    }
+                }
+                hlc_index_add(hlc_idx, hlc_cap, &hlcs[nhlcs], nhlcs,
+                              src ? (const unsigned char *)hlcbuf
+                                  : NULL);
                 nhlcs++;
             }
         } else if (t->num == 'L') {
@@ -4734,7 +5238,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
              * gets no meta; an OOM here creates nothing). */
             if (oom_abort(rec_put(&files[nfiles], &parena, &pa_len,
                                   &pa_cap,
-                        (const unsigned char *)target, tlen, k, 1),
+                        (const unsigned char *)rkey, rklen, k, 1),
                           &fails, &hdr, &aborted))
                 break;
             unlink(target);
@@ -4744,7 +5248,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
             }
             nfiles++;
             if (oom_abort(seen_register(&seen, &parena, &pa_len,
-                                        &pa_cap, target, tlen, 'L'),
+                                        &pa_cap, target, rkey, rklen, 'L',
+                                        files[nfiles - 1].off, 1),
                           &fails, &hdr, &aborted))
                 break;
         } else if (t->num == 'H') {
@@ -4753,7 +5258,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
             {
                 uint32_t hoff;
                 if (oom_abort(pa_push(&parena, &pa_len, &pa_cap,
-                            (const unsigned char *)target, tlen,
+                            (const unsigned char *)rkey, rklen,
                             &hoff), &fails, &hdr, &aborted))
                     break;
                 hlns[nhlns].off = hoff;
@@ -4795,7 +5300,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
             /* A2-27: record reserved before creation (see L). */
             if (oom_abort(rec_put(&files[nfiles], &parena, &pa_len,
                                   &pa_cap,
-                        (const unsigned char *)target, tlen, k, 0),
+                        (const unsigned char *)rkey, rklen, k, 0),
                           &fails, &hdr, &aborted))
                 break;
             unlink(target);
@@ -4805,7 +5310,8 @@ static int extract(const Item *items, size_t nitems, const char *root,
             }
             nfiles++;
             if (oom_abort(seen_register(&seen, &parena, &pa_len,
-                                        &pa_cap, target, tlen, 'P'),
+                                        &pa_cap, target, rkey, rklen, 'P',
+                                        files[nfiles - 1].off, 1),
                           &fails, &hdr, &aborted))
                 break;
         } else if (t->num == 'S') {
@@ -4835,11 +5341,11 @@ static int extract(const Item *items, size_t nitems, const char *root,
     /* phase 2: files meta, ARCHIVE forward (fx55 r38fs9 #1;
      * was strict reverse — dup0000 proved oracle order) */
     extract_files_meta(items, files, nfiles, parena, shortidx, &hdr,
-                         &fails, &sfails, rootlen);
+                         &fails, &sfails, rootlen, src, lz, root);
     /* S-flush, forward (S2; after files-meta per E4/E5) */
-    extract_flush_scols(items, scols, nscols, &hdr);
+    extract_flush_scols(items, scols, nscols, &hdr, src, lz);
     /* EISDIR flush, forward (es/ne: after S-flush, before nodat) */
-    extract_flush_eis(eis, neis, parena, &hdr);
+    extract_flush_eis(eis, neis, parena, &hdr, root, rootlen);
     /* fx55 F6: poisoned-cluster DAT line, once per cluster, after
      * modal+EISDIR flushes (oracle order), before no-DAT flush */
     for (size_t bi = 0; bi < nbads; bi++)
@@ -4847,14 +5353,14 @@ static int extract(const Item *items, size_t nitems, const char *root,
             fprintf(stderr, "no valid DAT entry for cluster 0/%llu\n",
                     (unsigned long long)bads[bi].gnum);
     /* F-no-DAT flush, forward (nh2: after EISDIR-flush, before H-pass) */
-    extract_flush_fsts(items, fsts, nfsts, &hdr);
+    extract_flush_fsts(items, fsts, nfsts, &hdr, src, lz);
     /* H pass (runs even on abort per HAB; trailer iff failure) */
     extract_hpass(items, hlns, nhlns, root, rootlen, parena, repl,
                 &cache, &hdr, &fails, &sfails, &seen, &parena,
-                &pa_len, &pa_cap);
+                &pa_len, &pa_cap, src, lz);
     /* phase 3: dirs meta, reverse (children-first); root=outdir in place */
     extract_dirs_meta(items, dirs, ndirs, parena, shortidx, &hdr,
-                      &fails, &dirfail, rootlen);
+                      &fails, &dirfail, rootlen, src, lz, root);
     /* fx15fs A9-4: accumulated warnings print once, comma-joined,
      * only when no Error header was emitted (oracle probes:
      * warn+error => no Warnings line). Suppressed on abort and
@@ -4868,7 +5374,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
     if (sfails && !midchain)
         fprintf(stderr, "%u entries failed to extract\n", sfails);
     extract_free_all(files, dirs, scols, fsts, eis, hlcs, hlns, parena,
-                     &cache, repl, cfs, hts, bads);
+                     &cache, repl, cfs, hts, bads, htbuf, hlcbuf);
     free(seen.tab);
     free(seen.itab);
     free(hlc_idx);
@@ -5148,6 +5654,7 @@ static int try_streaming(const char *path, const char *root) {
     Entry *arena = NULL;
     size_t nitems = 0, filesz;
     PathSet snap;
+    LazyScratch lz;
     FILE *cap = NULL;
     int saved = -1, erc, bad, spooled = 0;
     if (fd < 0)
@@ -5156,6 +5663,7 @@ static int try_streaming(const char *path, const char *root) {
     s.fd = fd;
     s.cache_idx = -1;
     memset(&snap, 0, sizeof snap);
+    memset(&lz, 0, sizeof lz);
     if (fstat(fd, &st) != 0)
         goto fallback;
     if (!S_ISREG(st.st_mode)) {
@@ -5301,7 +5809,7 @@ static int try_streaming(const char *path, const char *root) {
     src_pf_stop(&s);
     (void)src_pf_start(&s);
     erc = extract(items, nitems, root, 0, 0, (size_t)-1, 0, 0,
-                  (unsigned long long)s.inner_total, 0, &s);
+                  (unsigned long long)s.inner_total, 0, &s, &lz);
     bad = s.decfailed;
     src_pf_stop(&s); /* before validate_rest's own workers */
     if (!bad && src_validate_rest(&s) != 0)
@@ -5319,6 +5827,7 @@ static int try_streaming(const char *path, const char *root) {
         (void)clean_walk(root, &snap);
         ps_free(&snap);
         free_stream_items(items, nitems, arena);
+        lazy_scratch_free(&lz);
         src_free(&s);
         if (spooled) {
             int rc = legacy_from_fd(fd, path, root);
@@ -5332,11 +5841,13 @@ static int try_streaming(const char *path, const char *root) {
     fclose(cap);
     ps_free(&snap);
     free_stream_items(items, nitems, arena);
+    lazy_scratch_free(&lz);
     src_free(&s);
     close(fd);
     return erc ? 1 : 0;
 fallback_items:
     free_stream_items(items, nitems, arena);
+    lazy_scratch_free(&lz);
 fallback:
     src_free(&s);
     if (spooled) {
@@ -5380,7 +5891,7 @@ static int legacy_extract_buf(Buf *file, const char *root) {
         int present = present_gate(shortidx, mf.whole, mf.kcut,
                                    shortavail);
         if (extract(items, nitems, root, fcls, fsub, shortidx, 1,
-                    present, mf.whole, shortend, NULL) < 0)
+                    present, mf.whole, shortend, NULL, NULL) < 0)
             goto out;
         emit_midblob(&mf);
         if (mf.whole >= 2 * CHUNK && mf.kcut != 1)
@@ -5396,7 +5907,7 @@ static int legacy_extract_buf(Buf *file, const char *root) {
                                    shortavail);
         if (extract(items, nitems, root, fcls, fsub, shortidx, 0,
                     present, (unsigned long long)inner.len, shortend,
-                    NULL))
+                    NULL, NULL))
             goto out;
     }
     rc = 0;
@@ -5491,7 +6002,7 @@ int aad_main(int argc, char **argv) {
          * already reported via FAIL; the midchain stanza cascade
          * below is only for extract runs that actually ran. */
         if (extract(items, nitems, argv[2], fcls, fsub, shortidx, 1,
-                    present, mf.whole, shortend, NULL) < 0)
+                    present, mf.whole, shortend, NULL, NULL) < 0)
             goto out;
         emit_midblob(&mf);
         /* TIP2e M1: modal x2 tails, except short-whole (<512K:
@@ -5508,7 +6019,7 @@ int aad_main(int argc, char **argv) {
         int present = present_gate(shortidx, (unsigned long long)inner.len,
                                    (unsigned long long)nblocks, shortavail);
         if (extract(items, nitems, argv[2], fcls, fsub, shortidx, 0, present,
-                    (unsigned long long)inner.len, shortend, NULL))
+                    (unsigned long long)inner.len, shortend, NULL, NULL))
             goto out;
     }
     rc = 0;
