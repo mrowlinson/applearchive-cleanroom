@@ -432,6 +432,13 @@ _Static_assert((uint64_t)MAX_BLOCK <= 0xFFFFFFFFULL,
  * <= blockcap, vs base whole-inner + whole-out staging.
  * All algs pipeline per-block: workers call the per-block codec
  * entries, writer frames in index order; lowest-index failure wins. */
+/* fx83: raw encode is a passthrough alias (slot_store_raw), so its
+ * worker does O(1) work and raw framing has no per-block header
+ * (write_one_slot/write_preamble skip it): internal chunk boundaries
+ * are invisible in the output bytes (master --block/--threads sha
+ * variance is empty). Cap the raw chunk and queue depth so retained
+ * slots cost 2*RAW_CHUNK_CAP instead of nthreads*blocksize. */
+enum { RAW_CHUNK_CAP = 256 * 1024 };
 enum { SL_EMPTY, SL_FILLING, SL_FILLED, SL_ENCODING, SL_DONE, SL_WRITING };
 typedef struct slot {
     buf in; /* input block bytes (cap presized to blocksize) */
@@ -1874,7 +1881,8 @@ static stream *stream_create(alg_kind ak, const char *magic,
         die("invalid block size");
     st->ak = ak;
     st->magic = magic;
-    st->blocksize = blocksize;
+    st->blocksize =
+        (ak == ALG_RAW && blocksize > RAW_CHUNK_CAP) ? RAW_CHUNK_CAP : blocksize;
     st->out = out;
     /* A11#10: queue depth follows the capped spawn count. The
      * refusal alg (lzbitmap) caps q at 2: its speculation gate
@@ -1887,17 +1895,26 @@ static stream *stream_create(alg_kind ak, const char *magic,
             : (nthreads > MAX_THREADS ? (size_t)MAX_THREADS
                                       : (size_t)nthreads);
     if (ak == ALG_LZBITMAP && st->q > 2) st->q = 2;
+    /* fx83: raw queue depth 2 is a fill/write double buffer; deeper
+     * slots only presize idle in-bufs (alias encode is O(1)). */
+    if (ak == ALG_RAW && st->q > 2) st->q = 2;
     st->slots = calloc(st->q, sizeof *st->slots);
     st->tids = calloc(MAX_THREADS, sizeof *st->tids);
     if (!st->slots || !st->tids) die("malloc");
     pthread_mutex_init(&st->mu, NULL);
     pthread_cond_init(&st->cv, NULL);
     if (ak == ALG_LZFSE) lzfse_init();
-    for (t = 0; t < nthreads && t < MAX_THREADS; t++) {
-        if (pthread_create(&st->tids[st->nworkers], NULL, stream_worker,
-                           st) != 0)
-            break;
-        st->nworkers++;
+    /* fx83: one alias worker suffices for raw (see RAW_CHUNK_CAP);
+     * extra workers only wake/read storms on the condvar. */
+    {
+        int nspawn = nthreads;
+        if (ak == ALG_RAW && nspawn > 1) nspawn = 1;
+        for (t = 0; t < nspawn && t < MAX_THREADS; t++) {
+            if (pthread_create(&st->tids[st->nworkers], NULL, stream_worker,
+                               st) != 0)
+                break;
+            st->nworkers++;
+        }
     }
     if (pthread_create(&st->writer_tid, NULL, stream_writer, st) == 0)
         st->writer_spawned = 1;
