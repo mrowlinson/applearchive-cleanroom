@@ -23,12 +23,12 @@ uint8_t *lzraven_encode_stream(const uint8_t *d, size_t n, size_t *on,
                                char *err, size_t errcap);
 
 /* fx18 (A13): exact encoder workspace accounting for the aae
- * thread RAM budget.  Default path (fx80 online, RV_USE_ONLINE=1):
- * bounded finder tables retained per thread (hash-chain heads +
- * 2^21-entry ring, gram2 heads, direct ex4/ex3 latest tables,
- * sampled exact16/24 tables) plus the measured per-frame TLS
- * resident (continuous dp/back/token nodes/ops plus the frozen
- * model snapshot).  The legacy DP path behind
+ * thread RAM budget.  Default path (fx81 oracle-spec,
+ * RV_USE_ONLINE=1): retained per thread -- finder tables
+ * A u16[8192] + B u16[65536] + C u32[1048576] + banks/pairs,
+ * chain slots calloc(min(srclen-32,2^23),8) class capped at
+ * the 16MiB sub-slice, 4096-chunk DP window (dp/back), token
+ * nodes/tmp and the ops estimate.  The legacy DP path behind
  * RV_USE_ONLINE=0 charges its fx71/fx77 finder set (prev/prev2/
  * heads, seq4/seq2, exact-latest maps) instead; see
  * lzraven_workspace_bytes in lzravenc.c.  For n > 16MiB the
