@@ -1104,9 +1104,9 @@ fatal:
 }
 
 /* fx85 lazy streaming scratch: one item's decoded header entries
- * and XAT blob, re-read from Src on demand (see lazy_load). The
+ * and XAT blob, re-read from Src on demand (see lazy_load2). The
  * entry raw pointers alias hdr; e_* pointers alias ents. Valid
- * only until the next lazy_load, so every use site loads its item
+ * only until the next lazy_load2, so every use site loads its item
  * immediately before touching entries and never holds an Entry
  * pointer across a load of another item. xat_item records which
  * item the xat buffer belongs to (NULL unless want_xat load). */
@@ -2259,40 +2259,55 @@ static int src_validate_rest(Src *s) {
     }
 }
 
-static void free_stream_items(Item *arr, size_t n, Entry *arena) {
-    size_t i;
-    if (arr)
-        for (i = 0; i < n; i++)
-            free(arr[i].hdrcopy); /* union slot; NULL for lazy items */
+/* fx98: compact streaming index (32B/item vs 128B Item). Pass 1
+ * retains only what lazy_load2 cannot re-derive without re-reading
+ * the header: header offset, blobs start, DAT/XAT blob offsets,
+ * first-match TYP num. Offsets are <4G (enforced in pass 1; a
+ * larger blob falls back to the legacy path). All Entry pointers
+ * are re-derived per load into caller scratch; the legacy Item
+ * array and path are untouched. */
+typedef struct {
+    uint64_t eoff;
+    uint64_t blobs_off;
+    uint64_t typnum;
+    uint32_t dat_off;
+    uint32_t xat_off;
+} SItem;
+
+static void free_stream_sitems(SItem *arr) {
     free(arr);
-    free(arena);
 }
 
-/* fx85: load one lazy streaming item's header entries (and, when
- * want_xat, its XAT blob) from Src into the shared scratch.
- * Header inner offset is it->eoff, blobs start it->blobs_off_inner
- * (dat_off/xat_off were resolved in pass 1). On failure the item's
- * resolved pointers are NULLed and -1 returned; callers guard and
- * force the legacy fallback via s->decfailed. Sequential-use only:
- * Entry pointers alias the scratch until the next load. */
-static int lazy_load(Src *s, LazyScratch *lz, const Item *it,
-                     int want_xat) {
-    Item *m = (Item *)it;
+/* fx98: load one streaming item (compact SItem index) into the
+ * caller's scratch Item: header entries (and, when want_xat, its
+ * XAT blob) re-read from Src. Scalar fields (eoff/blobs/dat_off/
+ * xat_off/typnum->bloblen/streaming) are copied from the SItem so
+ * scratch reads exactly like a loaded legacy-path Item did under
+ * fx85's in-array lazy_load (which never overwrote those slots).
+ * On failure -1 returned; callers guard and force the legacy
+ * fallback via s->decfailed. Sequential-use only: Entry pointers
+ * alias the LazyScratch buffers until the next load. */
+static int lazy_load2(Src *s, LazyScratch *lz, const SItem *si, Item *m,
+                      int want_xat) {
     unsigned char first6[6];
     size_t hsize, pp, cnt = 0;
     size_t ri_typ = (size_t)-1, ri_pat = (size_t)-1, ri_dat = (size_t)-1;
     size_t ri_xat = (size_t)-1, ri_lnk = (size_t)-1, ri_hlc = (size_t)-1;
-    if (!s || !lz)
+    if (!s || !lz || !si || !m)
         return -1;
-    m->ents = NULL;
-    m->nents = 0;
-    m->e_typ = m->e_pat = m->e_dat = m->e_xat = m->e_lnk = m->e_hlc = NULL;
+    memset(m, 0, sizeof *m);
+    m->streaming = 1;
+    m->eoff = si->eoff;
+    m->blobs_off_inner = si->blobs_off;
+    m->dat_off = si->dat_off;
+    m->xat_off = si->xat_off;
+    m->bloblen = (size_t)si->typnum;
     lz->xat_item = NULL;
     lz->xat_len = 0;
-    if (src_read_range(s, it->eoff, first6, 6) != 0)
+    if (src_read_range(s, si->eoff, first6, 6) != 0)
         return -1;
     hsize = rd16le(first6 + 4);
-    if (hsize < 6 || it->eoff + hsize > it->blobs_off_inner)
+    if (hsize < 6 || si->eoff + hsize > si->blobs_off)
         return -1;
     if (hsize > lz->hdr_cap) {
         unsigned char *nh = (unsigned char *)realloc(lz->hdr, hsize);
@@ -2302,7 +2317,7 @@ static int lazy_load(Src *s, LazyScratch *lz, const Item *it,
         lz->hdr_cap = hsize;
     }
     memcpy(lz->hdr, first6, 6);
-    if (src_read_range(s, it->eoff + 6, lz->hdr + 6, hsize - 6) != 0)
+    if (src_read_range(s, si->eoff + 6, lz->hdr + 6, hsize - 6) != 0)
         return -1;
     pp = 6;
     while (pp < hsize) {
@@ -2356,13 +2371,31 @@ static int lazy_load(Src *s, LazyScratch *lz, const Item *it,
             lz->xat = nx;
             lz->xat_cap = xl;
         }
-        if (src_read_range(s, it->blobs_off_inner + it->xat_off, lz->xat,
+        if (src_read_range(s, si->blobs_off + si->xat_off, lz->xat,
                            xl) != 0)
             return -1;
         lz->xat_len = xl;
-        lz->xat_item = it;
+        lz->xat_item = m;
     }
     return 0;
+}
+
+/* fx98: resolve item idx to a usable Item view. Streaming loads
+ * sitems[idx] into the caller's scratch (valid until the next
+ * load, exactly the fx85 sequential-use contract); legacy
+ * returns &items[idx] untouched. On load failure decfailed is
+ * set (as every old per-site lazy_load guard did) and NULL
+ * returned. */
+static const Item *load_item(const Item *items, const SItem *sitems,
+                             Src *src, LazyScratch *lz, Item *scratch,
+                             size_t idx, int want_xat) {
+    if (!src)
+        return &items[idx];
+    if (lazy_load2(src, lz, &sitems[idx], scratch, want_xat) != 0) {
+        src->decfailed = 1;
+        return NULL;
+    }
+    return scratch;
 }
 
 /* Clean-only inner parse over Src: every item must parse fully and
@@ -2372,16 +2405,15 @@ static int lazy_load(Src *s, LazyScratch *lz, const Item *it,
  * nothing, creates nothing.
  * fx85 lazy pass 1: validates exactly as the old retaining pass
  * (headers + XAT ranges read, same tiling checks) but retains only
- * the compact Item index: header inner offset (eoff), blobs start
- * (blobs_off_inner), dat/xat blob offsets, first-match TYP num
- * (bloblen slot). Headers and XAT bytes are re-read from Src on
- * demand by lazy_load during extract; no arena, no per-item copies
- * survive this pass. Seekable Src is required (already the
- * streaming precondition; FIFO input is spooled by the caller). */
-static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
-                             Entry **arena_out) {
+ * the compact SItem index (fx98): header inner offset, blobs
+ * start, dat/xat blob offsets, first-match TYP num. Headers and
+ * XAT bytes are re-read from Src on demand by lazy_load2 during
+ * extract; no arena, no per-item copies survive this pass.
+ * Seekable Src is required (already the streaming precondition;
+ * FIFO input is spooled by the caller). */
+static int parse_stream_pass(Src *s, SItem **items_out, size_t *nitems_out) {
     size_t total = s->inner_total, pos = 0, cap = 0, cnt = 0;
-    Item *arr = NULL;
+    SItem *arr = NULL;
     Item cur;
     unsigned char *hdr = NULL;
     size_t hdr_cap = 0;
@@ -2450,12 +2482,10 @@ static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
             goto anomaly;
         if (end + blen > total)
             goto anomaly;
-        /* lazy TYP slot (see Item comment); resolved slots are
-         * re-derived by lazy_load, so NULL them over the r_* arena
-         * offsets accum_entry left in the union slots. */
-        cur.bloblen = (size_t)typnum;
-        cur.e_typ = cur.e_pat = cur.e_dat = cur.e_xat = cur.e_lnk =
-            cur.e_hlc = NULL;
+        if (blen > 0xFFFFFFFFu)
+            goto anomaly; /* fx98: SItem offsets are u32; legacy handles */
+        /* fx98: only the compact index fields are retained below;
+         * Entry pointers are re-derived by lazy_load2 per load. */
         if (have_xatnum && xatnum) {
             if ((uint64_t)xat_cap < xatnum) {
                 unsigned char *nx =
@@ -2469,21 +2499,26 @@ static int parse_stream_pass(Src *s, Item **items_out, size_t *nitems_out,
                                (size_t)xatnum) != 0)
                 goto anomaly;
         }
-        if (cnt == cap && grow_items(&arr, &cap))
+        if (cnt == cap &&
+            grow_array((void **)&arr, &cap, sizeof *arr, 16))
             goto anomaly;
-        arr[cnt++] = cur;
+        arr[cnt].eoff = cur.eoff;
+        arr[cnt].blobs_off = end;
+        arr[cnt].typnum = typnum;
+        arr[cnt].dat_off = (uint32_t)cur.dat_off;
+        arr[cnt].xat_off = (uint32_t)cur.xat_off;
+        cnt++;
         pos = end + blen;
     }
     *items_out = arr;
     *nitems_out = cnt;
-    *arena_out = NULL;
     free(hdr);
     free(xatbuf);
     return 0;
 anomaly:
     free(hdr);
     free(xatbuf);
-    free_stream_items(arr, cnt, NULL);
+    free_stream_sitems(arr);
     return -1;
 }
 
@@ -3512,23 +3547,27 @@ static int oom_abort(int failed, unsigned *fails, int *hdr,
  * each LNK raw into a retained byte buffer (offsets recorded in
  * raw until the buffer is final, then rebased to pointers).
  * Legacy items keep pointer semantics (inner Buf outlives extract). */
-static void extract_prescan_htargets(const Item *items, size_t nitems,
+static void extract_prescan_htargets(const Item *items,
+                                      const SItem *sitems, size_t nitems,
                                       Hp *hts, size_t *nhts, Src *src,
                                       LazyScratch *lz, char **buf,
                                       size_t *buflen, size_t *bufcap) {
     *nhts = 0;
     for (size_t k = 0; k < nitems; k++) {
         const Entry *tt, *ll;
+        Item scratch;
+        const Item *it;
         if (src) {
-            if (items[k].bloblen != (size_t)'H')
+            if (sitems[k].typnum != (uint64_t)'H')
                 continue;
-            if (lazy_load(src, lz, &items[k], 0) != 0) {
-                src->decfailed = 1;
+            it = load_item(items, sitems, src, lz, &scratch, k, 0);
+            if (!it)
                 continue;
-            }
+        } else {
+            it = &items[k];
         }
-        tt = items[k].e_typ;
-        ll = items[k].e_lnk;
+        tt = it->e_typ;
+        ll = it->e_lnk;
         if (tt && tt->num == 'H' && ll && ll->st == 'P' && ll->rawlen) {
             if (src) {
                 if (*buflen + ll->rawlen > *bufcap) {
@@ -3654,7 +3693,8 @@ static void extract_parse_fail(int fcls, int fsub, int aborted,
     }
 }
 
-static void extract_files_meta(const Item *items, const Rec *files,
+static void extract_files_meta(const Item *items, const SItem *sitems,
+                                     const Rec *files,
                                      size_t nfiles, const char *parena,
                                      size_t shortidx, int *hdr,
                                      unsigned *fails, unsigned *sfails,
@@ -3665,31 +3705,33 @@ static void extract_files_meta(const Item *items, const Rec *files,
      * a parent dir's restrictive mode must not block child dir
      * meta opens) — extract_dirs_meta unchanged. */
     for (size_t i = 0; i < nfiles; i++) {
-        const Item *it = &items[files[i].idx];
+        Item scratch;
+        const Item *it = load_item(items, sitems, src, lz, &scratch,
+                                   files[i].idx, 1);
         char fbuf[8192];
         const char *fpath;
+        if (!it)
+            continue;
         join_root_rel(root, rootlen, parena + files[i].off, fbuf,
                       sizeof fbuf);
         fpath = fbuf;
-        if (src && lazy_load(src, lz, it, 1) != 0) {
-            src->decfailed = 1;
-            continue;
-        }
         meta_apply(fpath, it, files[i].islink, files[i].idx == shortidx,
                    hdr, fails, sfails, NULL, rootlen, lz);
     }
 }
 
-static void extract_flush_scols(const Item *items, const size_t *scols,
+static void extract_flush_scols(const Item *items, const SItem *sitems,
+                                      const size_t *scols,
                                       size_t nscols, int *hdr, Src *src,
                                       LazyScratch *lz) {
     for (size_t i = 0; i < nscols; i++) {
+        Item scratch;
+        const Item *it = load_item(items, sitems, src, lz, &scratch,
+                                   scols[i], 0);
         const Entry *p;
-        if (src && lazy_load(src, lz, &items[scols[i]], 0) != 0) {
-            src->decfailed = 1;
+        if (!it)
             continue;
-        }
-        p = items[scols[i]].e_pat;
+        p = it->e_pat;
         if (!p) continue;
         print_hdr(hdr, 0xc8053000); /* fx55 #6: oracle DEV header */
         fprintf(stderr, "not implemented yet\ncreating fs object: %.*s\n",
@@ -3708,16 +3750,18 @@ static void extract_flush_eis(const Rec *eis, size_t neis,
     }
 }
 
-static void extract_flush_fsts(const Item *items, const size_t *fsts,
+static void extract_flush_fsts(const Item *items, const SItem *sitems,
+                                     const size_t *fsts,
                                      size_t nfsts, int *hdr, Src *src,
                                      LazyScratch *lz) {
     for (size_t i = 0; i < nfsts; i++) {
+        Item scratch;
+        const Item *it = load_item(items, sitems, src, lz, &scratch,
+                                   fsts[i], 0);
         const Entry *p;
-        if (src && lazy_load(src, lz, &items[fsts[i]], 0) != 0) {
-            src->decfailed = 1;
+        if (!it)
             continue;
-        }
-        p = items[fsts[i]].e_pat;
+        p = it->e_pat;
         if (!p) continue;
         print_hdr(hdr, 0xc8039000);
         fprintf(stderr, "invalid entry final state 0: %.*s\n",
@@ -3732,7 +3776,12 @@ static void extract_flush_fsts(const Item *items, const size_t *fsts,
  * kind proceeds except L->L and P->P (File-exists) and D->F (the
  * pre-existing EISDIR path). Pre-planted occupants are never in
  * the table, so their replace semantics are unchanged. */
-typedef struct { uint32_t off; uint32_t len; char kind; } SeenEnt;
+/* fx98: packed 12B -> 8B: len in low 24 bits, kind in the high
+ * byte (lenk==0 is the empty slot; kinds never 0). Seen keys are
+ * rel paths (PAT rawlen <= 65535, join buffers 8192), so the
+ * 24-bit len bound cannot trip; seen_register fails closed. */
+typedef struct { uint32_t off; uint32_t lenk; } SeenEnt;
+_Static_assert(sizeof(SeenEnt) == 8, "fx98 SeenEnt pack");
 /* fx15fs A1: inode-keyed mirror of the byte table (dev+ino ->
  * kind of the FIRST archive-created occupant). Oracle's dup
  * registry is fs-folded: a case/NFC-variant path resolving (via
@@ -3741,7 +3790,11 @@ typedef struct { uint32_t off; uint32_t len; char kind; } SeenEnt;
  * replaces (E12b). Separate hash table: byte-table growth
  * rehashes SeenEnt positions, so inode entries hold their own
  * dev/ino/kind copies. */
-typedef struct { dev_t dev; ino_t ino; char kind; } SeenInoEnt;
+/* fx98: packed 24B -> 16B. dev_t is 32-bit on Darwin (asserted);
+ * values stored bit-exact, hash inputs unchanged. */
+typedef struct { ino_t ino; uint32_t dev; char kind; char _pad[3]; } SeenInoEnt;
+_Static_assert(sizeof(dev_t) == sizeof(uint32_t), "fx98 SeenInoEnt dev pack");
+_Static_assert(sizeof(SeenInoEnt) == 16, "fx98 SeenInoEnt pack");
 typedef struct { SeenEnt *tab; size_t cap; size_t n;
                  SeenInoEnt *itab; size_t icap; } Seen;
 static int seen_find(const Seen *sn, const char *arena,
@@ -3749,10 +3802,10 @@ static int seen_find(const Seen *sn, const char *arena,
     if (!sn->tab || !sn->cap) return 0;
     size_t mask = sn->cap - 1;
     size_t s = pc_hash(target, tlen) & mask;
-    while (sn->tab[s].kind) {
-        if (sn->tab[s].len == tlen &&
+    while (sn->tab[s].lenk) {
+        if ((sn->tab[s].lenk & 0xFFFFFFu) == tlen &&
             !memcmp(arena + sn->tab[s].off, target, tlen)) {
-            *kind_out = sn->tab[s].kind;
+            *kind_out = (char)(sn->tab[s].lenk >> 24);
             return 1;
         }
         s = (s + 1) & mask;
@@ -3765,9 +3818,10 @@ static int seen_grow(Seen *sn, const char *arena) {
     if (!nt) return -1;
     size_t mask = nc - 1;
     for (size_t i = 0; i < sn->cap; i++) {
-        if (!sn->tab[i].kind) continue;
-        size_t s = pc_hash(arena + sn->tab[i].off, sn->tab[i].len) & mask;
-        while (nt[s].kind) s = (s + 1) & mask;
+        if (!sn->tab[i].lenk) continue;
+        size_t s = pc_hash(arena + sn->tab[i].off,
+                           sn->tab[i].lenk & 0xFFFFFFu) & mask;
+        while (nt[s].lenk) s = (s + 1) & mask;
         nt[s] = sn->tab[i];
     }
     free(sn->tab);
@@ -3804,6 +3858,7 @@ static int seen_register(Seen *sn, char **parena, size_t *pa_len,
                          const char *key, size_t klen,
                          char kind, uint32_t shared_off, int have_shared) {
     char prev;
+    if (klen > 0xFFFFFFu) return -1; /* fx98 pack bound; unreachable */
     if (seen_find(sn, *parena, key, klen, &prev)) return 0;
     if ((sn->n + 1) * 10 > sn->cap * 7 && seen_grow(sn, *parena))
         return -1;
@@ -3815,10 +3870,10 @@ static int seen_register(Seen *sn, char **parena, size_t *pa_len,
         return -1;
     size_t mask = sn->cap - 1;
     size_t s = pc_hash(key, klen) & mask;
-    while (sn->tab[s].kind) s = (s + 1) & mask;
+    while (sn->tab[s].lenk) s = (s + 1) & mask;
     sn->tab[s].off = off;
-    sn->tab[s].len = (uint32_t)klen;
-    sn->tab[s].kind = kind;
+    sn->tab[s].lenk = (uint32_t)klen |
+                      ((uint32_t)(unsigned char)kind << 24);
     sn->n++;
     /* fx15fs A1: capture dev+ino of the just-created occupant
      * (all callers register after create). lstat failure keeps
@@ -3843,7 +3898,7 @@ static int seen_ino_find_tab(const Seen *sn, dev_t dev, ino_t ino,
     size_t mask = sn->icap - 1;
     size_t s = seen_ino_hash(dev, ino) & mask;
     while (sn->itab[s].kind) {
-        if (sn->itab[s].dev == dev && sn->itab[s].ino == ino) {
+        if ((dev_t)sn->itab[s].dev == dev && sn->itab[s].ino == ino) {
             *kind_out = sn->itab[s].kind;
             return 1;
         }
@@ -3865,7 +3920,7 @@ static int seen_ino_insert(Seen *sn, dev_t dev, ino_t ino, char kind) {
         for (size_t i = 0; i < sn->icap; i++) {
             size_t s;
             if (!sn->itab[i].kind) continue;
-            s = seen_ino_hash(sn->itab[i].dev, sn->itab[i].ino) & mask;
+            s = seen_ino_hash((dev_t)sn->itab[i].dev, sn->itab[i].ino) & mask;
             while (nt[s].kind) s = (s + 1) & mask;
             nt[s] = sn->itab[i];
         }
@@ -3876,7 +3931,7 @@ static int seen_ino_insert(Seen *sn, dev_t dev, ino_t ino, char kind) {
     size_t mask = sn->icap - 1;
     size_t s = seen_ino_hash(dev, ino) & mask;
     while (sn->itab[s].kind) s = (s + 1) & mask;
-    sn->itab[s].dev = dev;
+    sn->itab[s].dev = (uint32_t)dev;
     sn->itab[s].ino = ino;
     sn->itab[s].kind = kind;
     return 0;
@@ -4041,7 +4096,8 @@ static uint32_t h_lnk_code(const unsigned char *raw, size_t len) {
     return 0xc8104800;
 }
 
-static void extract_hpass(const Item *items, const Hln *hlns,
+static void extract_hpass(const Item *items, const SItem *sitems,
+                                const Hln *hlns,
                                 size_t nhlns, const char *root,
                                 size_t rootlen, char *parena, Repl *repl,
                                 PCache *cache, int *hdr, unsigned *fails,
@@ -4051,12 +4107,13 @@ static void extract_hpass(const Item *items, const Hln *hlns,
     {
         int hfailed = 0;
         for (size_t i = 0; i < nhlns; i++) {
+            Item scratch;
+            const Item *hit = load_item(items, sitems, src, lz,
+                                        &scratch, hlns[i].idx, 0);
             const Entry *l;
-            if (src && lazy_load(src, lz, &items[hlns[i].idx], 0) != 0) {
-                src->decfailed = 1;
+            if (!hit)
                 continue;
-            }
-            l = items[hlns[i].idx].e_lnk;
+            l = hit->e_lnk;
             /* fx85: hlns offs are rel keys; rejoin the target */
             char hpathbuf[8192];
             char *hpath;
@@ -4114,7 +4171,7 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                     (*fails)++; hfailed = 1; continue;
                 }
                 if (hdeep && !er) {
-                    const Entry *hp = items[hlns[i].idx].e_pat;
+                    const Entry *hp = hit->e_pat;
                     print_hdr(hdr, 0x8305b000);
                     pat_line("a parent of path is not a "
                              "directory: ", hp->raw, hp->rawlen);
@@ -4127,7 +4184,7 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                  * `invalid 'H' PAT` second line; counts fails
                  * (rc + hlinks trailer) but NOT sfails (no
                  * entries-failed trailer from this H alone). */
-                const Entry *hp = items[hlns[i].idx].e_pat;
+                const Entry *hp = hit->e_pat;
                 print_hdr(hdr, 0x83058800);
                 fprintf(stderr, "a parent of path is not a directory: "
                         "%.*s\ninvalid 'H' PAT\n",
@@ -4146,7 +4203,7 @@ static void extract_hpass(const Item *items, const Hln *hlns,
                     seen_find_inode(seen, hpath, &prevk)) {
                     /* fx15fs A1-3: non-ASCII PAT H-dup stanza is
                      * a lone "\n" (no header/trailer/sfail). */
-                    const Entry *hp2 = items[hlns[i].idx].e_pat;
+                    const Entry *hp2 = hit->e_pat;
                     size_t heff = 0;
                     int hnonasc = 0;
                     if (hp2) {
@@ -4276,23 +4333,24 @@ static void extract_hpass(const Item *items, const Hln *hlns,
     }
 }
 
-static void extract_dirs_meta(const Item *items, const Rec *dirs,
+static void extract_dirs_meta(const Item *items, const SItem *sitems,
+                                    const Rec *dirs,
                                     size_t ndirs, const char *parena,
                                     size_t shortidx, int *hdr,
                                     unsigned *fails, int *dirfail,
                                     size_t rootlen, Src *src,
                                     LazyScratch *lz, const char *root) {
     for (size_t i = ndirs; i-- > 0;) {
-        const Item *it = &items[dirs[i].idx];
+        Item scratch;
+        const Item *it = load_item(items, sitems, src, lz, &scratch,
+                                   dirs[i].idx, 1);
         char dbuf[8192];
         const char *dpath;
+        if (!it)
+            continue;
         join_root_rel(root, rootlen, parena + dirs[i].off, dbuf,
                       sizeof dbuf);
         dpath = dbuf;
-        if (src && lazy_load(src, lz, it, 1) != 0) {
-            src->decfailed = 1;
-            continue;
-        }
         meta_apply(dpath, it, 0, dirs[i].idx == shortidx, hdr, fails,
                    NULL, dirfail, rootlen, lz);
     }
@@ -4322,10 +4380,11 @@ static void extract_free_all(Rec *files, Rec *dirs, size_t *scols,
     free(hlcbuf);
 }
 
-static int extract(const Item *items, size_t nitems, const char *root,
-                     int fcls, int fsub, size_t shortidx, int midchain,
-                     int shortpresent, unsigned long long whole,
-                     size_t shortend, Src *src, LazyScratch *lz) {
+static int extract(const Item *items, const SItem *sitems, size_t nitems,
+                   const char *root, int fcls, int fsub, size_t shortidx,
+                   int midchain, int shortpresent,
+                   unsigned long long whole, size_t shortend, Src *src,
+                   LazyScratch *lz) {
     size_t rootlen = strlen(root);
     /* B4-20: normalize root once: "" -> ".", strip trailing
      * slashes except a lone "/"; safe_join/messages use this form
@@ -4412,7 +4471,7 @@ static int extract(const Item *items, size_t nitems, const char *root,
         FAIL("out of memory\n");
         return -1;
     }
-    extract_prescan_htargets(items, nitems, hts, &nhts, src, lz, &htbuf,
+    extract_prescan_htargets(items, sitems, nitems, hts, &nhts, src, lz, &htbuf,
                              &htbuf_len, &htbuf_cap);
     /* A2-24: first-member hash index (cap >= 2*nalloc keeps probe
      * chains empty-short; NULL falls back to the linear scan).
@@ -4426,13 +4485,15 @@ static int extract(const Item *items, size_t nitems, const char *root,
     int hdr = 0, dirfail = 0, aborted = 0, shortstop = 0;
     /* phase 1: create everything, forward. aborts stop creation only. */
     for (size_t k = 0; k < nitems && !aborted && !shortstop; k++) {
-        const Item *it = &items[k];
+        Item scratch;
+        const Item *it = load_item(items, sitems, src, lz, &scratch,
+                                   k, 0);
         const Entry *t, *p;
-        /* fx85 lazy: materialize this item's entries in scratch
-         * before any use below (sequential; nothing holds Entry
-         * pointers across iterations except copied records). */
-        if (src && lazy_load(src, lz, it, 0) != 0) {
-            src->decfailed = 1;
+        /* fx98: load_item materializes this item (streaming:
+         * scratch from compact SItem; legacy: &items[k]) before
+         * any use below (sequential; nothing holds Entry pointers
+         * across iterations except copied records). */
+        if (!it) {
             aborted = 1;
             break;
         }
@@ -5340,10 +5401,10 @@ static int extract(const Item *items, size_t nitems, const char *root,
      * modal x2 unless short-whole or kcut1 (TIP2e). */
     /* phase 2: files meta, ARCHIVE forward (fx55 r38fs9 #1;
      * was strict reverse — dup0000 proved oracle order) */
-    extract_files_meta(items, files, nfiles, parena, shortidx, &hdr,
+    extract_files_meta(items, sitems, files, nfiles, parena, shortidx, &hdr,
                          &fails, &sfails, rootlen, src, lz, root);
     /* S-flush, forward (S2; after files-meta per E4/E5) */
-    extract_flush_scols(items, scols, nscols, &hdr, src, lz);
+    extract_flush_scols(items, sitems, scols, nscols, &hdr, src, lz);
     /* EISDIR flush, forward (es/ne: after S-flush, before nodat) */
     extract_flush_eis(eis, neis, parena, &hdr, root, rootlen);
     /* fx55 F6: poisoned-cluster DAT line, once per cluster, after
@@ -5353,13 +5414,13 @@ static int extract(const Item *items, size_t nitems, const char *root,
             fprintf(stderr, "no valid DAT entry for cluster 0/%llu\n",
                     (unsigned long long)bads[bi].gnum);
     /* F-no-DAT flush, forward (nh2: after EISDIR-flush, before H-pass) */
-    extract_flush_fsts(items, fsts, nfsts, &hdr, src, lz);
+    extract_flush_fsts(items, sitems, fsts, nfsts, &hdr, src, lz);
     /* H pass (runs even on abort per HAB; trailer iff failure) */
-    extract_hpass(items, hlns, nhlns, root, rootlen, parena, repl,
+    extract_hpass(items, sitems, hlns, nhlns, root, rootlen, parena, repl,
                 &cache, &hdr, &fails, &sfails, &seen, &parena,
                 &pa_len, &pa_cap, src, lz);
     /* phase 3: dirs meta, reverse (children-first); root=outdir in place */
-    extract_dirs_meta(items, dirs, ndirs, parena, shortidx, &hdr,
+    extract_dirs_meta(items, sitems, dirs, ndirs, parena, shortidx, &hdr,
                       &fails, &dirfail, rootlen, src, lz, root);
     /* fx15fs A9-4: accumulated warnings print once, comma-joined,
      * only when no Error header was emitted (oracle probes:
@@ -5650,8 +5711,7 @@ static int try_streaming(const char *path, const char *root) {
     int fd = open(path, O_RDONLY);
     struct stat st;
     Src s;
-    Item *items = NULL;
-    Entry *arena = NULL;
+    SItem *sitems = NULL;
     size_t nitems = 0, filesz;
     PathSet snap;
     LazyScratch lz;
@@ -5790,7 +5850,7 @@ static int try_streaming(const char *path, const char *root) {
     if (!s.validated)
         goto fallback;
     (void)src_pf_start(&s); /* perf7f: no-op serial when g_threads<=1 */
-    if (parse_stream_pass(&s, &items, &nitems, &arena) != 0)
+    if (parse_stream_pass(&s, &sitems, &nitems) != 0)
         goto fallback;
     if (snap_walk(root, &snap) != 0) {
         ps_free(&snap);
@@ -5808,7 +5868,7 @@ static int try_streaming(const char *path, const char *root) {
      * discarded, validated[] marks it set are kept). */
     src_pf_stop(&s);
     (void)src_pf_start(&s);
-    erc = extract(items, nitems, root, 0, 0, (size_t)-1, 0, 0,
+    erc = extract(NULL, sitems, nitems, root, 0, 0, (size_t)-1, 0, 0,
                   (unsigned long long)s.inner_total, 0, &s, &lz);
     bad = s.decfailed;
     src_pf_stop(&s); /* before validate_rest's own workers */
@@ -5826,7 +5886,7 @@ static int try_streaming(const char *path, const char *root) {
             qsort(snap.v, snap.n, sizeof *snap.v, cmp_strp);
         (void)clean_walk(root, &snap);
         ps_free(&snap);
-        free_stream_items(items, nitems, arena);
+        free_stream_sitems(sitems);
         lazy_scratch_free(&lz);
         src_free(&s);
         if (spooled) {
@@ -5840,13 +5900,13 @@ static int try_streaming(const char *path, const char *root) {
     cap_replay(cap, saved);
     fclose(cap);
     ps_free(&snap);
-    free_stream_items(items, nitems, arena);
+    free_stream_sitems(sitems);
     lazy_scratch_free(&lz);
     src_free(&s);
     close(fd);
     return erc ? 1 : 0;
 fallback_items:
-    free_stream_items(items, nitems, arena);
+    free_stream_sitems(sitems);
     lazy_scratch_free(&lz);
 fallback:
     src_free(&s);
@@ -5890,7 +5950,7 @@ static int legacy_extract_buf(Buf *file, const char *root) {
     if (cr > 0) {
         int present = present_gate(shortidx, mf.whole, mf.kcut,
                                    shortavail);
-        if (extract(items, nitems, root, fcls, fsub, shortidx, 1,
+        if (extract(items, NULL, nitems, root, fcls, fsub, shortidx, 1,
                     present, mf.whole, shortend, NULL, NULL) < 0)
             goto out;
         emit_midblob(&mf);
@@ -5905,7 +5965,7 @@ static int legacy_extract_buf(Buf *file, const char *root) {
                                    (unsigned long long)inner.len,
                                    (unsigned long long)nblocks,
                                    shortavail);
-        if (extract(items, nitems, root, fcls, fsub, shortidx, 0,
+        if (extract(items, NULL, nitems, root, fcls, fsub, shortidx, 0,
                     present, (unsigned long long)inner.len, shortend,
                     NULL, NULL))
             goto out;
@@ -6001,7 +6061,7 @@ int aad_main(int argc, char **argv) {
         /* A3-15: an internal -1 from extract (OOM at its gates)
          * already reported via FAIL; the midchain stanza cascade
          * below is only for extract runs that actually ran. */
-        if (extract(items, nitems, argv[2], fcls, fsub, shortidx, 1,
+        if (extract(items, NULL, nitems, argv[2], fcls, fsub, shortidx, 1,
                     present, mf.whole, shortend, NULL, NULL) < 0)
             goto out;
         emit_midblob(&mf);
@@ -6018,7 +6078,7 @@ int aad_main(int argc, char **argv) {
     {
         int present = present_gate(shortidx, (unsigned long long)inner.len,
                                    (unsigned long long)nblocks, shortavail);
-        if (extract(items, nitems, argv[2], fcls, fsub, shortidx, 0, present,
+        if (extract(items, NULL, nitems, argv[2], fcls, fsub, shortidx, 0, present,
                     (unsigned long long)inner.len, shortend, NULL, NULL))
             goto out;
     }
