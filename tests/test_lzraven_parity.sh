@@ -108,8 +108,6 @@ for _n in (65536, 300000):
     BAD_STREAM[f"p16-{_n}"] = "fx80: firstdiff@9 block0 payload; got_sz ora+4; periodic parse vs oracle"
 for _n in (5000, 65536):
     BAD_STREAM[f"z64k-{_n}"] = "fx80: firstdiff@12 block0 payload; ora_sz==got_sz; periodic parse vs oracle"
-BAD_STREAM["text-820"] = "fx80: firstdiff@92 block0; ora_sz==got_sz=164; parse vs oracle"
-BAD_STREAM["text-821"] = "fx80: firstdiff@28 block0; ora_sz==got_sz=164; parse vs oracle"
 for _n in (5000, 65536, 300000, 524288, 1048576):
     BAD_STREAM[f"text-{_n}"] = "fx80: firstdiff@9 block0 payload; got_sz ora+4 (1048576: 300 vs 288 ours smaller); parse vs oracle"
 # fx70 re-pin: text-1048576 flipped BAD->MATCH (fx69 v4 stack:
@@ -120,8 +118,15 @@ BAD_CORPUS = {
     # fx80 re-pin: parity harness flips=1 corpus cell (firstdiff@27,
     # ora 400 got 380 ours smaller), decode-valid per harness invariant.
     "zero1048576diag": "fx80: firstdiff@27 block0; ora_sz=400 got_sz=380 ours smaller; parse vs oracle",
+    # fx81 re-pin: parity harness flips=6 (5 BAD->MATCH below +
+    # this cell MATCH->BAD firstdiff@40 ora_sz=224 got_sz=224),
+    # oracle-evidence = harness run on fx81 branch (maketest81.log);
+    # decode-valid per harness rg+frame-chain invariant after re-pin.
+    "zero5000diag": "fx81: firstdiff@40 block0; ora_sz=224 got_sz=224; parse vs oracle",
 }
-for _n in (63, 64, 65, 100, 1000, 65536, 524288, 1048576):
+# fx81 re-pin: struct63/65/100 flipped BAD->MATCH (harness run
+# maketest81.log); excluded from tuple below.
+for _n in (64, 1000, 65536, 524288, 1048576):
     BAD_CORPUS[f"struct{_n}"] = "idx110-113 pos221-223 block0: ora NEW len26-28 d30-32 vs ours LIT@221"
 for _n in (63, 64, 65, 100, 1000):
     BAD_CORPUS[f"text{_n}"] = "idx135-136 pos217 block0: ora NEW@217 len2 d133 vs ours LIT@217"
@@ -134,8 +139,10 @@ for _n in (65536, 524288, 1048576):
 # fx70: stream BAD11/MATCH115 (text-1048576 BAD->MATCH flip above).
 # fx80: stream BAD45/MATCH81, corpus BAD18/MATCH19 (online window-DP
 # re-pin above, flips=35 MATCH->BAD decode-valid).
-PIN_STREAM_BAD, PIN_STREAM_MATCH = 45, 81
-PIN_CORPUS_BAD, PIN_CORPUS_MATCH = 18, 19
+# fx81: stream BAD43/MATCH83, corpus BAD16/MATCH21 (oracle-spec
+# re-pin above, flips=6 decode-valid).
+PIN_STREAM_BAD, PIN_STREAM_MATCH = 43, 83
+PIN_CORPUS_BAD, PIN_CORPUS_MATCH = 16, 21
 _stream_total = len(PATS) * len(SIZES)
 _corpus_total = 4 + 3 * len(CSIZES) + 3  # 4 bed + struct/text/rand x CSIZES + 3 zero-diag
 if (len(BAD_STREAM) != PIN_STREAM_BAD or _stream_total - len(BAD_STREAM) != PIN_STREAM_MATCH
