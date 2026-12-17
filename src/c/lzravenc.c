@@ -2685,6 +2685,15 @@ done:
 #ifndef RV_FX106_REC
 #define RV_FX106_REC 1
 #endif
+#ifndef RV_FX110_LENIMP
+#define RV_FX110_LENIMP 0
+#endif
+#ifndef RV_FX110_EXTINL
+#define RV_FX110_EXTINL 0
+#endif
+#ifndef RV_FX110_FILL
+#define RV_FX110_FILL 0
+#endif
 #if RV_FX91_BLEAN && (RV_FX87_LLASC || RV_FX88_CHHOIST || RV_FX88_PPTR)
 #error RV_FX91_BLEAN requires RV_FX87_LLASC, RV_FX88_CHHOIST, RV_FX88_PPTR off
 #endif
@@ -4228,7 +4237,11 @@ static inline int rv_fx91_ext_maybe(const uint8_t *d, int32_t e, int32_t dist,
     if (isrep && (m & 0xff0000u) == 0) return 1;
     return 0;
 }
+#if RV_FX110_EXTINL
+static inline __attribute__((always_inline)) void rv_fx87_ext_relax(const RvModel *fm, const uint8_t *d,
+#else
 static inline void rv_fx87_ext_relax(const RvModel *fm, const uint8_t *d,
+#endif
                               int32_t q, int32_t cend, int32_t fend,
                               Fx88Cost *dp, RvFx81Back *back, int32_t base,
                               const int32_t *reps, int pst,
@@ -4599,23 +4612,43 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             {
                 const uint16_t *lpt = &rv_fx87_price_tls.w[ps * 64];
                 Fx88Cost *dps = dp + (q - base);
+#if RV_FX110_LENIMP
+                RvFx81Back *bks110 = back + (q - base);
+                int32_t creps110[4]; uint8_t cst110; int done110 = 0;
+#endif
                 int32_t ll = l;
                 for (; ll > 17; ll--) {
                     Fx88Cost nc = basecost + clong + (Fx88Cost)lpt[ll];
                     if (FX88_LT(nc, dps[ll])) {
+#if RV_FX110_LENIMP
+                        RvFx81Back *bk110 = &bks110[ll];
+                        dps[ll] = nc; bk110->prev = q;
+                        bk110->tok.dist = repdist[k]; bk110->tok.len = ll; bk110->tok.kind = RV_REP; bk110->tok.cmd = (uint8_t)(12 + k); bk110->tok.idx = (uint8_t)k; bk110->tok.byte = 0;
+                        if (!done110) { int32_t dd110 = reps[k]; creps110[0] = dd110; for (int j110 = k; j110 >= 1; j110--) creps110[j110] = reps[j110 - 1]; for (int j110 = k + 1; j110 < 4; j110++) creps110[j110] = reps[j110]; cst110 = (uint8_t)(pst <= 8 ? 10 : 12); done110 = 1; }
+                        memcpy(bk110->reps, creps110, sizeof creps110); bk110->state = cst110; bk110->cmid = 0;
+#else
                         Fx88Cost c = clong + (Fx88Cost)lpt[ll];
                         rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
                                           RV_REP, (uint8_t)(12 + k), (uint8_t)k,
                                           repdist[k], ll, c, cend);
+#endif
                     }
                 }
                 for (; ll >= 2; ll--) {
                     Fx88Cost nc = basecost + cshort + (Fx88Cost)lpt[ll];
                     if (FX88_LT(nc, dps[ll])) {
+#if RV_FX110_LENIMP
+                        RvFx81Back *bk110 = &bks110[ll];
+                        dps[ll] = nc; bk110->prev = q;
+                        bk110->tok.dist = repdist[k]; bk110->tok.len = ll; bk110->tok.kind = RV_REP; bk110->tok.cmd = (uint8_t)(8 + k); bk110->tok.idx = (uint8_t)k; bk110->tok.byte = 0;
+                        if (!done110) { int32_t dd110 = reps[k]; creps110[0] = dd110; for (int j110 = k; j110 >= 1; j110--) creps110[j110] = reps[j110 - 1]; for (int j110 = k + 1; j110 < 4; j110++) creps110[j110] = reps[j110]; cst110 = (uint8_t)(pst <= 8 ? 10 : 12); done110 = 1; }
+                        memcpy(bk110->reps, creps110, sizeof creps110); bk110->state = cst110; bk110->cmid = 0;
+#else
                         Fx88Cost c = cshort + (Fx88Cost)lpt[ll];
                         rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
                                           RV_REP, (uint8_t)(8 + k), (uint8_t)k,
                                           repdist[k], ll, c, cend);
+#endif
                     }
                 }
             }
@@ -4701,12 +4734,24 @@ static int32_t rv_fx81_cands(RvFx81Find *f, const RvModel *fm,
             {
                 const uint16_t *dpt = &rv_fx87_price_tls.w[256 + cc * 256 + ps * 64];
                 Fx88Cost *dps = dp + (q - base);
+#if RV_FX110_LENIMP
+                RvFx81Back *bks110 = back + (q - base);
+                int32_t creps110[4]; uint8_t cst110; int done110 = 0;
+#endif
                 for (int32_t ll = ll1; ll >= ll0min; ll--) {
                     Fx88Cost nc = basecost + c0 + (Fx88Cost)dpt[ll];
                     if (FX88_LT(nc, dps[ll])) {
+#if RV_FX110_LENIMP
+                        RvFx81Back *bk110 = &bks110[ll];
+                        dps[ll] = nc; bk110->prev = q;
+                        bk110->tok.dist = dist; bk110->tok.len = ll; bk110->tok.kind = RV_NEW; bk110->tok.cmd = (uint8_t)cc; bk110->tok.idx = 0; bk110->tok.byte = 0;
+                        if (!done110) { creps110[0] = dist; creps110[1] = reps[0]; creps110[2] = reps[1]; creps110[3] = reps[2]; cst110 = (uint8_t)(pst <= 8 ? 11 : 13); done110 = 1; }
+                        memcpy(bk110->reps, creps110, sizeof creps110); bk110->state = cst110; bk110->cmid = 0;
+#else
                         Fx88Cost c = c0 + (Fx88Cost)dpt[ll];
                         rv_fx81_relax_len(dp, back, base, q, basecost, reps, pst,
                                           RV_NEW, (uint8_t)cc, 0, dist, ll, c, cend);
+#endif
                     }
                 }
             }
@@ -5014,7 +5059,9 @@ static int rv_fx81_parse(const uint8_t *d, RvFx81Find *f, int32_t fs,
               if (want > clamp_end + 1) want = clamp_end + 1;
               while (init_up < want) {
                   dp[init_up - chunk_start] = FX88_INF;
+#if !RV_FX110_FILL
                   back[init_up - chunk_start].cmid = 0;
+#endif
                   init_up++;
               } }
 #endif
