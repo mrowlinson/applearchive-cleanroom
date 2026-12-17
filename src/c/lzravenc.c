@@ -2670,20 +2670,20 @@ done:
 #ifndef RV_FX92_IL2S
 #define RV_FX92_IL2S 1
 #ifndef RV_FX104_ORACLE
-#define RV_FX104_ORACLE 0
+#define RV_FX104_ORACLE 1
 #endif
 #ifndef RV_FX104_LOOPCTL
 #define RV_FX104_LOOPCTL 0
 #endif
 #endif
 #ifndef RV_FX106_DIR
-#define RV_FX106_DIR 0
+#define RV_FX106_DIR 1
 #endif
 #ifndef RV_FX106_NOPF
-#define RV_FX106_NOPF 0
+#define RV_FX106_NOPF 1
 #endif
 #ifndef RV_FX106_REC
-#define RV_FX106_REC 0
+#define RV_FX106_REC 1
 #endif
 #if RV_FX91_BLEAN && (RV_FX87_LLASC || RV_FX88_CHHOIST || RV_FX88_PPTR)
 #error RV_FX91_BLEAN requires RV_FX87_LLASC, RV_FX88_CHHOIST, RV_FX88_PPTR off
