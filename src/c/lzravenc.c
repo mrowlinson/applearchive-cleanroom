@@ -2689,10 +2689,10 @@ done:
 #define RV_FX110_LENIMP 0
 #endif
 #ifndef RV_FX110_EXTINL
-#define RV_FX110_EXTINL 0
+#define RV_FX110_EXTINL 1
 #endif
 #ifndef RV_FX110_FILL
-#define RV_FX110_FILL 0
+#define RV_FX110_FILL 1
 #endif
 #if RV_FX91_BLEAN && (RV_FX87_LLASC || RV_FX88_CHHOIST || RV_FX88_PPTR)
 #error RV_FX91_BLEAN requires RV_FX87_LLASC, RV_FX88_CHHOIST, RV_FX88_PPTR off
