@@ -2669,6 +2669,21 @@ done:
 #endif
 #ifndef RV_FX92_IL2S
 #define RV_FX92_IL2S 1
+#ifndef RV_FX104_ORACLE
+#define RV_FX104_ORACLE 1
+#endif
+#ifndef RV_FX104_LOOPCTL
+#define RV_FX104_LOOPCTL 0
+#endif
+#endif
+#ifndef RV_FX106_DIR
+#define RV_FX106_DIR 1
+#endif
+#ifndef RV_FX106_NOPF
+#define RV_FX106_NOPF 1
+#endif
+#ifndef RV_FX106_REC
+#define RV_FX106_REC 1
 #endif
 #if RV_FX91_BLEAN && (RV_FX87_LLASC || RV_FX88_CHHOIST || RV_FX88_PPTR)
 #error RV_FX91_BLEAN requires RV_FX87_LLASC, RV_FX88_CHHOIST, RV_FX88_PPTR off
@@ -3019,6 +3034,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
     uint32_t tail_saved = entry[1];
     uint32_t tail_live = entry[1];
     uint32_t boundA = 0, boundB = 0;
+    const uint8_t *fx106_dpos = d + pos;
 #if RV_FX89_EARLY1 || RV_FX89_EARLY2 || RV_FX89_THR
     int fx89_seenA = 0, fx89_seenB = 0;
     int32_t fx89_since = 0;
@@ -3124,6 +3140,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
 #endif
         }
 #endif
+        const uint8_t *fx106_dcand = d + (int32_t)cand;
         uint32_t start = boundA < boundB ? boundA : boundB;
         int32_t l;
 #if RV_FX84_UNROLL2
@@ -3132,6 +3149,19 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
         } else
 #endif
         {
+            if (RV_FX104_ORACLE) {
+                int32_t ll2 = (int32_t)start;
+                for (;;) {
+                    uint64_t wa2, wb2;
+                    memcpy(&wa2, RV_FX106_DIR ? fx106_dpos + ll2 : d + pos + ll2, 8);
+                    memcpy(&wb2, RV_FX106_DIR ? fx106_dcand + ll2 : d + (int32_t)cand + ll2, 8);
+                    uint64_t x2 = wa2 ^ wb2;
+                    if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); break; }
+                    ll2 += 8;
+                    if (ll2 >= maxl) break;
+                }
+                l = ll2 < maxl ? ll2 : maxl;
+            } else {
             int32_t ll2 = (int32_t)start;
             int32_t rem2 = maxl - ll2;
 #if RV_FX88_LCP16
@@ -3187,9 +3217,10 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
             }
 #endif
             l = ll2;
+            }
         }
         FX81ADD(14, l - (int32_t)start);
-        if (mode == 1 && best_io && l > *best_io) {
+        if (mode == 1 && (RV_FX106_REC || best_io) && l > *best_io) {
             if (f->pair_count < 332) {
                 f->pairs[f->pair_count].dist = (uint32_t)pos - cand;
                 f->pairs[f->pair_count].len = (uint32_t)l;
@@ -3210,7 +3241,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
             head_copy = 1;
             break;
         }
-        if (d[pos + l] < d[(int32_t)cand + l]) {
+        if (RV_FX106_DIR ? fx106_dpos[l] < fx106_dcand[l] : d[pos + l] < d[(int32_t)cand + l]) {
 #if RV_FX89_EARLY1 || RV_FX89_EARLY2 || RV_FX89_THR
             fx89_seenA = 1;
 #endif
@@ -3238,7 +3269,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
         if (budget == 0) break;
         cand = e[0];
 #if RV_FX81_PF && (!RV_FX84_PF1 || RV_FX88_PFBOTH)
-        if (cand > low && cand < (uint32_t)pos) {
+        if (!RV_FX106_NOPF && cand > low && cand < (uint32_t)pos) {
             __builtin_prefetch(&slots[2 * (cand & mask)], 0, RV_FX84_PFLOC);
             __builtin_prefetch(d + cand, 0, RV_FX84_PFLOC);
         }
@@ -3250,7 +3281,9 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
 #else
         if (mode != 1) boundB = start;
 #endif
-#if RV_FX84_NOGUARD
+#if RV_FX104_LOOPCTL
+        if (cand <= low) break;
+#elif RV_FX84_NOGUARD
         if (cand <= low) break;
 #else
         if (cand <= low || cand >= (uint32_t)pos) break;
@@ -3273,22 +3306,37 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
  * child loads supply MLP, scalar LCP tail); scalar lane state in registers.
  * Byte-identical by hazard checks in catchup: distinct heads + cross
  * exclusion => disjoint bucket trees. */
-#if RV_FX81_PF
+#if RV_FX81_PF && !RV_FX106_NOPF
 #define FX91_PF(K) \
     if (icand##K > ilow##K && icand##K < (uint32_t)ipos##K) { \
         __builtin_prefetch(&slots[2 * (icand##K & mask)], 0, RV_FX84_PFLOC); \
         __builtin_prefetch(d + icand##K, 0, RV_FX84_PFLOC); \
     }
 #else
-#define FX91_PF(K) ((void)0)
+#define FX91_PF(K) ((void)0);
 #endif
 #define FX91_STEP(K) { \
     ient##K = 1; \
     ibud##K--; \
     uint32_t *e = &slots[2 * (icand##K & mask)]; \
+    const uint8_t *fx106_dp##K = d + ipos##K; \
+    const uint8_t *fx106_dc##K = d + (int32_t)icand##K; \
     uint32_t start = ibndA##K < ibndB##K ? ibndA##K : ibndB##K; \
     int32_t l; \
     { \
+        if (RV_FX104_ORACLE) { \
+        int32_t ll2 = (int32_t)start; \
+        for (;;) { \
+            uint64_t wa2, wb2; \
+            memcpy(&wa2, RV_FX106_DIR ? fx106_dp##K + ll2 : d + ipos##K + ll2, 8); \
+            memcpy(&wb2, RV_FX106_DIR ? fx106_dc##K + ll2 : d + (int32_t)icand##K + ll2, 8); \
+            uint64_t x2 = wa2 ^ wb2; \
+            if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); break; } \
+            ll2 += 8; \
+            if (ll2 >= imaxl##K) break; \
+        } \
+        l = ll2 < imaxl##K ? ll2 : imaxl##K; \
+    } else { \
         int32_t ll2 = (int32_t)start; \
         int32_t rem2 = imaxl##K - ll2; \
         while (rem2 >= 16) { \
@@ -3318,6 +3366,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
             while (ll2 < imaxl##K && d[ipos##K + ll2] == d[(int32_t)icand##K + ll2]) ll2++; \
         } \
         l = ll2; \
+        } \
     } \
     if (l >= imaxl##K) { \
         *icur##K = e[0]; \
@@ -3326,7 +3375,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
         ihead##K = 1; \
         iact##K = 0; \
     } else { \
-        if (d[ipos##K + l] < d[(int32_t)icand##K + l]) { \
+        if (RV_FX106_DIR ? fx106_dp##K[l] < fx106_dc##K[l] : d[ipos##K + l] < d[(int32_t)icand##K + l]) { \
             *ilink##K = icand##K; \
             ilink##K = &e[0]; \
             ibndA##K = (uint32_t)l; \
@@ -3341,7 +3390,7 @@ static RV84_SPLICE_ATTR void rv_fx81_splice(RvFx81Find *f, const uint8_t *restri
             icand##K = e[0]; \
             FX91_PF(K) \
             ibndB##K = start; \
-            if (icand##K <= ilow##K || icand##K >= (uint32_t)ipos##K) iact##K = 0; \
+            if (icand##K <= ilow##K || (!RV_FX104_LOOPCTL && icand##K >= (uint32_t)ipos##K)) iact##K = 0; \
         } \
     } \
 }
@@ -3428,14 +3477,14 @@ static void rv_fx91_insert_pair(RvFx81Find *f, const uint8_t *restrict d, int32_
  * walks touch disjoint slot sets. Tails sequential after both walks.
  * insert_only(pos+1) later discards spec (wrapper) with tree already done:
  * mode1/mode2 splice tree equivalence per fx92 STEP0 checksum probe. */
-#if RV_FX81_PF
+#if RV_FX81_PF && !RV_FX106_NOPF
 #define FX92_PF(K) \
     if (scand##K > slow##K && scand##K < (uint32_t)spos##K) { \
         __builtin_prefetch(&slots[2 * (scand##K & mask)], 0, RV_FX84_PFLOC); \
         __builtin_prefetch(d + scand##K, 0, RV_FX84_PFLOC); \
     }
 #else
-#define FX92_PF(K) ((void)0)
+#define FX92_PF(K) ((void)0);
 #endif
 #define FX92_PRELUDE(K, PP) { \
     int32_t pp = (PP); \
@@ -3494,9 +3543,24 @@ static void rv_fx91_insert_pair(RvFx81Find *f, const uint8_t *restrict d, int32_
     sent##K = 1; \
     sbud##K--; \
     uint32_t *e = &slots[2 * (scand##K & mask)]; \
+    const uint8_t *fx106_dp##K = d + spos##K; \
+    const uint8_t *fx106_dc##K = d + (int32_t)scand##K; \
     uint32_t start = sbndA##K < sbndB##K ? sbndA##K : sbndB##K; \
     int32_t l; \
     { \
+        if (RV_FX104_ORACLE) { \
+        int32_t ll2 = (int32_t)start; \
+        for (;;) { \
+            uint64_t wa2, wb2; \
+            memcpy(&wa2, RV_FX106_DIR ? fx106_dp##K + ll2 : d + spos##K + ll2, 8); \
+            memcpy(&wb2, RV_FX106_DIR ? fx106_dc##K + ll2 : d + (int32_t)scand##K + ll2, 8); \
+            uint64_t x2 = wa2 ^ wb2; \
+            if (x2) { ll2 += (int32_t)(__builtin_ctzll(x2) >> 3); break; } \
+            ll2 += 8; \
+            if (ll2 >= smaxl##K) break; \
+        } \
+        l = ll2 < smaxl##K ? ll2 : smaxl##K; \
+    } else { \
         int32_t ll2 = (int32_t)start; \
         int32_t rem2 = smaxl##K - ll2; \
         while (rem2 >= 16) { \
@@ -3526,6 +3590,7 @@ static void rv_fx91_insert_pair(RvFx81Find *f, const uint8_t *restrict d, int32_
             while (ll2 < smaxl##K && d[spos##K + ll2] == d[(int32_t)scand##K + ll2]) ll2++; \
         } \
         l = ll2; \
+        } \
     } \
     if (l > sbest##K) { \
         if (scnt##K < 332) { \
@@ -3542,7 +3607,7 @@ static void rv_fx91_insert_pair(RvFx81Find *f, const uint8_t *restrict d, int32_
         shead##K = 1; \
         sact##K = 0; \
     } else { \
-        if (d[spos##K + l] < d[(int32_t)scand##K + l]) { \
+        if (RV_FX106_DIR ? fx106_dp##K[l] < fx106_dc##K[l] : d[spos##K + l] < d[(int32_t)scand##K + l]) { \
             *slink##K = scand##K; \
             slink##K = &e[0]; \
             sbndA##K = (uint32_t)l; \
@@ -3557,7 +3622,7 @@ static void rv_fx91_insert_pair(RvFx81Find *f, const uint8_t *restrict d, int32_
         } else { \
             scand##K = e[0]; \
             FX92_PF(K) \
-            if (scand##K <= slow##K || scand##K >= (uint32_t)spos##K) sact##K = 0; \
+            if (scand##K <= slow##K || (!RV_FX104_LOOPCTL && scand##K >= (uint32_t)spos##K)) sact##K = 0; \
         } \
     } \
 }
